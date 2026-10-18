@@ -1,6 +1,6 @@
 "use strict";
 
-// Routes *.iroh through the app's loopback SOCKS5 proxy, and applies the
+// Routes *.alt through the app's loopback SOCKS5 proxy, and applies the
 // Gecko prefs the app needs (secure-context allowlist etc.) through the
 // irohPrefs experiment API.
 //
@@ -10,9 +10,9 @@
 // proxy config through config.js and set prefs themselves.
 //
 // Requests made before the config arrives fail closed. They must never fall
-// through to a direct connection, which would leak *.iroh names to DNS.
+// through to a direct connection, which would leak *.alt names to DNS.
 
-const IROH_URLS = ["*://*.iroh/*"];
+const PROXIED_URLS = ["*://*.alt/*"];
 const NATIVE_APP = "tunnel";
 const CONFIG_WAIT_MS = 10000;
 
@@ -56,7 +56,7 @@ function proxyInfo() {
 browser.proxy.onRequest.addListener(async () => {
   await waitForConfig();
   return proxyInfo();
-}, { urls: IROH_URLS });
+}, { urls: PROXIED_URLS });
 
 browser.proxy.onError.addListener((e) => console.error("iroh tunnel: proxy error", e));
 

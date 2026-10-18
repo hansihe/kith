@@ -1,6 +1,6 @@
 # iroh-direct-browser
 
-Load web apps in GeckoView at `http://<name>.iroh`, with all traffic carried
+Load web apps in GeckoView at `http://<name>.alt`, with all traffic carried
 over iroh. See [brief.md](brief.md) for the original design,
 [TARGET.md](TARGET.md) for where we're heading and
 [spike/FINDINGS.md](spike/FINDINGS.md) for what the spikes have shown so far.
@@ -9,12 +9,12 @@ over iroh. See [brief.md](brief.md) for the original design,
 
 | Path | What |
 |---|---|
-| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.iroh` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). |
-| `crates/tunnel-cli` | `tunnel` binary. `tunnel socks --dumbpipe <ticket>` or `tunnel socks --map myapp.iroh=127.0.0.1:3000` |
+| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). |
+| `crates/tunnel-cli` | `tunnel` binary. `tunnel socks --dumbpipe <ticket>` or `tunnel socks --map myapp.alt=127.0.0.1:3000` |
 | `crates/tunnel-ffi` | uniffi bindings for Android (currently just `version()`). |
 | `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
 | `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
-| `extension/` | Built-in WebExtension: routes `*.iroh` to the SOCKS proxy (fails closed until configured) and sets Gecko prefs through a privileged experiment API. |
+| `extension/` | Built-in WebExtension: routes `*.alt` to the SOCKS proxy (fails closed until configured) and sets Gecko prefs through a privileged experiment API. |
 | `spike/check.py` | Check runner. `desktop` mode: Firefox + real extension (Phase 1A). `device` mode: the app on a USB phone via `adb reverse` (Phase 1B). `--iroh` puts `dumbpipe listen-tcp` endpoints in front of the test app (Phase 2). |
 | `android/` | GeckoView 158 app. Gradle builds the Rust library with cargo-ndk, generates the Kotlin bindings, and bundles `extension/` into assets. |
 

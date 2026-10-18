@@ -1,14 +1,14 @@
 """Spike check runner.
 
 Both modes start the test app and the SOCKS proxy on this machine, load the
-check page in a Gecko browser that routes *.iroh through the proxy, and
-collect the page's results. Check 9 (non-.iroh traffic bypasses the proxy) is
+check page in a Gecko browser that routes *.alt through the proxy, and
+collect the page's results. Check 9 (non-.alt traffic bypasses the proxy) is
 done here by navigation.
 
-By default the proxy maps myapp.iroh and otherapp.iroh straight to the test
+By default the proxy maps myapp.alt and otherapp.alt straight to the test
 app over TCP. With --iroh, two `dumbpipe listen-tcp` endpoints (one per
 origin) front the test app and the proxy reaches them over iroh, so the hosts
-become <endpoint id>.iroh. (Phase 2)
+become <endpoint id>.alt. (Phase 2)
 
   desktop  Firefox via geckodriver; the extension is loaded as a temporary
            add-on with the proxy config baked into config.js. (Phase 1A)
@@ -38,7 +38,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DIRECT_HOSTS = ("myapp.iroh", "otherapp.iroh")
+DIRECT_HOSTS = ("myapp.alt", "otherapp.alt")
 PACKAGE = "dev.irohdirect.browser"
 ACTIVITY = f"{PACKAGE}/.MainActivity"
 LOG_TAG = "IrohBrowser"
@@ -259,7 +259,7 @@ def run_desktop(args, out):
             print(f"page: {page['url']}\nUA: {page['userAgent']}\n")
             checks = list(page["checks"])
 
-            # 9. Hosts outside *.iroh go direct.
+            # 9. Hosts outside *.alt go direct.
             driver.get(f"http://127.0.0.1:{backend.app_port}/whoami")
             body = driver.execute_script("return document.body.innerText")
             try:
@@ -386,7 +386,7 @@ def run_device(args, out):
             else:
                 checks.append(check("page checks", False, "page never reported results"))
 
-            # 9. Hosts outside *.iroh go direct.
+            # 9. Hosts outside *.alt go direct.
             whoami = f"http://127.0.0.1:{backend.app_port}/whoami"
             dev.launch(url=whoami, **proxy_extras)
             stop = dev.wait_for_log(r"PAGE_STOP url=\S*/whoami success=(\w+)", 60)
@@ -402,7 +402,7 @@ def run_device(args, out):
                                     "title: Example Domain" if title else "page didn't load"))
                 dev.save_log("direct-internet")
 
-            # Fail closed: no config ever reaches the extension, so *.iroh
+            # Fail closed: no config ever reaches the extension, so *.alt
             # loads must error rather than go direct.
             before = backend.tunnels_opened()
             dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True)

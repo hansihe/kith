@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "iroh tunnel",
   "version": "0.1.0",
-  "description": "Routes *.iroh through the app's local SOCKS5 proxy.",
+  "description": "Routes *.alt through the app's local SOCKS5 proxy.",
   "browser_specific_settings": {
     "gecko": {
       "id": "tunnel@iroh-direct-browser",
@@ -11,7 +11,7 @@
   },
   "permissions": [
     "proxy",
-    "*://*.iroh/*",
+    "*://*.alt/*",
     "nativeMessaging",
     "geckoViewAddons"
   ],

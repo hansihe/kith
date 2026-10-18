@@ -39,8 +39,8 @@ pub trait Connector: Send + Sync + 'static {
     async fn connect(&self, host: &str, port: u16) -> Result<BoxStream, ConnectError>;
 }
 
-/// Lowercases a hostname and strips a trailing dot, so `MyApp.iroh.` and
-/// `myapp.iroh` map to the same entry.
+/// Lowercases a hostname and strips a trailing dot, so `MyApp.alt.` and
+/// `myapp.alt` map to the same entry.
 pub fn normalize_host(host: &str) -> String {
     host.trim_end_matches('.').to_ascii_lowercase()
 }

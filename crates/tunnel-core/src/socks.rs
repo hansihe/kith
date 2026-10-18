@@ -242,7 +242,7 @@ async fn handshake(
     }
     if atyp != ATYP_DOMAIN {
         // IP literals mean the browser resolved the name itself (proxyDNS
-        // off), which we never want for *.iroh.
+        // off), which we never want for *.alt.
         send_reply(client, Reply::AddressTypeNotSupported).await?;
         anyhow::bail!("unsupported address type {atyp:#04x}");
     }

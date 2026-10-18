@@ -19,7 +19,7 @@ private const val EXTENSION_ID = "tunnel@iroh-direct-browser"
 private const val EXTENSION_URI = "resource://android/assets/extension/"
 
 /**
- * Phase 1B spike: GeckoView + built-in extension, proxying *.iroh to a
+ * Phase 1B spike: GeckoView + built-in extension, proxying *.alt to a
  * SOCKS5 server reached through `adb reverse`. Logs one-line markers
  * (EXTENSION_CONNECTED, CONFIGURED, PAGE_STOP, LOAD_ERROR, PROMPT, TITLE)
  * that spike/check.py reads from logcat.

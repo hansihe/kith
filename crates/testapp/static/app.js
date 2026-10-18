@@ -1,9 +1,9 @@
 // Runs the spike checks against whatever origin served this page and
-// reports them to /results. Check 9 (non-.iroh sites bypass the proxy) is a
+// reports them to /results. Check 9 (non-.alt sites bypass the proxy) is a
 // navigation, so the runner does it, not this page.
 
 const params = new URLSearchParams(location.search);
-const OTHER_HOST = params.get("other") ?? "otherapp.iroh";
+const OTHER_HOST = params.get("other") ?? "otherapp.alt";
 const CHECK_TIMEOUT_MS = 15000;
 
 const sandbox = document.getElementById("sandbox");
@@ -66,7 +66,7 @@ const checks = {
     return css === "1" ? ok("app.js ran, app.css applied") : fail(`--css-loaded=${css}`);
   },
 
-  // 2. The allowlist makes http://*.iroh a secure context.
+  // 2. The allowlist makes http://*.alt a secure context.
   "2 isSecureContext": async () =>
     window.isSecureContext ? ok() : fail("window.isSecureContext is false"),
 

@@ -28,7 +28,7 @@ async fn spawn_upstream() -> SocketAddr {
 async fn spawn_proxy(auth: Option<Credentials>) -> SocketAddr {
     let upstream = spawn_upstream().await;
     let connector = Arc::new(DirectConnector::default());
-    connector.hosts.insert("myapp.iroh", upstream);
+    connector.hosts.insert("myapp.alt", upstream);
     let server = SocksServer::bind("127.0.0.1:0".parse().unwrap(), auth, connector)
         .await
         .unwrap();
@@ -81,7 +81,7 @@ async fn connect_with_auth_and_half_close() {
     let mut s = TcpStream::connect(proxy).await.unwrap();
     assert_eq!(authenticate(&mut s, "user", "secret").await, 0x00);
 
-    s.write_all(&connect_request("MyApp.iroh.", 80))
+    s.write_all(&connect_request("MyApp.alt.", 80))
         .await
         .unwrap();
     assert_eq!(read_reply(&mut s).await, 0x00);
@@ -123,7 +123,7 @@ async fn unknown_host_is_unreachable() {
     s.read_exact(&mut method).await.unwrap();
     assert_eq!(method, [0x05, 0x00]);
 
-    s.write_all(&connect_request("nope.iroh", 80))
+    s.write_all(&connect_request("nope.alt", 80))
         .await
         .unwrap();
     assert_eq!(read_reply(&mut s).await, 0x04);

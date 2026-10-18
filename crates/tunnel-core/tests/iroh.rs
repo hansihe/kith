@@ -112,11 +112,11 @@ async fn round_trip(proxy: SocketAddr, host: &str, body: &[u8]) {
 fn hostname_round_trips() {
     let id = SecretKey::generate().public();
     let host = host_for(id);
-    assert_eq!(host.len(), 52 + ".iroh".len());
+    assert_eq!(host.len(), 52 + ".alt".len());
     assert_eq!(id_from_host(&host), Some(id));
     assert_eq!(id_from_host(&format!("{}.", host.to_uppercase())), Some(id));
-    assert_eq!(id_from_host("myapp.iroh"), None);
-    assert_eq!(id_from_host(&host.replace(".iroh", ".com")), None);
+    assert_eq!(id_from_host("myapp.alt"), None);
+    assert_eq!(id_from_host(&host.replace(".alt", ".com")), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]

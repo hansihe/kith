@@ -1,5 +1,9 @@
 # Spike findings
 
+Hostnames used `.iroh` until 2026-10-19 and `.alt` since (see
+[TARGET.md](../TARGET.md)); the results below are written as they were
+recorded.
+
 ## Versions
 
 - GeckoView pinned target: `org.mozilla.geckoview:geckoview:158.0.20261007201254`

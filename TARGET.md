@@ -1,5 +1,8 @@
 # Target state
 
+The project is called **Kith** ("kith and kin": apps from people you know).
+It's built on iroh but doesn't use the name, which is n0's brand.
+
 Where we're heading, as agreed on 2026-10-19. Not all of it is built; the
 [last section](#sequence) says what comes when. [brief.md](brief.md) has the
 original design and [spike/FINDINGS.md](spike/FINDINGS.md) has what has been
@@ -7,9 +10,13 @@ proven so far.
 
 ## Apps and origins
 
-- **An app is one iroh endpoint**, loaded at `http://<endpoint id>.iroh`. The
+- **An app is one iroh endpoint**, loaded at `http://<endpoint id>.alt`. The
   id is written in z-base-32, the encoding pkarr uses: 52 characters, which
   fits a DNS label. Hex (64 characters) wouldn't.
+- **`.alt`** is reserved by RFC 9476 for names that aren't resolved through
+  DNS, so it can never become a real top-level domain (a made-up suffix
+  could, through ICANN's new application rounds). The suffix is part of every
+  origin, so changing it later would wipe all app data.
 - The origin keys cookies, storage and service workers, so it has to come from
   the server's identity:
   - Renaming an app must not wipe its data, so the display name is never the
@@ -18,10 +25,13 @@ proven so far.
   - A server with a new key is a different server, and gets fresh storage.
 - Users never see the hostname (there's no URL bar), so its length doesn't
   matter. Hosts are added to `dom.securecontext.allowlist` at runtime.
-- `.iroh` isn't a known public suffix, so browsers treat each
-  `<id>.iroh` as its own site.
+- **No brand label between the id and `.alt`.** Browsers treat an unknown
+  top-level domain as a public suffix, so each `<id>.alt` is its own site.
+  With `<id>.kith.alt`, every app would share the site `kith.alt`, so apps
+  could set each other's cookies and SameSite would stop separating them.
 - **One app per node.** Follow-up: subdomains of a node
-  (`notes.<id>.iroh`, `chat.<id>.iroh`) as separate origins under one key.
+  (`notes.<id>.alt`, `chat.<id>.alt`) as separate origins under one key,
+  all within the node's own site.
   Our protocol's stream header leaves room for this.
 
 ## Two server modes
@@ -30,7 +40,7 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
 
 | | Open | Paired |
 |---|---|---|
-| Protocol | dumbpipe's (`DUMBPIPEV0`) | ours |
+| Protocol | dumbpipe's (`DUMBPIPEV0`) | ours (`kith/0`, pairing on `kith-pair/0`) |
 | Server | `dumbpipe listen-tcp --host localhost:3000`, nothing from us | our Rust crate, or `tunnel serve` wrapping it |
 | Who gets in | anyone with the endpoint id | phones on the server's allowed list |
 | Connections | one QUIC connection per browser TCP connection (dumbpipe accepts one stream per connection) | one long-lived connection, a stream per browser connection |
@@ -52,11 +62,51 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
    can add an `Iroh-Client-Id` header (removing any the browser sent). This
    one is optional.
 
-**Adding an app:** `irohbrowser://add?ticket=<ticket>[&invite=<token>]`, as a
-QR code or pasted. With an invite we pair; without one we try paired mode and
-fall back to dumbpipe. A bare dumbpipe ticket pastes too.
+**Adding an app:** `kith://add?ticket=<ticket>[&invite=<token>]`, as a QR
+code or pasted. With an invite we pair; without one the phone offers both
+`kith/0` and `DUMBPIPEV0` in a single connection attempt and the server picks.
+A bare dumbpipe ticket pastes too.
 
-## Rust crate (paired mode, server side)
+### Paired-mode protocol
+
+- **Pairing (`kith-pair/0`):** one stream. The phone sends the invite token;
+  the server checks and consumes it in one atomic step, adds the phone's id to
+  the allowed list, and replies OK or the reason it failed.
+- **Normal traffic (`kith/0`):** one long-lived connection per app.
+  - An allowed phone gets a short welcome message (protocol version; later,
+    the app names for subdomains). The phone treats the connection as ready
+    only once it arrives, which costs one round trip per connection, not per
+    request.
+  - A phone that isn't allowed has the connection closed with a specific
+    error code, so the app can say "not paired".
+  - Each browser connection is one stream: a small header (version, optional
+    app name reserved for subdomains), then raw bytes.
+- Keeping pairing on its own ALPN means `kith/0` never deals with phones that
+  aren't allowed yet.
+
+### Phone identity
+
+An iroh endpoint has one key, so a separate identity per server means **one
+endpoint per server on the phone**. Each is created while its app is open or
+loading and shut down after it has been idle a while; the phone only connects
+out, so its endpoints never need to be reachable. Keys are derived from the
+phone's master secret and the server's endpoint id.
+
+## Rust crates
+
+- `kith-proto`: ALPNs, stream header, welcome message, invite token, add-link
+  format. Shared by both sides.
+- `kith-server` (the SDK, below).
+- Client side in `tunnel-core`: paired mode in `IrohConnector` (one cached
+  connection per app, reconnecting) and `pair()`.
+- `tunnel` CLI: `tunnel serve --upstream 127.0.0.1:3000 --state ./state`,
+  `tunnel serve invite [--label] [--expires]`, `tunnel socks --paired <link>`.
+
+The ALPNs and the link scheme are constants in `kith-proto`, so they are a
+one-line change until the first release. The Android application id
+(`dev.irohdirect.browser`) changes before release too.
+
+### kith-server (paired mode, server side)
 
 - **Plugs into the app's own iroh endpoint** as a protocol handler, so an app
   can run other iroh protocols on the same node.
@@ -77,7 +127,11 @@ fall back to dumbpipe. A bare dumbpipe ticket pastes too.
   | App list, cached manifests | phone | ordinary app storage |
 
   A small storage trait with an in-memory version (tests) and a JSON file
-  version (default). Apps with a database implement their own.
+  version (default). Apps with a database implement their own. The file
+  version does a locked read-modify-write per operation, so `tunnel serve
+  invite` (a separate process) can add invites while the server runs.
+- `load_or_create_secret_key(path)`: writes the key file readable only by
+  its owner.
 - **Invite QR rendering** in the crate if it's trivial, for TUIs.
 - **Out of scope for now:** server key rotation; moving a phone's identity to
   a new phone (re-pairing works; moving the master secret is a future option).
@@ -129,7 +183,7 @@ Apps choose with the manifest's standard `display` member (and
 - The user can override it per app ("Show navigation bar").
 - **The window never leaves the app's origin.** That's what makes no URL bar
   safe. Links to normal sites open in the default browser; links to another
-  installed `.iroh` app open that app; an unknown `.iroh` host offers to add
+  installed `.alt` app open that app; an unknown `.alt` host offers to add
   it. This holds in every mode.
 - Status bar colour from `theme_color`; handle edge-to-edge insets.
 - System back goes back in the page's history; at the start page it returns
@@ -185,4 +239,4 @@ long-press menu on links and images, and full-screen video.
 6. **Later**: permission prompts, downloads, notifications.
 
 Follow-ups: subdomain origins; upstream bug for the form-submission check
-ignoring the allowlist; possibly an upstream `*.iroh` suffix pref.
+ignoring the allowlist; possibly an upstream `*.alt` suffix pref.

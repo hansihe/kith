@@ -29,13 +29,13 @@ enum Command {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
-        /// Map a hostname to a local address, e.g. myapp.iroh=127.0.0.1:3000.
+        /// Map a hostname to a local address, e.g. myapp.alt=127.0.0.1:3000.
         /// Repeatable.
         #[arg(long = "map", value_parser = parse_mapping,
               required_unless_present = "dumbpipe", conflicts_with = "dumbpipe")]
         mappings: Vec<(String, SocketAddr)>,
         /// Route an endpoint run by `dumbpipe listen-tcp`. Takes the ticket it
-        /// prints, an endpoint id, or a `<id>.iroh` hostname (the last two
+        /// prints, an endpoint id, or a `<id>.alt` hostname (the last two
         /// rely on address lookup). Repeatable; the hostname for each is
         /// printed in the JSON line.
         #[arg(long, value_parser = parse_endpoint)]
@@ -65,7 +65,7 @@ fn parse_endpoint(s: &str) -> Result<EndpointAddr, String> {
     }
     EndpointId::from_str(s)
         .map(Into::into)
-        .map_err(|_| format!("not a ticket, endpoint id or <id>.iroh hostname: {s:?}"))
+        .map_err(|_| format!("not a ticket, endpoint id or <id>.alt hostname: {s:?}"))
 }
 
 #[tokio::main]

@@ -1,6 +1,6 @@
 //! Carries SOCKS connections to iroh endpoints.
 //!
-//! Every app is one iroh endpoint, reached at `<z-base-32 endpoint id>.iroh`.
+//! Every app is one iroh endpoint, reached at `<z-base-32 endpoint id>.alt`.
 //! The hostname is derived from the key, so the browser origin (and with it
 //! cookies, storage and service workers) is tied to the server's identity.
 //! z-base-32 is the encoding pkarr uses; 52 characters fits a DNS label.
@@ -35,9 +35,9 @@ pub const DUMBPIPE_HANDSHAKE: [u8; 5] = *b"hello";
 /// connection immediately, which could otherwise lose data still in flight.
 const LINGER: Duration = Duration::from_secs(5);
 
-const TLD: &str = ".iroh";
+const TLD: &str = ".alt";
 
-/// The hostname for an endpoint: `<z-base-32 id>.iroh`.
+/// The hostname for an endpoint: `<z-base-32 id>.alt`.
 pub fn host_for(id: EndpointId) -> String {
     format!("{}{TLD}", id.to_z32())
 }
@@ -63,7 +63,7 @@ struct Target {
     protocol: Protocol,
 }
 
-/// Connects registered `*.iroh` hosts to their endpoints. Unregistered hosts
+/// Connects registered `*.alt` hosts to their endpoints. Unregistered hosts
 /// are refused even if the label is a valid endpoint id.
 pub struct IrohConnector {
     endpoint: Endpoint,
