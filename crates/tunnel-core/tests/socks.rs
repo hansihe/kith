@@ -123,9 +123,7 @@ async fn unknown_host_is_unreachable() {
     s.read_exact(&mut method).await.unwrap();
     assert_eq!(method, [0x05, 0x00]);
 
-    s.write_all(&connect_request("nope.alt", 80))
-        .await
-        .unwrap();
+    s.write_all(&connect_request("nope.alt", 80)).await.unwrap();
     assert_eq!(read_reply(&mut s).await, 0x04);
 }
 

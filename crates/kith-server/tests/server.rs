@@ -1,0 +1,486 @@
+//! Paired mode end to end: a server endpoint with a router and phone
+//! endpoints using kith-proto's client helpers. Loopback only: relays and
+//! address lookup are disabled, so phones dial the direct addresses in the
+//! server's `EndpointAddr`.
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use iroh::endpoint::{Connection, ConnectionError, presets};
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode};
+use kith_proto::close_code::{NOT_PAIRED, PROTOCOL_ERROR, UNAVAILABLE};
+use kith_proto::{
+    ALPN, ConnectError, InviteToken, PAIR_ALPN, PairClientError, PairError, StreamHeader, connect,
+    open_stream, pair,
+};
+use kith_server::{
+    ClientRecord, Hooks, InviteOptions, KithListener, KithProtocol, KithServer, MemoryStore,
+    invite_link, proxy_to_tcp,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn local_endpoint() -> Endpoint {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .bind_addr("127.0.0.1:0")
+        .unwrap()
+        .bind()
+        .await
+        .unwrap()
+}
+
+/// Counts connections on [`ALPN`] before handing them to the real handler.
+#[derive(Debug, Clone)]
+struct Counting {
+    inner: KithProtocol,
+    count: Arc<AtomicUsize>,
+}
+
+impl ProtocolHandler for Counting {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        self.inner.accept(connection).await
+    }
+}
+
+struct TestServer {
+    server: KithServer,
+    addr: EndpointAddr,
+    alpn_connections: Arc<AtomicUsize>,
+    router: Router,
+}
+
+async fn start(server: KithServer) -> TestServer {
+    let endpoint = local_endpoint().await;
+    let addr = endpoint.addr();
+    let count = Arc::new(AtomicUsize::new(0));
+    let router = Router::builder(endpoint)
+        .accept(
+            ALPN,
+            Counting {
+                inner: server.protocol(),
+                count: count.clone(),
+            },
+        )
+        .accept(PAIR_ALPN, server.pair_protocol())
+        .spawn();
+    TestServer {
+        server,
+        addr,
+        alpn_connections: count,
+        router,
+    }
+}
+
+/// A server with an echo app: every stream gets back what it sent.
+async fn start_echo() -> TestServer {
+    let server = KithServer::new(MemoryStore::new());
+    spawn_echo(server.listener());
+    start(server).await
+}
+
+fn spawn_echo(mut listener: KithListener) {
+    tokio::spawn(async move {
+        while let Some((stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let (mut r, mut w) = tokio::io::split(stream);
+                tokio::io::copy(&mut r, &mut w).await.unwrap();
+                w.shutdown().await.unwrap();
+            });
+        }
+    });
+}
+
+impl TestServer {
+    async fn invite(&self, options: InviteOptions) -> InviteToken {
+        self.server.create_invite(options).await.unwrap()
+    }
+
+    /// A new phone endpoint, paired.
+    async fn paired_phone(&self) -> Endpoint {
+        let phone = local_endpoint().await;
+        let token = self.invite(InviteOptions::default()).await;
+        pair(&phone, self.addr.clone(), &token).await.unwrap();
+        phone
+    }
+
+    async fn pair(&self, phone: &Endpoint, token: &InviteToken) -> Result<(), PairClientError> {
+        pair(phone, self.addr.clone(), token).await
+    }
+}
+
+/// Sends `data` on a new stream and returns what came back.
+async fn echo(conn: &Connection, data: &[u8]) -> Vec<u8> {
+    let (mut send, mut recv) = open_stream(conn, &StreamHeader::default()).await.unwrap();
+    let write = async {
+        send.write_all(data).await.unwrap();
+        send.finish().unwrap();
+    };
+    let read = async { recv.read_to_end(usize::MAX).await.unwrap() };
+    tokio::join!(write, read).1
+}
+
+fn rejected(result: Result<(), PairClientError>) -> PairError {
+    match result {
+        Err(PairClientError::Rejected(reason)) => reason,
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+}
+
+fn closed_with(reason: ConnectionError) -> Option<u64> {
+    match reason {
+        ConnectionError::ApplicationClosed(close) => Some(close.error_code.into_inner()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_then_many_streams_over_one_connection() {
+    let t = start_echo().await;
+    let phone = local_endpoint().await;
+    let token = t
+        .invite(InviteOptions {
+            label: Some("test phone".into()),
+            ..Default::default()
+        })
+        .await;
+    // The link is what the phone would scan.
+    let link: kith_proto::AddLink = invite_link(t.router.endpoint(), token)
+        .to_string()
+        .parse()
+        .unwrap();
+    pair(&phone, link.addr().clone(), &link.invite.unwrap())
+        .await
+        .unwrap();
+
+    let clients = t.server.store().list_clients().await.unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].id, phone.id());
+    assert_eq!(clients[0].label.as_deref(), Some("test phone"));
+
+    let conn = Arc::new(connect(&phone, t.addr.clone()).await.unwrap());
+    let tasks: Vec<_> = (0..20u32)
+        .map(|i| {
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                let data: Vec<u8> = (0..50_000 + i * 1000).map(|b| (b ^ i) as u8).collect();
+                let back = echo(&conn, &data).await;
+                assert!(back == data, "stream {i} corrupted");
+            })
+        })
+        .collect();
+    for task in tasks {
+        task.await.unwrap();
+    }
+    assert_eq!(t.alpn_connections.load(Ordering::SeqCst), 1);
+
+    let clients = t.server.store().list_clients().await.unwrap();
+    assert!(clients[0].last_seen.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_client_is_not_paired() {
+    let t = start_echo().await;
+    let phone = local_endpoint().await;
+    let err = connect(&phone, t.addr.clone()).await.unwrap_err();
+    assert!(matches!(err, ConnectError::NotPaired), "{err:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_use_invite_race() {
+    let t = start_echo().await;
+    let token = t.invite(InviteOptions::default()).await;
+    let (a, b) = tokio::join!(local_endpoint(), local_endpoint());
+    let (ra, rb) = tokio::join!(t.pair(&a, &token), t.pair(&b, &token));
+    let (winner, loser) = match (ra, rb) {
+        (Ok(()), other) => (a, rejected(other)),
+        (other, Ok(())) => (b, rejected(other)),
+        (ra, rb) => panic!("nobody won: {ra:?} {rb:?}"),
+    };
+    assert_eq!(loser, PairError::UsedUp);
+    let clients = t.server.store().list_clients().await.unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].id, winner.id());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_rules() {
+    let t = start_echo().await;
+    let phones = [
+        local_endpoint().await,
+        local_endpoint().await,
+        local_endpoint().await,
+    ];
+
+    let expired = t
+        .invite(InviteOptions {
+            expires_in: Some(Duration::ZERO),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(
+        rejected(t.pair(&phones[0], &expired).await),
+        PairError::Expired
+    );
+
+    let unknown = InviteToken::generate();
+    assert_eq!(
+        rejected(t.pair(&phones[0], &unknown).await),
+        PairError::Unknown
+    );
+
+    let twice = t
+        .invite(InviteOptions {
+            uses: 2,
+            ..Default::default()
+        })
+        .await;
+    t.pair(&phones[0], &twice).await.unwrap();
+    // Pairing again doesn't use up the invite.
+    t.pair(&phones[0], &twice).await.unwrap();
+    t.pair(&phones[1], &twice).await.unwrap();
+    assert_eq!(
+        rejected(t.pair(&phones[2], &twice).await),
+        PairError::UsedUp
+    );
+
+    // Revoked: gone entirely.
+    let revoked = t.invite(InviteOptions::default()).await;
+    assert!(
+        t.server
+            .store()
+            .revoke_invite(revoked.hash())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        rejected(t.pair(&phones[2], &revoked).await),
+        PairError::Unknown
+    );
+
+    for phone in &phones[..2] {
+        connect(phone, t.addr.clone()).await.unwrap();
+    }
+    assert!(matches!(
+        connect(&phones[2], t.addr.clone()).await,
+        Err(ConnectError::NotPaired)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_client_is_disconnected_and_not_paired() {
+    let t = start_echo().await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+    assert_eq!(echo(&conn, b"hi").await, b"hi");
+
+    assert!(t.server.remove_client(phone.id()).await.unwrap());
+    // The live connection is closed too, not just future ones.
+    let reason = tokio::time::timeout(Duration::from_secs(5), conn.closed())
+        .await
+        .unwrap();
+    assert_eq!(closed_with(reason), Some(NOT_PAIRED.into_inner()));
+    assert!(matches!(
+        connect(&phone, t.addr.clone()).await,
+        Err(ConnectError::NotPaired)
+    ));
+    assert!(!t.server.remove_client(phone.id()).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_through_the_store_needs_revalidate() {
+    let t = start_echo().await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+    // As if another process edited the store.
+    assert!(t.server.store().remove_client(phone.id()).await.unwrap());
+    assert_eq!(echo(&conn, b"still").await, b"still");
+    t.server.revalidate().await.unwrap();
+    let reason = tokio::time::timeout(Duration::from_secs(5), conn.closed())
+        .await
+        .unwrap();
+    assert_eq!(closed_with(reason), Some(NOT_PAIRED.into_inner()));
+}
+
+#[derive(Default)]
+struct TestHooks {
+    admit: Mutex<Option<EndpointId>>,
+    deny: Mutex<Option<EndpointId>>,
+    paired: Mutex<Vec<ClientRecord>>,
+}
+
+#[async_trait]
+impl Hooks for TestHooks {
+    async fn authorize(&self, client: EndpointId) -> Option<bool> {
+        if *self.admit.lock().unwrap() == Some(client) {
+            Some(true)
+        } else if *self.deny.lock().unwrap() == Some(client) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    async fn paired(&self, client: &ClientRecord) {
+        self.paired.lock().unwrap().push(client.clone());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_decide_and_hear_about_pairing() {
+    let hooks = Arc::new(TestHooks::default());
+    let server = KithServer::with_hooks(MemoryStore::new(), hooks.clone());
+    spawn_echo(server.listener());
+    let t = start(server).await;
+
+    // Admitted by the hook without ever pairing.
+    let admitted = local_endpoint().await;
+    *hooks.admit.lock().unwrap() = Some(admitted.id());
+    let conn = connect(&admitted, t.addr.clone()).await.unwrap();
+    assert_eq!(echo(&conn, b"hook").await, b"hook");
+    assert!(t.server.store().list_clients().await.unwrap().is_empty());
+
+    // Told about a pairing, with the stored record.
+    let phone = t.paired_phone().await;
+    let paired = hooks.paired.lock().unwrap().clone();
+    assert_eq!(paired.len(), 1);
+    assert_eq!(paired[0].id, phone.id());
+
+    // Denied by the hook: pairing refused and the invite left unused.
+    let denied = local_endpoint().await;
+    *hooks.deny.lock().unwrap() = Some(denied.id());
+    let token = t.invite(InviteOptions::default()).await;
+    assert_eq!(rejected(t.pair(&denied, &token).await), PairError::Denied);
+    let invites = t.server.store().list_invites().await.unwrap();
+    let invite = invites
+        .iter()
+        .find(|i| i.token_hash == token.hash())
+        .unwrap();
+    assert_eq!(invite.uses_left, 1);
+    assert_eq!(hooks.paired.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bad_header_resets_only_that_stream() {
+    let t = start_echo().await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+    for garbage in [
+        &b"\x00\x01{"[..],
+        b"\x00\x02[]",
+        b"\x00\x0e{\"app\":\"Bad!\"}",
+        b"\xff\xff",
+    ] {
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        send.write_all(garbage).await.unwrap();
+        let err = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(1024))
+            .await
+            .expect("stream should be reset")
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains(&format!("error {}", PROTOCOL_ERROR.into_inner())),
+            "{err}"
+        );
+    }
+    // The connection is fine.
+    assert_eq!(echo(&conn, b"ok").await, b"ok");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_are_refused_without_a_listener() {
+    let t = start(KithServer::new(MemoryStore::new())).await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+    let (_send, mut recv) = open_stream(&conn, &StreamHeader::default()).await.unwrap();
+    let err = recv.read_to_end(1024).await.unwrap_err();
+    assert!(
+        err.to_string()
+            .contains(&format!("error {}", UNAVAILABLE.into_inner())),
+        "{err}"
+    );
+}
+
+#[cfg(feature = "axum")]
+#[tokio::test(flavor = "multi_thread")]
+async fn axum_handlers_see_the_client() {
+    use axum::extract::ConnectInfo;
+    use axum::routing::get;
+    use kith_server::ClientInfo;
+
+    let server = KithServer::new(MemoryStore::new());
+    let app = axum::Router::new().route(
+        "/",
+        get(|ConnectInfo(client): ConnectInfo<ClientInfo>| async move {
+            format!("id={} app={:?}", client.id, client.app)
+        }),
+    );
+    let listener = server.listener();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<ClientInfo>(),
+        )
+        .await
+        .unwrap();
+    });
+    let t = start(server).await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+    for app in [None, Some("notes".to_owned())] {
+        let header = StreamHeader { app: app.clone() };
+        let (mut send, mut recv) = open_stream(&conn, &header).await.unwrap();
+        send.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let response = String::from_utf8(recv.read_to_end(64 * 1024).await.unwrap()).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let body = response.split("\r\n\r\n").nth(1).unwrap();
+        assert_eq!(body, format!("id={} app={app:?}", phone.id()));
+    }
+}
+
+/// Reads until EOF, then replies with "got:" plus what it read.
+async fn spawn_upstream() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                s.read_to_end(&mut buf).await.unwrap();
+                s.write_all(b"got:").await.unwrap();
+                s.write_all(&buf).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_to_tcp_round_trip_with_half_close() {
+    let server = KithServer::new(MemoryStore::new());
+    tokio::spawn(proxy_to_tcp(server.listener(), spawn_upstream().await));
+    let t = start(server).await;
+    let phone = t.paired_phone().await;
+    let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+    let body: Vec<u8> = (0..1_000_000u32).map(|i| i as u8).collect();
+    let (mut send, mut recv) = open_stream(&conn, &StreamHeader::default()).await.unwrap();
+    send.write_all(&body).await.unwrap();
+    // The upstream only answers after EOF, so this checks the half-close.
+    send.finish().unwrap();
+    let response = recv.read_to_end(2_000_000).await.unwrap();
+    assert_eq!(&response[..4], b"got:");
+    assert!(response[4..] == body[..], "body corrupted in transit");
+}

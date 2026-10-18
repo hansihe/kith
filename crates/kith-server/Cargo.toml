@@ -1,0 +1,33 @@
+[package]
+name = "kith-server"
+description = "Server side of Kith's paired mode: invites, allowed phones, streams for axum or a TCP upstream"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["axum"]
+# `axum::serve::Listener` for `KithListener`, with the phone's identity as
+# connect info.
+axum = ["dep:axum"]
+# Terminal QR codes for add links.
+qr = ["dep:qrcode"]
+
+[dependencies]
+anyhow = "1.0.104"
+async-trait = "0.1.92"
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"], optional = true }
+data-encoding = "2.11.1"
+iroh = "1.3.0"
+kith-proto = { version = "0.1.0", path = "../kith-proto" }
+qrcode = { version = "0.14.1", default-features = false, optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
+tempfile = "3.27.0"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }
