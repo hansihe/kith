@@ -1,0 +1,11 @@
+[package]
+name = "uniffi-bindgen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Built from the workspace so the bindgen always matches the uniffi crate
+# version tunnel-ffi links against.
+[dependencies]
+uniffi = { version = "0.32.2", features = ["cli"] }

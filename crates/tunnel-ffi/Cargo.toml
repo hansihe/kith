@@ -1,0 +1,13 @@
+[package]
+name = "tunnel-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "tunnel_ffi"
+
+[dependencies]
+uniffi = "0.32.2"

@@ -1,0 +1,19 @@
+[package]
+name = "tunnel-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+async-trait = "0.1.92"
+iroh = "1.3.0"
+iroh-tickets = "1.0.0"
+rand = "0.10.3"
+thiserror = "2.0.21"
+tokio = { version = "1.53.3", features = ["net", "io-util", "rt", "macros", "time", "sync"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }

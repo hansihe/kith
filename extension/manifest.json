@@ -1,0 +1,40 @@
+{
+  "manifest_version": 2,
+  "name": "iroh tunnel",
+  "version": "0.1.0",
+  "description": "Routes *.iroh through the app's local SOCKS5 proxy.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tunnel@iroh-direct-browser",
+      "strict_min_version": "91.1"
+    }
+  },
+  "permissions": [
+    "proxy",
+    "*://*.iroh/*",
+    "nativeMessaging",
+    "geckoViewAddons"
+  ],
+  "background": {
+    "scripts": [
+      "config.js",
+      "background.js"
+    ]
+  },
+  "experiment_apis": {
+    "irohPrefs": {
+      "schema": "experiments/prefs/schema.json",
+      "parent": {
+        "scopes": [
+          "addon_parent"
+        ],
+        "script": "experiments/prefs/api.js",
+        "paths": [
+          [
+            "irohPrefs"
+          ]
+        ]
+      }
+    }
+  }
+}

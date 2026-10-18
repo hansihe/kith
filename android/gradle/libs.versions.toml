@@ -1,0 +1,15 @@
+[versions]
+agp = "9.4.1"
+# Release channel. 158 is the first with the fix for bug 1918915.
+geckoview = "158.0.20261007201254"
+jna = "5.19.1"
+# AGP 9.4 bundles Kotlin 2.2, which can't read GeckoView 158's 2.4 stdlib.
+kotlin = "2.4.21"
+
+[libraries]
+geckoview = { module = "org.mozilla.geckoview:geckoview", version.ref = "geckoview" }
+jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

@@ -1,0 +1,305 @@
+// Runs the spike checks against whatever origin served this page and
+// reports them to /results. Check 9 (non-.iroh sites bypass the proxy) is a
+// navigation, so the runner does it, not this page.
+
+const params = new URLSearchParams(location.search);
+const OTHER_HOST = params.get("other") ?? "otherapp.iroh";
+const CHECK_TIMEOUT_MS = 15000;
+
+const sandbox = document.getElementById("sandbox");
+
+const ok = (detail = "") => ({ ok: true, detail });
+const fail = (detail) => ({ ok: false, detail });
+
+function randomBytes(n) {
+  const out = new Uint8Array(n);
+  // getRandomValues is capped at 64 KiB per call.
+  for (let i = 0; i < n; i += 65536) {
+    crypto.getRandomValues(out.subarray(i, Math.min(n, i + 65536)));
+  }
+  return out;
+}
+
+function randomToken() {
+  return Array.from(randomBytes(8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function fnv1a32(bytes) {
+  let h = 0x811c9dc5;
+  for (const b of bytes) h = Math.imul(h ^ b, 0x01000193) >>> 0;
+  return h >>> 0;
+}
+
+function bytesEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function withTimeout(promise, ms, what) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error(`failed to load ${src}`));
+    img.src = src;
+    sandbox.append(img);
+  });
+}
+
+async function checkImage(src) {
+  const img = await loadImage(src);
+  return img.naturalWidth === 64 ? ok(src) : fail(`${src}: naturalWidth=${img.naturalWidth}`);
+}
+
+const checks = {
+  // 1. Page and assets load.
+  "1 page+assets": async () => {
+    const css = getComputedStyle(document.documentElement).getPropertyValue("--css-loaded").trim();
+    return css === "1" ? ok("app.js ran, app.css applied") : fail(`--css-loaded=${css}`);
+  },
+
+  // 2. The allowlist makes http://*.iroh a secure context.
+  "2 isSecureContext": async () =>
+    window.isSecureContext ? ok() : fail("window.isSecureContext is false"),
+
+  // 3. Request bodies arrive intact.
+  "3a POST json": async () => {
+    const body = JSON.stringify({ token: randomToken(), data: "x".repeat(200_000) });
+    const res = await fetch("/echo", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+    });
+    const echoed = await res.text();
+    return echoed === body ? ok(`${body.length} bytes`) : fail(`sent ${body.length}, got ${echoed.length}`);
+  },
+
+  "3b PUT binary": async () => {
+    const body = randomBytes(1024 * 1024);
+    const res = await fetch("/echo", { method: "PUT", body });
+    const echoed = new Uint8Array(await res.arrayBuffer());
+    return bytesEqual(echoed, body) ? ok("1 MiB") : fail(`sent ${body.length}, got ${echoed.length}`);
+  },
+
+  "3c multipart fetch": async () => {
+    const bytes = randomBytes(1024 * 1024);
+    const form = new FormData();
+    form.append("note", "hello multipart");
+    form.append("blob", new Blob([bytes]), "blob.bin");
+    const res = await fetch("/upload", { method: "POST", body: form });
+    return verifyUpload(await res.json(), bytes, "hello multipart");
+  },
+
+  // A real <form> submission: the reason JS-level patching was rejected.
+  "3d HTML form post": async () => {
+    const bytes = randomBytes(256 * 1024);
+    const iframe = Object.assign(document.createElement("iframe"), { name: "formsink" });
+    const form = Object.assign(document.createElement("form"), {
+      method: "post",
+      action: "/upload?form=true",
+      enctype: "multipart/form-data",
+      target: "formsink",
+    });
+    const text = Object.assign(document.createElement("input"), {
+      type: "text",
+      name: "note",
+      value: "hello form",
+    });
+    const file = Object.assign(document.createElement("input"), { type: "file", name: "blob" });
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], "blob.bin", { type: "application/octet-stream" }));
+    file.files = dt.files;
+    form.append(text, file);
+    sandbox.append(iframe, form);
+
+    const result = new Promise((resolve, reject) => {
+      addEventListener("message", function onMessage(e) {
+        if (e.data?.type !== "form-result") return;
+        removeEventListener("message", onMessage);
+        resolve(e.data.result);
+      });
+      // The success page posts a message before its load event; anything
+      // else (an error page) lands here.
+      iframe.addEventListener("load", () => {
+        setTimeout(() => {
+          const text = iframe.contentDocument?.body?.textContent ?? "(cross-origin)";
+          reject(new Error(`form response without result: ${text.slice(0, 200)}`));
+        }, 500);
+      });
+    });
+    form.submit();
+    return verifyUpload(await result, bytes, "hello form");
+  },
+
+  // 4. WebSocket echo, text and binary.
+  "4 WebSocket echo": async () => {
+    const ws = new WebSocket(`ws://${location.host}/ws`);
+    ws.binaryType = "arraybuffer";
+    const text = `hello ${randomToken()}`;
+    const binary = randomBytes(64 * 1024);
+    const received = [];
+    await new Promise((resolve, reject) => {
+      ws.onerror = () => reject(new Error("WebSocket error"));
+      ws.onclose = (e) => reject(new Error(`closed early: code ${e.code}`));
+      ws.onopen = () => {
+        ws.send(text);
+        ws.send(binary);
+      };
+      ws.onmessage = (e) => {
+        received.push(e.data);
+        if (received.length === 2) resolve();
+      };
+    });
+    ws.onclose = null;
+    ws.close();
+    const [gotText, gotBinary] = received;
+    if (gotText !== text) return fail(`text mismatch: ${gotText}`);
+    if (!bytesEqual(new Uint8Array(gotBinary), binary)) return fail("binary mismatch");
+    return ok("text + 64 KiB binary");
+  },
+
+  // 5. Service worker registers and controls the page.
+  "5 service worker": async () => {
+    if (!("serviceWorker" in navigator)) return fail("navigator.serviceWorker missing");
+    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    await navigator.serviceWorker.ready;
+    if (!navigator.serviceWorker.controller) {
+      // sw.js calls clients.claim() on activate.
+      await new Promise((resolve) =>
+        navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true })
+      );
+    }
+    const pong = await (await fetch("/sw-ping")).text();
+    return pong === "from-sw" ? ok(`scope ${reg.scope}`) : fail(`/sw-ping returned "${pong}"`);
+  },
+
+  // 6. WebCrypto.
+  "6 crypto.subtle": async () => {
+    if (!crypto.subtle) return fail("crypto.subtle missing");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("abc"));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    if (hex !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
+      return fail(`bad SHA-256: ${hex}`);
+    }
+    const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
+      "sign",
+      "verify",
+    ]);
+    const alg = { name: "ECDSA", hash: "SHA-256" };
+    const data = new TextEncoder().encode("payload");
+    const sig = await crypto.subtle.sign(alg, key.privateKey, data);
+    const valid = await crypto.subtle.verify(alg, key.publicKey, sig, data);
+    return valid ? ok("SHA-256 + ECDSA P-256") : fail("signature did not verify");
+  },
+
+  // 7. A Secure cookie is stored and sent back.
+  "7 Secure cookie": async () => {
+    const v = randomToken();
+    await fetch(`/set-cookie?v=${v}`);
+    const sent = await (await fetch("/echo-cookie")).text();
+    if (!sent.includes(`sec=${v}`)) return fail(`server got cookie header "${sent}"`);
+    if (!document.cookie.includes(`sec=${v}`)) return fail("not visible in document.cookie");
+    return ok();
+  },
+
+  // 8. Images load (mixed-content upgrade bug 1918915).
+  "8a image relative": () => checkImage(`/img.png?r=${randomToken()}`),
+  "8b image absolute": () => checkImage(`http://${location.host}/img.png?r=${randomToken()}`),
+  "8c image cross-origin": () => checkImage(`http://${OTHER_HOST}/img.png?r=${randomToken()}`),
+  "8d fetch cross-origin": async () => {
+    const res = await fetch(`http://${OTHER_HOST}/whoami`);
+    const { host } = await res.json();
+    return host === OTHER_HOST ? ok(`Host: ${host}`) : fail(`Host: ${host}`);
+  },
+
+  // Extras: other request types that bypass fetch/XHR.
+  "x EventSource": async () => {
+    const es = new EventSource("/sse");
+    const got = [];
+    await new Promise((resolve, reject) => {
+      es.onmessage = (e) => {
+        got.push(e.data);
+        if (got.length === 3) resolve();
+      };
+      es.onerror = () => got.length < 3 && reject(new Error(`error after ${got.length} events`));
+    });
+    es.close();
+    return ok(got.join(", "));
+  },
+
+  "x sendBeacon": async () => {
+    const id = randomToken();
+    if (!navigator.sendBeacon(`/beacon?id=${id}`, "ping")) return fail("sendBeacon returned false");
+    for (let i = 0; i < 30; i++) {
+      const { seen } = await (await fetch(`/beacon-status?id=${id}`)).json();
+      if (seen) return ok();
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return fail("beacon never arrived");
+  },
+};
+
+function verifyUpload(result, bytes, note) {
+  const file = result.files?.[0];
+  if (result.fields?.note !== note) return fail(`note field: ${JSON.stringify(result.fields)}`);
+  if (!file) return fail("no file part received");
+  if (file.size !== bytes.length) return fail(`size ${file.size}, expected ${bytes.length}`);
+  if (file.fnv1a !== fnv1a32(bytes)) return fail("file content hash mismatch");
+  return ok(`${file.size} bytes, hash matches`);
+}
+
+function render(name, result) {
+  const row = document.createElement("tr");
+  const cells = [name, result.ok ? "PASS" : "FAIL", result.detail];
+  for (const text of cells) {
+    const td = document.createElement("td");
+    td.textContent = text;
+    row.append(td);
+  }
+  row.children[1].className = result.ok ? "pass" : "fail";
+  document.getElementById("results").append(row);
+}
+
+async function main() {
+  document.getElementById("origin").textContent = `Origin: ${location.origin}`;
+  const results = [];
+  for (const [name, check] of Object.entries(checks)) {
+    let result;
+    try {
+      result = await withTimeout(Promise.resolve().then(check), CHECK_TIMEOUT_MS, name);
+    } catch (e) {
+      result = fail(String(e?.message ?? e));
+    }
+    results.push({ name, ...result });
+    render(name, result);
+  }
+
+  const passed = results.filter((r) => r.ok).length;
+  document.getElementById("summary").textContent = `${passed}/${results.length} passed`;
+
+  const report = {
+    url: location.href,
+    userAgent: navigator.userAgent,
+    checks: results,
+  };
+  window.__results = report;
+  try {
+    await fetch("/results", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(report),
+    });
+  } catch (e) {
+    console.error("failed to report results", e);
+  }
+}
+
+main();

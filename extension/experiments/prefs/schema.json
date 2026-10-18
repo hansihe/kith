@@ -1,0 +1,23 @@
+[
+  {
+    "namespace": "irohPrefs",
+    "description": "Sets the few Gecko prefs the app depends on.",
+    "functions": [
+      {
+        "name": "set",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          { "name": "name", "type": "string" },
+          { "name": "value", "type": "any" }
+        ]
+      },
+      {
+        "name": "get",
+        "type": "function",
+        "async": true,
+        "parameters": [{ "name": "name", "type": "string" }]
+      }
+    ]
+  }
+]
