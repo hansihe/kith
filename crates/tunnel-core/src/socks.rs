@@ -40,6 +40,7 @@ const ATYP_DOMAIN: u8 = 0x03;
 pub enum Reply {
     Succeeded = 0x00,
     GeneralFailure = 0x01,
+    NotAllowed = 0x02,
     HostUnreachable = 0x04,
     ConnectionRefused = 0x05,
     CommandNotSupported = 0x07,
@@ -170,6 +171,7 @@ async fn handle(
                 ConnectError::UnknownHost(_) | ConnectError::Unreachable(_) => {
                     Reply::HostUnreachable
                 }
+                ConnectError::NotPaired => Reply::NotAllowed,
                 ConnectError::Refused(_) => Reply::ConnectionRefused,
                 ConnectError::Other(_) => Reply::GeneralFailure,
             };

@@ -100,7 +100,7 @@ phone's master secret and the server's endpoint id.
 - Client side in `tunnel-core`: paired mode in `IrohConnector` (one cached
   connection per app, reconnecting) and `pair()`.
 - `tunnel` CLI: `tunnel serve --upstream 127.0.0.1:3000 --state ./state`,
-  `tunnel serve invite [--label] [--expires]`, `tunnel socks --paired <link>`.
+  `tunnel serve invite [--label] [--expires] [--uses] [--qr]`, `tunnel serve clients`, `tunnel serve remove`, and `tunnel socks --add <link> --identity <file>`.
 
 The ALPNs and the link scheme are constants in `kith-proto`, so they are a
 one-line change until the first release. The Android application id
@@ -229,8 +229,9 @@ long-press menu on links and images, and full-screen video.
 1. **Phase 2, step 1: dumbpipe mode** (done, see FINDINGS): iroh connector,
    `tunnel socks --dumbpipe`, checks pass through iroh on desktop and phone.
 2. **Design discussion: the crate and its storage**, before step 2.
-3. **Phase 2, step 2: paired mode**: our protocol, invites, per-server phone
-   identities, `tunnel serve` and `tunnel serve invite`.
+3. **Phase 2, step 2: paired mode** (done on desktop; phone run pending):
+   our protocol, invites, per-server phone identities, `tunnel serve` and
+   `tunnel serve invite`.
 4. **Phase 3, first usable version**: iroh in the app, app list, add by paste
    or link, endpoint-id origins, no chrome with outside links going to the
    default browser, file picker and basic dialogs, offline screen with retry.

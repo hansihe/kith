@@ -9,8 +9,10 @@ over iroh. See [brief.md](brief.md) for the original design,
 
 | Path | What |
 |---|---|
-| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). |
-| `crates/tunnel-cli` | `tunnel` binary. `tunnel socks --dumbpipe <ticket>` or `tunnel socks --map myapp.alt=127.0.0.1:3000` |
+| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). `IrohConnector` speaks Kith paired mode, dumbpipe, or picks automatically, with a separate phone identity per server. |
+| `crates/kith-proto` | Kith paired mode wire format, invite tokens, `kith://add` links, phone-side `pair`/`connect`. |
+| `crates/kith-server` | Server SDK for paired mode: allowed phones and invites (memory or JSON file), iroh protocol handlers, an axum listener exposing the phone's id, forwarding to a TCP port. |
+| `crates/tunnel-cli` | `tunnel` binary: `tunnel socks` (browser-side proxy: `--add <kith link>`, `--dumbpipe <ticket>` or `--map host=addr`) and `tunnel serve` (paired-mode server in front of a local port, plus `invite`, `clients`, `remove`). |
 | `crates/tunnel-ffi` | uniffi bindings for Android (currently just `version()`). |
 | `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
 | `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
@@ -38,6 +40,12 @@ nix run .#desktop-check -- --iroh --pref security.warn_submit_secure_to_insecure
 nix run .#device-check
 nix run .#device-check -- --keep-submit-warning   # reproduce the form prompt
 nix run .#device-check -- --iroh                  # through dumbpipe over iroh
+nix run .#desktop-check -- --paired --pref security.warn_submit_secure_to_insecure=false
+
+# Serve a local web app in paired mode and pair a proxy with it by hand.
+cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state
+cargo run -p tunnel-cli -- serve invite --state ./state --qr   # prints a kith://add link
+cargo run -p tunnel-cli -- socks --identity ./phone.key --add '<link>'
 
 # Browse any app served by dumbpipe through the proxy by hand.
 dumbpipe listen-tcp --host 127.0.0.1:3000         # prints a ticket

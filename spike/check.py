@@ -8,7 +8,9 @@ done here by navigation.
 By default the proxy maps myapp.alt and otherapp.alt straight to the test
 app over TCP. With --iroh, two `dumbpipe listen-tcp` endpoints (one per
 origin) front the test app and the proxy reaches them over iroh, so the hosts
-become <endpoint id>.alt. (Phase 2)
+become <endpoint id>.alt. With --paired, two `tunnel serve` endpoints do the
+same in Kith's paired mode: each makes an invite and the proxy pairs with it
+through the kith://add link. (Phase 2)
 
   desktop  Firefox via geckodriver; the extension is loaded as a temporary
            add-on with the proxy config baked into config.js. (Phase 1A)
@@ -19,8 +21,8 @@ become <endpoint id>.alt. (Phase 2)
 
 Run through the flake so every tool is pinned:
 
-    nix run .#desktop-check -- [--iroh] [--headed] [--pref name=value ...]
-    nix run .#device-check  -- [--iroh] [--serial SERIAL] [--keep-submit-warning]
+    nix run .#desktop-check -- [--iroh | --paired] [--headed] [--pref name=value ...]
+    nix run .#device-check  -- [--iroh | --paired] [--serial SERIAL] [--keep-submit-warning]
 """
 
 import argparse
@@ -71,11 +73,14 @@ def wait_for_port(port, timeout=10):
 
 class Backend:
     """The test app plus the SOCKS proxy in front of it, and with iroh the
-    dumbpipe endpoints in between."""
+    server endpoints in between.
 
-    def __init__(self, out, iroh=False):
+    transport: "direct" (TCP), "dumbpipe" or "paired".
+    """
+
+    def __init__(self, out, transport="direct"):
         self.out = out
-        self.iroh = iroh
+        self.transport = transport
         self.procs = []
 
     def __enter__(self):
@@ -86,10 +91,17 @@ class Backend:
             stderr=open(self.app_log, "w")))
         wait_for_port(self.app_port)
 
-        if self.iroh:
+        if self.transport == "dumbpipe":
             targets = []
             for name in ("app", "other"):
                 targets += ["--dumbpipe", self.start_dumbpipe(name)]
+        elif self.transport == "paired":
+            # A fresh phone identity, so pairing really happens every run.
+            identity = self.out / "identity"
+            identity.unlink(missing_ok=True)
+            targets = ["--identity", str(identity)]
+            for name in ("app", "other"):
+                targets += ["--add", self.start_kith_server(name)]
         else:
             targets = [a for host in DIRECT_HOSTS
                        for a in ("--map", f"{host}=127.0.0.1:{self.app_port}")]
@@ -104,8 +116,9 @@ class Backend:
         self.app_host, self.other_host = self.proxy["hosts"]
         self.hosts = ",".join(self.proxy["hosts"])
         self.page_url = f"http://{self.app_host}/?other={self.other_host}"
-        print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}"
-              + (", via iroh (dumbpipe)" if self.iroh else ", direct TCP"))
+        via = {"direct": "direct TCP", "dumbpipe": "via iroh (dumbpipe)",
+               "paired": "via iroh (Kith paired mode)"}[self.transport]
+        print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, {via}")
         print(f"app host: {self.app_host}")
         return self
 
@@ -127,11 +140,37 @@ class Backend:
         for p in self.procs:
             p.terminate()
 
+    def start_kith_server(self, name, timeout=30):
+        """Starts `tunnel serve` in front of the test app with a fresh state
+        directory, and returns a kith://add link with a one-time invite."""
+        state = self.out / f"serve-{name}"
+        shutil.rmtree(state, ignore_errors=True)
+        log = self.out / f"serve-{name}.log"
+        server = subprocess.Popen(
+            ["tunnel", "serve", "--upstream", f"127.0.0.1:{self.app_port}", "--state", str(state)],
+            env={**os.environ, "RUST_LOG": "info,kith_server=debug"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "w"), text=True)
+        self.procs.append(server)
+        json.loads(server.stdout.readline())
+        # The server writes its address (relay + direct addresses) once it
+        # knows it; invites made before that only carry the id.
+        deadline = time.time() + timeout
+        while not (state / "addr").exists():
+            if time.time() > deadline:
+                raise RuntimeError(f"tunnel serve wrote no address (see {log})")
+            time.sleep(0.2)
+        invite = subprocess.run(
+            ["tunnel", "serve", "invite", "--state", str(state), "--label", "check.py"],
+            check=True, capture_output=True, text=True)
+        return invite.stdout.strip()
+
     def tunnels_opened(self):
         return self.socks_log.read_text().count("tunnel open")
 
     def connect_times(self):
-        """Milliseconds to open each iroh stream (connection + handshake)."""
+        """Milliseconds to open each tunnel over iroh: for dumbpipe a new
+        connection, for paired mode a stream (plus the connection, if none
+        was open yet)."""
         return [int(ms) for ms in re.findall(r"connect_ms=(\d+)", plain_text(self.socks_log))]
 
     def app_saw(self, pattern):
@@ -160,7 +199,7 @@ def report(checks, prompts, out, extra, backend):
         print(f"  PROMPT (dismissed): {text}")
     if times := sorted(backend.connect_times()):
         extra = {**extra, "iroh_connect_ms": times}
-        print(f"\n{len(times)} iroh connections; open took median {times[len(times) // 2]} ms,"
+        print(f"\n{len(times)} tunnels over iroh; opening took median {times[len(times) // 2]} ms,"
               f" max {times[-1]} ms")
     passed = sum(c["ok"] for c in checks)
     print(f"\n{passed}/{len(checks)} passed. Logs in {out}")
@@ -225,7 +264,7 @@ def run_desktop(args, out):
             time.sleep(0.5)
         raise RuntimeError("page never reported results (see checks.png)")
 
-    with Backend(out, iroh=args.iroh) as backend:
+    with Backend(out, transport=args.transport) as backend:
         xpi = build_xpi(args.extension, backend.proxy, out)
 
         opts = Options()
@@ -274,7 +313,7 @@ def run_desktop(args, out):
                                     f"title: {driver.title!r}"))
 
             code = report(checks, prompts, out,
-                          {"mode": "desktop", "iroh": args.iroh, "prefs": prefs}, backend)
+                          {"mode": "desktop", "transport": args.transport, "prefs": prefs}, backend)
             if args.keep_open:
                 input("Press Enter to close the browser… ")
             return code
@@ -344,7 +383,7 @@ def run_device(args, out):
     # Start from a clean profile so a pass proves they were applied at runtime.
     dev.adb("shell", "pm", "clear", PACKAGE)
 
-    with Backend(out, iroh=args.iroh) as backend:
+    with Backend(out, transport=args.transport) as backend:
         for port in (backend.app_port, backend.proxy["port"]):
             dev.adb("reverse", f"tcp:{port}", f"tcp:{port}")
         proxy_extras = {
@@ -419,7 +458,7 @@ def run_device(args, out):
             dev.adb("reverse", "--remove-all", check=False)
 
         return report(checks, prompts, out,
-                      {"mode": "device", "iroh": args.iroh, "model": model,
+                      {"mode": "device", "transport": args.transport, "model": model,
                        "keep_submit_warning": args.keep_submit_warning}, backend)
 
 
@@ -428,8 +467,12 @@ def main():
     common.add_argument("--out", type=Path, default=Path("spike/out"))
     common.add_argument("--timeout", type=float, default=240, help="seconds to wait for page results")
     common.add_argument("--no-internet", action="store_true", help="skip the example.com direct check")
-    common.add_argument("--iroh", action="store_true",
-                        help="put dumbpipe endpoints between the proxy and the test app (Phase 2)")
+    transport = common.add_mutually_exclusive_group()
+    transport.add_argument("--iroh", dest="transport", action="store_const", const="dumbpipe",
+                           help="put dumbpipe endpoints between the proxy and the test app (Phase 2)")
+    transport.add_argument("--paired", dest="transport", action="store_const", const="paired",
+                           help="put `tunnel serve` endpoints in front and pair with them (Phase 2)")
+    common.set_defaults(transport="direct")
 
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -453,7 +496,8 @@ def main():
                         help="leave security.warn_submit_secure_to_insecure at its default")
 
     args = ap.parse_args()
-    out = (args.out / (args.mode + ("-iroh" if args.iroh else ""))).resolve()
+    suffix = {"direct": "", "dumbpipe": "-iroh", "paired": "-paired"}[args.transport]
+    out = (args.out / (args.mode + suffix)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     return run_desktop(args, out) if args.mode == "desktop" else run_device(args, out)
 

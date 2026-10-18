@@ -24,6 +24,10 @@ pub type BoxStream = Box<dyn Stream>;
 pub enum ConnectError {
     #[error("no mapping for host {0:?}")]
     UnknownHost(String),
+    /// The server refuses this phone: not on its allowed list (never
+    /// paired, or removed). Retrying won't help; pairing again will.
+    #[error("not paired with this server")]
+    NotPaired,
     #[error("connection refused: {0}")]
     Refused(#[source] io::Error),
     #[error("unreachable: {0:#}")]

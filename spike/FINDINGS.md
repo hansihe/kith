@@ -162,7 +162,55 @@ allowlist and the origins; iroh on the phone is Phase 3.
   - We could upstream dumbpipe accepting several streams per connection; it
     would be backwards compatible.
 
+## Phase 2, step 2: Kith paired mode
+
+`kith-proto` (wire format, phone-side helpers) and `kith-server` (the server
+SDK) implement the design in [TARGET.md](../TARGET.md). `IrohConnector` gains
+`Paired` and `Auto` protocols and one endpoint per server, and the CLI gains
+`tunnel serve` (+ `invite`, `clients`, `remove`) and `tunnel socks --add`.
+Runner: `--paired` starts one `tunnel serve` per origin, makes an invite for
+each and has the proxy pair through the `kith://add` links.
+
+| Run | Result |
+|---|---|
+| desktop Firefox 158, `--paired` | **18/18** |
+| physical phone, `--paired` | not run yet (phone unplugged) |
+| desktop direct and `--iroh` (regression) | 18/18 each |
+
+- Each origin: **one pairing, one iroh connection**, all streams on it. The
+  first tunnel took 251 ms (connect + welcome); the other four opened in 0 ms.
+- The invite was used up (0 uses left); `secret.key` and `store.json` are
+  owner-only.
+- iroh offers several ALPNs in one attempt (`ConnectOptions::
+  with_additional_alpns`), so `Auto` costs nothing over a plain connect.
+- Removing a phone closes its live connection; removals by another process
+  (`tunnel serve remove`) take effect within the server's 3 s revalidation.
+
+### macOS firewall
+
+The Mac's application firewall is on with stealth mode. A newly built binary
+that accepts incoming connections is blocked until someone answers the
+"allow incoming connections?" prompt, so iroh only has the relay (about
+100 ms per round trip here, even on loopback). This is the likely cause of the
+slow first dumbpipe runs, and the subagent's paired smoke test (built while
+nobody was at the Mac) stayed on the relay too. Allow `tunnel` and `dumbpipe`
+or expect relay timings.
+
+### Open points
+
+- iroh 1.3 always sends QUIC keep-alives (5 s) and the builder can't turn
+  them off, so closing idle endpoints (default 5 min) is what saves battery.
+- A server that crashes (rather than shuts down) leaves a cached connection
+  that looks alive until iroh's idle timeout (about 15–30 s). A CONNECT in that
+  window succeeds at the SOCKS level and then fails. Phase 3's connection
+  state work should cover this.
+- A phone that isn't paired dials again on every CONNECT to learn that; a
+  short negative cache would make "not paired" fail fast.
+- Used-up and expired invites stay in the store (so pairing reports why);
+  nothing prunes them yet.
+
 ## Next
 
-Discuss the server crate and its storage (see [TARGET.md](../TARGET.md)),
-then Phase 2 step 2: paired mode (our protocol, invites, `tunnel serve`).
+- Run `--paired` on the phone.
+- Phase 3: iroh in the app (tunnel-core through tunnel-ffi), the app list
+  and adding apps by link.

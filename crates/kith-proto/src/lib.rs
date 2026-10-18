@@ -27,7 +27,7 @@ mod token;
 
 pub use client::{
     ConnectError, OpenStreamError, PAIR_TIMEOUT, PairClientError, WELCOME_TIMEOUT, connect,
-    open_stream, pair,
+    open_stream, pair, wait_for_welcome,
 };
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
 pub use key::derive_client_key;

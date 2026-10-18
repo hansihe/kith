@@ -3860,6 +3860,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "data-encoding",
+ "kith-server",
  "serde_json",
  "tokio",
  "tracing",
@@ -3875,6 +3877,8 @@ dependencies = [
  "async-trait",
  "iroh",
  "iroh-tickets",
+ "kith-proto",
+ "kith-server",
  "rand 0.10.3",
  "thiserror 2.0.21",
  "tokio",

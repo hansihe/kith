@@ -120,14 +120,19 @@ pub async fn connect(
     endpoint: &Endpoint,
     server: impl Into<EndpointAddr>,
 ) -> Result<Connection, ConnectError> {
-    let conn =
-        endpoint
-            .connect(server, ALPN)
-            .await
-            .map_err(|e| match handshake_close_reason(&e) {
-                Some(reason) if is_not_paired(reason) => ConnectError::NotPaired,
-                _ => ConnectError::Unreachable(e),
-            })?;
+    let conn = endpoint.connect(server, ALPN).await?;
+    wait_for_welcome(conn).await
+}
+
+/// Waits for the [`Welcome`] on a connection the server accepted on
+/// [`ALPN`], and returns it once ready for [`open_stream`].
+///
+/// [`connect`] does this; call it directly after connecting yourself, e.g.
+/// when offering several ALPNs in one attempt and the server picked
+/// [`ALPN`]. Errors from such a connect convert into [`ConnectError`] with
+/// `?`, so a server refusing the phone during the handshake is reported as
+/// [`ConnectError::NotPaired`] too.
+pub async fn wait_for_welcome(conn: Connection) -> Result<Connection, ConnectError> {
     let result = match timeout(WELCOME_TIMEOUT, read_welcome(&conn)).await {
         Ok(Ok(welcome)) => {
             debug!(
@@ -145,6 +150,15 @@ pub async fn connect(
     }
     conn.close(PROTOCOL_ERROR, b"no valid welcome");
     result
+}
+
+impl From<iroh::endpoint::ConnectError> for ConnectError {
+    fn from(e: iroh::endpoint::ConnectError) -> Self {
+        match handshake_close_reason(&e) {
+            Some(reason) if is_not_paired(reason) => Self::NotPaired,
+            _ => Self::Unreachable(e),
+        }
+    }
 }
 
 async fn read_welcome(conn: &Connection) -> Result<Welcome, ConnectError> {
