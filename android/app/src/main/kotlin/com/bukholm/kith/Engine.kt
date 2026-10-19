@@ -199,18 +199,16 @@ object Engine {
         .put("prefs", JSONObject(prefs(hosts)))
 }
 
-/**
- * What `window.kith.connection` says for [state] (see web/kith.d.ts):
- * Idle (no connection open, none failing: the next request dials) counts
- * as connecting.
- */
+/** What `window.kith.connection` says for [state] (see web/kith.d.ts). */
 private fun pageState(state: ServerState): JSONObject {
     val connection = state.connection
     val json = JSONObject()
         .put(
             "state",
             when (connection) {
-                ConnectionState.Idle, ConnectionState.Connecting -> "connecting"
+                // No connection open, none failing: the next request dials.
+                ConnectionState.Idle -> "idle"
+                ConnectionState.Connecting -> "connecting"
                 is ConnectionState.Connected -> "connected"
                 is ConnectionState.Unreachable -> "unreachable"
                 is ConnectionState.NotPaired -> "not-paired"

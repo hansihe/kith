@@ -11,9 +11,15 @@
  *
  * ```js
  * const connection = window.kith?.connection;
+ * let generation = connection?.generation;
  * connection?.addEventListener("change", () => {
- *   if (connection.state === "connected") reconnectStreams();
- *   else showBanner(connection.state);
+ *   const { state } = connection;
+ *   if (state === "unreachable" || state === "not-paired") showBanner(state);
+ *   else hideBanner(); // connected, idle, or connecting (wait)
+ *   if (state === "connected" && connection.generation !== generation) {
+ *     generation = connection.generation;
+ *     reopenStreams(); // the old connection's streams have failed
+ *   }
  * });
  * ```
  */
@@ -23,10 +29,16 @@ interface KithConnection extends EventTarget {
   /**
    * - `"connected"`: there is a connection; requests go through. See
    *   {@link KithConnection.generation} and the stalls described there.
-   * - `"connecting"`: no verdict yet. The phone is dialling the server (for
-   *   the first time, or again after losing the connection), or has no
-   *   connection open because none was needed lately (the next request
-   *   dials). Wait.
+   * - `"idle"`: no connection is open because nothing has used it for a
+   *   while (five minutes without a request or stream). Not an error:
+   *   requests work as usual, and the next one dials (the state goes
+   *   `"connecting"`, then `"connected"` with a new generation). Treat it
+   *   like `"connected"` when deciding whether to make requests. Nothing
+   *   needs reopening: a connection only goes idle once none of its
+   *   streams has been open for that long.
+   * - `"connecting"`: no verdict yet. The phone is dialling the server, for
+   *   the first time, again after losing the connection, or because a
+   *   request came while idle. Wait.
    * - `"unreachable"`: the last attempt failed: the server is off, or the
    *   phone has no network. The phone keeps dialling in the background, at
    *   once when its network changes; requests fail at once meanwhile. Wait;
@@ -37,7 +49,7 @@ interface KithConnection extends EventTarget {
    *
    * Changes fire `change`.
    */
-  readonly state: "connected" | "connecting" | "unreachable" | "not-paired";
+  readonly state: "connected" | "idle" | "connecting" | "unreachable" | "not-paired";
 
   /**
    * How the connection reaches the server while `state` is `"connected"`:
@@ -120,8 +132,9 @@ interface Window {
    *
    * Kith also fires the standard `offline` event on `window` when `state`
    * becomes `"unreachable"` or `"not-paired"`, and `online` when it is
-   * `"connected"` again after that. Path and generation changes alone fire
-   * neither. They are untrusted events (`isTrusted` is false), and the
+   * `"connected"` again after that. `"idle"` fires neither (connected to
+   * idle and back is not a disconnection), nor do path and generation
+   * changes alone. They are untrusted events (`isTrusted` is false), and the
    * browser fires its own as well when the phone's network goes and comes
    * back. `navigator.onLine` is the browser's: it reflects the phone's
    * network, not the server.

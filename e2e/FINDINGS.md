@@ -1169,6 +1169,18 @@ with generation 1 at load; server killed and restarted: `change`
 (connecting), `change` (unreachable), `offline`, `change` (connected),
 `online`, generation 2.
 
+The tunnel's `Idle` (closed after five minutes without use) is its own
+state, `"idle"`, not `"connecting"`: nothing dials then, so an app
+waiting out "connecting" would wait forever. It fires neither `offline`
+nor `online`. tunnel-core only closes a connection for idleness once no
+lease is out for the idle timeout, and every open stream holds one
+(`IrohStream` keeps its `Lease`), so going idle loses no stream; a test
+holds a stream across three idle timeouts
+(`open_stream_keeps_the_connection_from_going_idle`). The other ways to
+`Idle` don't come from a live connection with streams, except re-adding a
+server with a different protocol, which closes the connection under its
+streams.
+
 ### Window lifecycle
 
 - `onKill`: the session is closed; reopening it isn't enough, the

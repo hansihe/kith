@@ -12,6 +12,7 @@ use iroh::endpoint::presets;
 use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use kith_server::{Hooks, InviteOptions, KithServer, MemoryStore, Store, proxy_to_tcp};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tunnel_core::kith_proto::AddLink;
 use tunnel_core::{ConnectionState, IrohConnector, Probe, Protocol};
 
@@ -358,6 +359,44 @@ fn idle_endpoint_is_closed_and_reopened() {
         tokio::time::sleep(Duration::from_millis(1000)).await;
         round_trip(proxy, &host, b"two").await;
         assert_eq!(t.seen.count() - before, 2, "expected a fresh connection");
+    });
+}
+
+/// A connection only goes idle once no stream has been open for the idle
+/// timeout: a stream held open longer keeps it, on the same generation, and
+/// still works. Apps rely on this (web/kith.d.ts: going idle loses no
+/// stream).
+#[test]
+fn open_stream_keeps_the_connection_from_going_idle() {
+    common::run(async {
+        let t = TestServer::start().await;
+        let connector =
+            Arc::new(connector(rand::random()).idle_timeout(Duration::from_millis(300)));
+        let host = connector.add_link(&t.invite_link().await).await.unwrap();
+        let id = tunnel_core::id_from_host(&host).unwrap();
+        let proxy = spawn_proxy(connector.clone()).await;
+
+        let (mut stream, reply) = socks_connect(proxy, &host).await;
+        assert_eq!(reply, 0x00);
+        let generation = connector.status(id).unwrap().generation;
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let status = connector.status(id).unwrap();
+        assert!(
+            matches!(status.state, ConnectionState::Connected { .. }),
+            "{status:?}"
+        );
+        assert_eq!(status.generation, generation);
+        stream.write_all(b"held").await.unwrap();
+        stream.shutdown().await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        assert_eq!(response, b"got:held");
+        drop(stream);
+
+        // Then unused for the idle timeout: idle.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let status = connector.status(id).unwrap();
+        assert!(matches!(status.state, ConnectionState::Idle), "{status:?}");
     });
 }
 

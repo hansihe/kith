@@ -31,7 +31,8 @@
   const page = window.wrappedJSObject;
   let current = initial;
   // Whether the page was last told `offline` (or loaded while the server
-  // was down): `online` follows once it is connected again.
+  // was down): `online` follows once it is connected again. "idle" is
+  // neither up nor down, so it changes nothing here.
   const down = (state) => state === "unreachable" || state === "not-paired";
   let offline = down(current.state);
 
