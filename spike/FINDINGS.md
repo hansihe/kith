@@ -288,4 +288,5 @@ Screenshots: `spike/out/*/device-ui/` (`list-empty`, `confirm`, `app`,
 
 ## Next
 
-- Phase 3: the app list and adding apps by link.
+- Phase 3, step 3: dialogs and file picker, the offline screen, and a probe
+  when adding without an invite.
