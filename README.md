@@ -43,6 +43,14 @@ nix run .#device-check -- --iroh                  # through dumbpipe over iroh
 nix run .#device-check -- --paired --in-app       # the phone runs the tunnel itself
 nix run .#desktop-check -- --paired --pref security.warn_submit_secure_to_insecure=false
 
+# Android without the phone: an emulator (Apple Silicon only; state in .emulator/).
+nix run .#emulator                   # boots headless, prints emulator-5554
+adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
+nix run .#device-check -- --serial emulator-5554 --paired --in-app
+nix run .#device-check -- --serial emulator-5554 --ui
+nix run .#emulator -- --window       # visible window (stop it first if running)
+nix run .#emulator -- stop           # or: status; start --wipe resets the data
+
 # Serve a local web app in paired mode and pair a proxy with it by hand.
 cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state
 cargo run -p tunnel-cli -- serve invite --state ./state --qr   # prints a kith://add link

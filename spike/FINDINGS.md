@@ -372,6 +372,127 @@ the phone's Google accounts; `spike/out` is not committed.
   the check waits and verifies. A picture-in-picture window on the test
   phone covered list rows, so the check taps rows near their left edge.
 
+## Emulator
+
+`nix run .#emulator` boots an Android emulator for the device checks when
+the phone isn't connected (`spike/emulator.sh`; Apple Silicon only). The
+flake adds emulator 37.3.4 and one system image in a separate SDK, so the dev
+shell doesn't grow; platform-tools is the same package as the dev shell's, so
+adb client and server match. Everything lives in `.emulator/` (gitignored):
+the AVD and the emulator's own `HOME`, so nothing goes to `~/.android` or
+`~` (it otherwise writes `~/.emulator_console_auth_token` and
+`~/Library/Caches/TemporaryItems/avd/`). An empty console token turns
+console auth off: `adb emu …` works, but adb then prints nothing back.
+
+- **Image:** `system-images;android-37.2;google_apis_ps16k;arm64-v8a`
+  (Android 17, Google APIs, 16 KB pages; matches compileSdk 37.2). The APK
+  installs and runs on 16 KB pages, so our `libtunnel_ffi.so` and
+  GeckoView's libraries are aligned. Google APIs rather than ATD, for a
+  launcher (pinned shortcuts later). Pixel 8 profile (1080x2400, 420 dpi,
+  close to the S25), 4 GB RAM, `-gpu swiftshader_indirect`, headless unless
+  `--window`. `-gpu host` wasn't tried.
+- **Hypervisor.framework:** no workaround needed. Google's signature
+  (hardened runtime, team EQHXZ8M8AV) survives Nix's packaging (`codesign
+  --verify` passes; android-nixpkgs only unzips on macOS), and HVF works
+  ("CPU Acceleration: working") even though the entitlements don't include
+  `com.apple.security.hypervisor`.
+- **Boot:** first boot of a new AVD 14 s; cold boot 8 s by the emulator's
+  log, 10–16 s until `sys.boot_completed` including startup; the network is
+  validated about 1–5 s later. The script waits for that too: right after
+  boot, mobile data comes up first and Wi-Fi replaces it, and a check that
+  started then failed its first dial.
+- **No snapshots.** A snapshot boot took 2–3 s (3.7 GB snapshot), but after
+  a snapshot load qemu crashed within a minute in 2 of 5 runs (SIGSEGV at
+  0xf74 in `main_loop`, after a "value -143893734 out of range" warning). A
+  cold-booted instance also died once: the emulator's hang detector killed
+  it (`CrashReporter::GenerateDumpAndDie` from `HangDetector`). The 0xf74
+  crashes may have coincided with the Mac's network changing (its DNS
+  changed resolvers during the run), but that
+  is unconfirmed. Reports: `~/Library/Logs/DiagnosticReports/qemu-system-
+  aarch64-headless-*.ips`. The script always cold-boots (`-no-snapshot`).
+- **Settings** (`spike/emulator.sh`): animations off (UI dumps don't catch
+  transitions), no lock screen, screen always on, Private DNS off.
+
+### Host network side effects
+
+- **netsimd:** the emulator starts a `netsimd` (Wi-Fi, Bluetooth and UWB
+  simulation, with its own NAT for the guest's Wi-Fi and the host's DNS
+  servers as upstream). A clean stop ends it within a second, but crashes
+  and launchers killed mid-start left orphans holding sockets, some still
+  pointing at the host's VPN DNS resolver. Four ignored SIGTERM; after
+  SIGKILL they stayed in state `E` (exiting) in the kernel. The script now
+  reaps orphans of its own netsimd binary (parent 1, exact store path) on
+  start, stop and after a crash, TERM then KILL. There is no flag to run
+  without it short of dropping the virtio Wi-Fi device; `-netsim-args`
+  passes netsimd options (e.g. `--idle-shutdown-timeout`).
+- **DNS-over-TLS leak:** Android's Private DNS (opportunistic by default)
+  tried TLS to its DNS server, 10.0.2.3:853. That address only exists
+  inside the emulator's NAT, but the connection left the Mac from its real
+  address towards 10.0.2.3. The script turns Private DNS off.
+- **DNS:** the guest resolves through the emulator, which uses the Mac's
+  resolvers at boot (the host's VPN DNS or the router).
+- **Firewall:** didn't get in the way. The guest's packets reach `tunnel
+  serve` and `dumbpipe` from the Mac's own addresses, and every in-app run
+  was direct (below).
+
+### Results
+
+| Run | Result |
+|---|---|
+| direct | **20/20** (×2) |
+| `--paired` | **20/20** (×2); first tunnel 11–17 ms, all direct (iroh on the Mac) |
+| `--paired --in-app` | **20/20** (×4, plus 19/19 with `--no-internet` and trace logs); first tunnel 12–14 ms, the rest 0 ms; all direct. Four more runs failed because of the emulator, not the app: three crashes (above), one started before the network settled |
+| `--iroh --in-app` | **20/20** (×2); 7–10 ms per connection; all direct |
+| `--ui` | **37/37** (×2, after fixing the time input; 36/37 before) |
+
+Each suite takes about as long as on the phone (page suites 20–25 s, `--ui`
+about 5 min).
+
+- **Direct, but not NAT traversal.** The guest is behind QEMU's user-mode
+  NAT (eth0 10.0.2.15 is mobile data, wlan0 10.0.2.16 is Wi-Fi through
+  netsimd). Its UDP leaves through host sockets, so the "direct" paths iroh
+  picked were the Mac's own addresses seen from inside: its global IPv6
+  (from the guest's `fec0::` address) and its VPN address (from
+  wlan0). The relay was never used. Holepunching through a real NAT still
+  needs the phone. (Trace logs:
+  `debug.kith.log=info,tunnel_core=debug,iroh::socket::remote_map=trace`.)
+- **Time input:** the UI check failed `dialog: time` (got 09:09). Material
+  3's `TimeInput`: keys in one quick batch can move the focus instead of
+  editing; a digit that would make three is dropped unless the cursor was
+  at the start; an hour above 1 on a 12-hour clock moves on to the minutes,
+  and on the emulator's keyboard that digit lands there too; any non-digit
+  key event with the cursor at the start of the minutes jumps back to the
+  hour (DEL's key-up does this once the field is empty). The check now sends
+  one key at a time, enters 01:30 (no hour jump) into the untouched minute
+  field, and cancels and reopens the dialog to retry.
+- Nothing else in check.py needed changing for the emulator: the file
+  picker is `com.google.android.documentsui`, the paste flow and the
+  keyboard behave as on the phone, and `adb reverse` works.
+- `file-picker.png` from the emulator has no account in it.
+
+### Network controls (for later offline and network-change tests)
+
+| Control | Works? |
+|---|---|
+| `adb shell svc wifi disable/enable` | yes: default moves to mobile data (eth0) and back |
+| `adb shell svc data disable/enable` | yes; with Wi-Fi also off, no default network |
+| `adb shell cmd connectivity airplane-mode enable/disable` | yes; both networks back about 4 s after disabling |
+| `cmd connectivity set-chain3-enabled true` + `set-package-networking-enabled false <pkg>` | yes for our app (its connections time out; checked with `run-as … nc`); refused for system apps. Not checked whether it also blocks the app's loopback proxy |
+| `adb emu network delay …` / `network speed …` | accepted (status shows the values), but **no effect**: TCP connects to the Mac and to 1.1.1.1 and a 2 MB download took the same time with `delay 500`, `gprs` or `edge` |
+| ICMP (`ping`) | not useful: 10.0.2.2 answers locally, outside addresses give garbage |
+
+So Wi-Fi to mobile data handover can be scripted, but both networks NAT
+through the same Mac, so it's a change of interface and address, not of
+path. Latency and bandwidth shaping need something else (e.g. a shaping
+proxy, or `tc` on a rooted guest).
+
+### Still needs the phone
+
+Real networks and NAT traversal (holepunching, relay fallback, IPv6 on
+mobile data), Wi-Fi to cellular handover on real radios, doze, battery and
+OEM quirks (Samsung's keyboard and PiP), scanning QR codes with the real
+camera, and performance numbers (connect times here are host-local).
+
 ## Next
 
 - Shortcuts as separate tasks, manifest name/icon/colours and `display`,

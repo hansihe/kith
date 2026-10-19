@@ -11,4 +11,6 @@ android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 # Spike artifacts
 /spike/out/
+# The emulator's AVD and state (nix run .#emulator)
+/.emulator/
 __pycache__/

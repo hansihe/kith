@@ -886,18 +886,35 @@ def run_ui(args, out):
         pick_day("dialogs:month", "November 12, 2026", next_month=True)
         pick_day("dialogs:week", "October 28, 2026")
 
+        # Material 3's TimeInput is picky about keys: keys sent in one quick
+        # batch (`input keyevent A B C`) can move the focus instead of
+        # editing; a digit that would make three is dropped unless the
+        # cursor was at the start (then it replaces the value); an hour
+        # above 1 (12-hour clock) moves on to the minutes, and on the
+        # emulator's keyboard that digit lands there too; any other key
+        # with the cursor at the start of the minutes jumps back to the
+        # hour. So: one key at a time, hour 01, then the untouched minutes,
+        # typed from the start where a fresh dialog has its cursor. A retry
+        # opens a fresh dialog.
         wait_title("dialogs:time")
-        ui.tap_center()
-        ui.wait(rid="prompt_time")
-        for _ in range(3):
+        for attempt in range(3):
+            if attempt:
+                ui.tap(rid="prompt_cancel")
+                ui.wait(rid="prompt_time", gone=True)
+            ui.tap_center()
+            ui.wait(rid="prompt_time")
             ui.tap(ui.wait_desc("hour"))
             # Keys sent while the keyboard is still opening get lost.
             time.sleep(1.5)
-            dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", "KEYCODE_DEL", "KEYCODE_DEL")
-            # Two hour digits move on to the minutes.
-            ui.type_slowly("0930")
+            for key in ("KEYCODE_MOVE_END", "KEYCODE_DEL", "KEYCODE_DEL"):
+                dev.adb("shell", "input", "keyevent", key)
+                time.sleep(0.3)
+            ui.type_slowly("01")
+            ui.tap(ui.wait_desc("minute"), fx=0.1)
+            time.sleep(0.5)
+            ui.type_slowly("30")
             nodes = ui.dump()
-            if ui.find(nodes, text="09") and ui.find(nodes, text="30"):
+            if ui.find(nodes, text="01") and ui.find(nodes, text="30"):
                 break
         ui.screenshot(out / "dialog-time.png")
         ui.tap(rid="prompt_ok")
@@ -962,7 +979,7 @@ def run_ui(args, out):
         info["dialog_reports"] = got
         expect = {
             "alert": "returned", "confirm": True, "prompt": "Kith tester", "select": "banana",
-            "date": "2026-10-21", "month": "2026-11", "week": "2026-W44", "time": "09:30",
+            "date": "2026-10-21", "month": "2026-11", "week": "2026-W44", "time": "01:30",
             "datetime": "2026-10-22T09:45", "multi": ["green", "blue"],
         }
         for key, want in expect.items():

@@ -59,6 +59,21 @@
         );
         androidHome = "${androidSdk}/share/android-sdk";
 
+        # The emulator and its system image (a few GB), kept out of the dev
+        # shell. Same platform-tools as androidSdk, so either adb works. The
+        # image has 16 KB pages, like recent phones, so it also checks our
+        # libraries' alignment. Apple Silicon only: the image is arm64.
+        systemImage =
+          android-nixpkgs.packages.${system}.system-images-android-37-2-google-apis-ps16k-arm64-v8a;
+        emulatorSdk = android-nixpkgs.sdk.${system} (
+          s: with s; [
+            cmdline-tools-latest
+            platform-tools
+            emulator
+            systemImage
+          ]
+        );
+
         # Host binaries: the tunnel CLI and the spike test app.
         tunnel = rustPlatform.buildRustPackage {
           pname = "iroh-direct-browser";
@@ -118,6 +133,22 @@
             exec ${checkPython}/bin/python3 -I ${./spike/check.py} device "$@"
           '';
         };
+        # `nix run .#emulator`: boots the AVD in .emulator/ (spike/emulator.sh).
+        # Google's signature (which Hypervisor.framework needs) survives
+        # packaging, so the emulator runs from the store as it is.
+        emulatorApp = pkgs.writeShellApplication {
+          name = "kith-emulator";
+          runtimeInputs = [
+            emulatorSdk
+            pkgs.git
+          ];
+          text = ''
+            export ANDROID_SDK_ROOT=${emulatorSdk}/share/android-sdk
+            export ANDROID_HOME=$ANDROID_SDK_ROOT
+            export KITH_SYSTEM_IMAGE='${systemImage.id}'
+            ${builtins.readFile ./spike/emulator.sh}
+          '';
+        };
       in
       {
         packages = {
@@ -125,6 +156,9 @@
           inherit tunnel;
           desktop-check = desktopCheck;
           device-check = deviceCheck;
+        }
+        // lib.optionalAttrs (system == "aarch64-darwin") {
+          emulator = emulatorApp;
         };
 
         apps = {
@@ -138,6 +172,9 @@
             drv = tunnel;
             exePath = "/bin/tunnel";
           };
+        }
+        // lib.optionalAttrs (system == "aarch64-darwin") {
+          emulator = flake-utils.lib.mkApp { drv = emulatorApp; };
         };
 
         checks.tunnel = tunnel;
