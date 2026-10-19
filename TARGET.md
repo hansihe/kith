@@ -198,7 +198,9 @@ Apps choose with the manifest's standard `display` member (and
 - System back goes back in the page's history; at the start page it returns
   to the list.
 - In `standalone`, the menu (reload, info, clear data, remove) lives in the
-  status pill's sheet and on long-press in the list.
+  status pill's sheet and on long-press in the list. The menu's
+  "Connection" item opens the window with that sheet when there is no
+  pill, i.e. when all is well.
 
 Other manifest members we honour: `name`, `short_name`, `icons`,
 `background_color` (connecting and offline screens), `start_url` (same
@@ -215,16 +217,19 @@ server is a laptop or home machine.
 - **Don't make loading wait for a connection.** An app with a service worker
   can render from cache while its server is offline. So load the page at once,
   and only show "Connecting to X…" (icon on `background_color`) if nothing has
-  painted after about 500 ms.
+  painted after about 500 ms; if the tunnel already knows the server is
+  unreachable or refuses this phone, it says that instead.
 - **Main document fails:** our own offline screen instead of Gecko's error
   page, with name, icon, last seen, retry and automatic retry.
 - **App already open:** a small pill while that app's connection is
   reconnecting or down, delayed so blips don't flash it. Tapping it shows the
-  status (direct or relayed) and reload.
+  status (direct or relayed) and reload. Relayed but working isn't a
+  problem: no pill.
 - **Fail fast:** once a server is known to be unreachable, new requests fail
   immediately instead of each waiting for the 30 s CONNECT timeout.
 - **Retry** with backoff, and at once on network change or when the app comes
-  to the foreground.
+  to the foreground. One loop: the tunnel's background dialling; windows
+  follow its state and reload when the server is back.
 - The Rust side reports connection state per server.
 - Server side: make `tunnel serve` easy to run as a background service.
 
@@ -253,8 +258,14 @@ long-press menu on links and images, and full-screen video.
    `start_url` and `orientation`, cached for offline; Recents task
    descriptions; pinned and recent shortcuts, disabled when an app is
    removed.
-6. **Next**: status pill, in-app scanner, identity header.
-7. **Later**: permission prompts, downloads, notifications.
+6. **Connection status** (done; emulator suites 20/20, `--ui` 56/56 and
+   a scripted network check, `--network`): the tunnel tracks each
+   server's state, remembers direct addresses and fails fast (part A);
+   the pill, the bar's dot and the connection sheet in app windows, status
+   and last seen on the list, one retry loop (the tunnel's) behind the
+   offline screen (part B).
+7. **Next**: in-app scanner, identity header.
+8. **Later**: permission prompts, downloads, notifications.
 
 Follow-ups: subdomain origins; upstream bug for the form-submission check
 ignoring the allowlist; possibly an upstream `*.alt` suffix pref.

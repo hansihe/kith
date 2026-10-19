@@ -87,9 +87,15 @@ class HomeActivity : ComponentActivity() {
                 val context = LocalContext.current
                 LaunchedEffect(Unit) { model.open.collect { AppActivity.open(context, it) } }
                 val apps by Kith.apps.collectAsStateWithLifecycle()
-                HomeScreen(apps, model, onOpen = { AppActivity.open(this, it) })
+                HomeScreen(apps, model, onOpen = { app, status -> AppActivity.open(this, app, status) })
             }
         }
+    }
+
+    /** The list shows each app's status: dial the unreachable ones now, rather than show old news. */
+    override fun onStart() {
+        super.onStart()
+        Kith.retryUnreachable()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -118,7 +124,7 @@ class HomeActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp) -> Unit) {
+private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
     Scaffold(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = { TopAppBar(title = { Text("Kith") }) },
@@ -135,9 +141,19 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
             when {
                 apps == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 apps.isEmpty() -> EmptyState(Modifier.align(Alignment.Center))
-                else -> LazyColumn(Modifier.fillMaxSize().testTag("app_list")) {
-                    items(apps, key = { it.host }) { app ->
-                        AppRow(app, onOpen = { onOpen(app) }, show = { model.dialog = it })
+                else -> {
+                    val states by Kith.states.collectAsStateWithLifecycle()
+                    val now = rememberNow()
+                    LazyColumn(Modifier.fillMaxSize().testTag("app_list")) {
+                        items(apps, key = { it.host }) { app ->
+                            AppRow(
+                                app,
+                                AppConnection(states[app.host], app.lastSeen).listText(now),
+                                onOpen = { onOpen(app, false) },
+                                onConnection = { onOpen(app, true) },
+                                show = { model.dialog = it },
+                            )
+                        }
                     }
                 }
             }
@@ -169,13 +185,29 @@ private fun EmptyState(modifier: Modifier) {
     }
 }
 
+/**
+ * One app on the list: icon, name, [status] (connected, offline, not
+ * paired, last seen; see [AppConnection.listText]) and fingerprint, and
+ * its menu (⋮ and long-press).
+ */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun AppRow(app: SavedApp, onOpen: () -> Unit, show: (AppDialog) -> Unit) {
+private fun AppRow(
+    app: SavedApp,
+    status: String?,
+    onOpen: () -> Unit,
+    onConnection: () -> Unit,
+    show: (AppDialog) -> Unit,
+) {
     var menu by remember { mutableStateOf(false) }
     ListItem(
         headlineContent = { Text(app.label) },
-        supportingContent = { Text(app.fingerprint, fontFamily = FontFamily.Monospace) },
+        supportingContent = {
+            Column {
+                if (status != null) Text(status, modifier = Modifier.testTag("status:${app.host}"))
+                Text(app.fingerprint, fontFamily = FontFamily.Monospace)
+            }
+        },
         leadingContent = { AppIcon(app) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         trailingContent = {
@@ -189,7 +221,7 @@ private fun AppRow(app: SavedApp, onOpen: () -> Unit, show: (AppDialog) -> Unit)
                     // A popup: a semantics root of its own.
                     modifier = Modifier.semantics { testTagsAsResourceId = true },
                 ) {
-                    AppMenuItems(app, close = { menu = false }, show = show)
+                    AppMenuItems(app, close = { menu = false }, show = show, onConnection = onConnection)
                 }
             }
         },

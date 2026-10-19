@@ -18,7 +18,7 @@ over iroh. See [brief.md](brief.md) for the original design,
 | `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
 | `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
 | `extension/` | Built-in WebExtension: routes `*.alt` to the SOCKS proxy (fails closed until configured) and sets Gecko prefs through a privileged experiment API. |
-| `spike/check.py` | Check runner. `desktop` mode: Firefox + real extension (Phase 1A). `device` mode: the app on a USB phone via `adb reverse` (Phase 1B). `--iroh` puts `dumbpipe listen-tcp` endpoints in front of the test app (Phase 2). |
+| `spike/check.py` | Check runner. `desktop` mode: Firefox + real extension (Phase 1A). `device` mode: the app on a USB phone via `adb reverse` (Phase 1B). `--iroh` puts `dumbpipe listen-tcp` endpoints in front of the test app (Phase 2). `--ui` drives the app's own screens; `--network` checks the connection status while it breaks the device's network (and restores it). |
 | `android/` | GeckoView 158 app. Gradle builds the Rust library with cargo-ndk, generates the Kotlin bindings, and bundles `extension/` into assets. |
 
 ## Serving an app
@@ -78,6 +78,7 @@ nix run .#emulator                   # boots headless, prints emulator-5554
 adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
 nix run .#device-check -- --serial emulator-5554 --paired --in-app
 nix run .#device-check -- --serial emulator-5554 --ui
+nix run .#device-check -- --serial emulator-5554 --network   # servers killed, airplane mode, Wi-Fi off, not paired
 nix run .#emulator -- --window       # visible window (stop it first if running)
 nix run .#emulator -- stop           # or: status; start --wipe resets the data
 

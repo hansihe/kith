@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <title>poll</title>
+  <style>
+    html, body { margin: 0; height: 100%; font: 22px system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center;
+           gap: 0.5em; background: #e3f2fd; color: #0d47a1; }
+  </style>
+</head>
+<body>
+  <h1>Poll</h1>
+  <p>A request every 500 ms</p>
+  <script>
+    // Each request on its own (a stalled one doesn't hold up the next), so
+    // the server's arrival times show any stall. Nothing on the page
+    // changes: content that keeps changing never lets uiautomator see the
+    // window idle, so the runner couldn't read the native UI around it.
+    let n = 0;
+    setInterval(() => {
+      fetch(`/tick?n=${++n}`, { cache: "no-store", signal: AbortSignal.timeout(30000) })
+        .then((res) => res.text())
+        .catch(() => {});
+    }, 500);
+  </script>
+</body>
+</html>

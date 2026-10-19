@@ -9,6 +9,8 @@
 //! visit survived). They report to `/reports/<name>`, which the runner
 //! reads back from `/reports/<name>` (GET, every report so far). `/nav`
 //! is a chain of pages for the app window's back, forward and reload.
+//! `/poll` requests `/tick` every 500 ms; the runner reads when each
+//! arrived from `/ticks` (GET, by Host; DELETE clears), to measure stalls.
 //!
 //! Every page links a web app manifest (`/manifest.webmanifest`), which
 //! the runner can change per Host (`POST /manifest`).
@@ -42,6 +44,7 @@ const SW_JS: &str = include_str!("../static/sw.js");
 const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
 const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
 const STORAGE_HTML: &str = include_str!("../static/storage.html");
+const POLL_HTML: &str = include_str!("../static/poll.html");
 // Plain discs on distinct colours, so a screenshot shows which one is in
 // use: the 192 px "any" icon green, the 512 px one blue, the maskable one
 // orange (its disc inside the safe zone).
@@ -70,6 +73,8 @@ struct AppState {
     reports: Mutex<HashMap<String, Vec<Value>>>,
     /// Members merged over the base manifest, by Host (`POST /manifest`).
     manifests: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
+    /// When each `/tick` arrived (ms since the Unix epoch), by Host.
+    ticks: Mutex<HashMap<String, Vec<u64>>>,
 }
 
 type Shared = Arc<AppState>;
@@ -91,6 +96,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/dialogs", get(dialogs).post(dialogs))
         .route("/storage", get(|| async { Html(STORAGE_HTML) }))
         .route("/nav", get(nav))
+        .route("/poll", get(|| async { Html(POLL_HTML) }))
+        .route("/tick", get(tick))
+        .route("/ticks", get(get_ticks).delete(clear_ticks))
         .route("/manifest.webmanifest", get(manifest))
         .route("/manifest", post(set_manifest))
         .route("/icon-192.png", get(|| async { png(ICON_192_PNG) }))
@@ -270,6 +278,30 @@ async fn nav(Query(q): Query<NavQuery>) -> Html<String> {
 </html>
 "#
     ))
+}
+
+/// One poll from `/poll`: noted with its arrival time.
+async fn tick(State(state): State<Shared>, headers: HeaderMap) -> &'static str {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    state
+        .ticks
+        .lock()
+        .unwrap()
+        .entry(host_of(&headers))
+        .or_default()
+        .push(now);
+    "tick"
+}
+
+async fn get_ticks(State(state): State<Shared>) -> Json<HashMap<String, Vec<u64>>> {
+    Json(state.ticks.lock().unwrap().clone())
+}
+
+async fn clear_ticks(State(state): State<Shared>) -> StatusCode {
+    state.ticks.lock().unwrap().clear();
+    StatusCode::NO_CONTENT
 }
 
 fn png(bytes: &'static [u8]) -> impl IntoResponse {

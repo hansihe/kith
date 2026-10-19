@@ -31,6 +31,13 @@ data class SavedApp(
     val showBar: Boolean? = null,
     /** When its window was last opened, in milliseconds since the epoch. */
     val lastOpened: Long? = null,
+    /**
+     * When a connection to its server last worked, in milliseconds since
+     * the epoch, as last saved ([Kith] saves it every few minutes while
+     * connected and soon after a connection ends). The tunnel only knows
+     * this for its own process.
+     */
+    val lastSeen: Long? = null,
 ) {
     /** The endpoint id in z-base-32. */
     val endpointId: String get() = host.removeSuffix(".alt")
@@ -73,7 +80,8 @@ fun fingerprint(endpointId: String): String =
  *
  *     {"version": 2, "apps": [{"host": "<z32>.alt", "link": "kith://add?ticket=…",
  *                              "name": "Notes", "named": true, "added": 1760000000000,
- *                              "lastOpened": 1760000100000, "showBar": false,
+ *                              "lastOpened": 1760000100000, "lastSeen": 1760000200000,
+ *                              "showBar": false,
  *                              "manifest": {"source": "gecko", "name": "Notes", "display": "standalone",
  *                                           "themeColor": "#1b5e20", "icon": {"src": "http://…/icon.png",
  *                                           "size": 192, "file": "any-1a2b3c4d.png"}, …}}]}
@@ -116,6 +124,7 @@ class AppStore(context: Context) {
                     manifest = app.optJSONObject("manifest")?.let { manifest(it, host, i) },
                     showBar = if (app.has("showBar")) app.getBoolean("showBar") else null,
                     lastOpened = if (app.has("lastOpened")) app.getLong("lastOpened") else null,
+                    lastSeen = if (app.has("lastSeen")) app.getLong("lastSeen") else null,
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "APP_STORE_BAD_ENTRY $i: $e")
@@ -147,6 +156,7 @@ class AppStore(context: Context) {
                             .put("added", it.added)
                             .apply {
                                 it.lastOpened?.let { t -> put("lastOpened", t) }
+                                it.lastSeen?.let { t -> put("lastSeen", t) }
                                 it.showBar?.let { b -> put("showBar", b) }
                                 it.manifest?.let { m -> put("manifest", m.toJson()) }
                             }

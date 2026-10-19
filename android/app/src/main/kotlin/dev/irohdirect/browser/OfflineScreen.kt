@@ -28,16 +28,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import uniffi.tunnel_ffi.ConnectionState
 
 /*
  * The screens an app window shows instead of the page: Connecting (nothing
- * painted yet), Offline (the main document failed; see AppActivity's
- * recovery) and Removed (the app isn't on the list). Connecting and
- * Offline use the app's background_color and icon.
+ * painted yet), Offline (the main document failed; see OfflineRecovery)
+ * and Removed (the app isn't on the list). Connecting and Offline use the
+ * app's background_color and icon, and say what the tunnel knows.
  *
- * Test tags (spike/check.py): offline_screen, offline_title, offline_reason,
- * offline_retry, offline_add_invite, offline_status, removed_screen,
- * removed_open_list.
+ * Test tags (spike/check.py): connecting_screen, connecting_title,
+ * offline_screen, offline_title, offline_reason, offline_retry,
+ * offline_add_invite, offline_status, removed_screen, removed_open_list.
  */
 
 /** The offline screen's state. */
@@ -45,13 +46,16 @@ data class Offline(
     val status: Status,
     /** The page to load again. */
     val uri: String,
-    /** Probing or loading right now. */
+    /** Dialling or loading right now. */
     val checking: Boolean = true,
-    /** When the next automatic attempt starts ([SystemClock.elapsedRealtime]). */
+    /**
+     * When the page is loaded again ([SystemClock.elapsedRealtime]), for
+     * [Status.LoadFailed]; otherwise the tunnel's dialling decides.
+     */
     val retryAt: Long? = null,
 ) {
     sealed interface Status {
-        /** Not probed yet. */
+        /** Not known yet. */
         data object Unknown : Status
         data class Unreachable(val reason: String) : Status
         data object NotPaired : Status
@@ -71,33 +75,57 @@ private fun AppSurface(chrome: Chrome, modifier: Modifier = Modifier, content: @
 @Composable
 private fun secondary(chrome: Chrome): Color = contentColorOn(chrome.screenColor()).copy(alpha = 0.72f)
 
-/** Shows "Connecting to …" only if nothing has painted after [delayMs]. */
+/**
+ * Shown only if nothing has painted after [delayMs] (a page a service
+ * worker serves from its cache paints without the server): "Connecting
+ * to …", or what the tunnel knows already (unreachable, not paired), until
+ * the load fails and the offline screen takes over.
+ */
 @Composable
-fun ConnectingScreen(app: SavedApp, chrome: Chrome, delayMs: Long) {
+fun ConnectingScreen(app: SavedApp, chrome: Chrome, delayMs: Long, connection: AppConnection) {
     var show by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(delayMs)
         show = true
     }
     if (!show) return
+    val title = when (connection.state) {
+        is ConnectionState.Unreachable -> "Can't reach ${app.label}"
+        is ConnectionState.NotPaired -> "This phone isn't paired with ${app.label}"
+        else -> "Connecting to ${app.label}…"
+    }
     AppSurface(chrome, Modifier.testTag("connecting_screen")) {
         Column(
+            Modifier.padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             AppIcon(app, size = 72.dp)
-            Text("Connecting to ${app.label}…", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("connecting_title"),
+            )
             CircularProgressIndicator(Modifier.size(24.dp), color = secondary(chrome), strokeWidth = 2.dp)
         }
     }
 }
 
 /**
- * Why the app's page didn't load, and what Kith does about it. [onRetry]
- * tries again now; [onAddInvite] opens the paste field for a new invite.
+ * Why the app's page didn't load, when it was last seen, and what Kith
+ * does about it. [onRetry] tries again now; [onAddInvite] opens the paste
+ * field for a new invite.
  */
 @Composable
-fun OfflineScreen(state: Offline, app: SavedApp, chrome: Chrome, onRetry: () -> Unit, onAddInvite: () -> Unit) {
+fun OfflineScreen(
+    state: Offline,
+    app: SavedApp,
+    chrome: Chrome,
+    connection: AppConnection,
+    onRetry: () -> Unit,
+    onAddInvite: () -> Unit,
+) {
     val name = app.label
     val (title, body) = when (val status = state.status) {
         Offline.Status.Unknown -> "Checking $name…" to "The page didn't load. Checking the server."
@@ -148,7 +176,7 @@ fun OfflineScreen(state: Offline, app: SavedApp, chrome: Chrome, onRetry: () -> 
                         ButtonDefaults.buttonColors()
                     },
                     modifier = Modifier.testTag("offline_retry"),
-                ) { Text("Retry") }
+                ) { Text("Try again") }
                 if (state.status == Offline.Status.NotPaired) {
                     OutlinedButton(
                         onClick = onAddInvite,
@@ -159,15 +187,16 @@ fun OfflineScreen(state: Offline, app: SavedApp, chrome: Chrome, onRetry: () -> 
                     }
                 }
             }
-            RetryStatus(state, secondary(chrome))
+            RetryStatus(state, connection, secondary(chrome))
         }
     }
 }
 
+/** Checking, the next reload, or when the server was last seen. */
 @Composable
-private fun RetryStatus(state: Offline, color: Color) {
+private fun RetryStatus(state: Offline, connection: AppConnection, color: Color) {
     val retryAt = state.retryAt
-    if (state.checking || retryAt == null) {
+    if (state.checking || (retryAt == null && state.status == Offline.Status.Unknown)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(16.dp), color = color, strokeWidth = 2.dp)
             Text(
@@ -176,6 +205,16 @@ private fun RetryStatus(state: Offline, color: Color) {
                 modifier = Modifier.testTag("offline_status"),
             )
         }
+        return
+    }
+    if (retryAt == null) {
+        val lastSeen = connection.lastSeen ?: return
+        Text(
+            "Last seen ${ago(lastSeen, rememberNow())}",
+            style = MaterialTheme.typography.bodySmall,
+            color = color,
+            modifier = Modifier.testTag("offline_status"),
+        )
         return
     }
     var now by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }

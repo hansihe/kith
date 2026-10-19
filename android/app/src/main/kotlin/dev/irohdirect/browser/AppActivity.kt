@@ -10,7 +10,6 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -24,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
@@ -36,11 +37,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
@@ -70,11 +69,16 @@ import uniffi.tunnel_ffi.ConnectionState
  * app list (this task stays in Recents).
  *
  * When the main document fails to load, a native offline screen replaces
- * Gecko's error page: it says why (unreachable or not paired, as the
- * tunnel knows already, or the page itself failed) and dials again with
- * backoff ([Kith.retry]), at once on a network change, on returning to the
- * foreground and on Retry. Pages
- * a service worker serves never fail that way, so they aren't held up.
+ * Gecko's error page ([OfflineRecovery]): it says why (unreachable or not
+ * paired, as the tunnel knows already, or the page itself failed) and
+ * loads the page again once the tunnel, which keeps dialling, is
+ * connected. Pages a service worker serves never fail that way, so they
+ * aren't held up.
+ *
+ * While the page is up, a pill and the bar's dot show a connection that
+ * is reconnecting, offline or not paired; the pill and the menu's
+ * Connection item open the connection sheet ([StatusPill], [StatusSheet]).
+ * Opened with [EXTRA_STATUS], the window shows the sheet at once.
  *
  * A window for an app that isn't on the list shows the removed screen
  * instead; removing the app while its window is open closes the window.
@@ -98,16 +102,12 @@ class AppActivity : ComponentActivity() {
     private var canGoForward by mutableStateOf(false)
     private var pageTitle by mutableStateOf<String?>(null)
     private var painted by mutableStateOf(false)
-    /** A dialog from the bar's menu. */
+    /** A dialog from the bar's menu or the sheet. */
     private var dialog by mutableStateOf<AppDialog?>(null)
+    /** The connection sheet is open. */
+    private var sheet by mutableStateOf(false)
 
-    /** Why the app's page didn't load; null while it isn't shown. */
-    private var offline by mutableStateOf<Offline?>(null)
-    private var recovery: Job? = null
-    /** Try again now (and start over with the shortest delay). */
-    private val wake = Channel<Unit>(Channel.CONFLATED)
-    /** A load started by [recover] failed. */
-    private val loadFailed = Channel<String>(Channel.CONFLATED)
+    private lateinit var recovery: OfflineRecovery
     private var startedOnce = false
 
     /** What the task description shows now (label, icons, colour), and the job setting it. */
@@ -137,10 +137,12 @@ class AppActivity : ComponentActivity() {
         applyChrome(app, "cache")
         updateTask(app)
         Kith.opened(host)
+        sheet = intent.getBooleanExtra(EXTRA_STATUS, false)
+        recovery = OfflineRecovery(host, lifecycleScope) { session.loadUri(it) }
         prompts = WebPrompts(this, appName = { name }, isSameOrigin = { isSameOrigin(Uri.parse(it)) })
 
         session = GeckoSession().apply {
-            progressDelegate = LoggingProgressDelegate { success -> if (success) loaded() }
+            progressDelegate = LoggingProgressDelegate { success -> if (success) recovery.loaded() }
             contentDelegate = object : LoggingContentDelegate(onTitle = { pageTitle = it }) {
                 override fun onFirstContentfulPaint(session: GeckoSession) {
                     painted = true
@@ -160,6 +162,14 @@ class AppActivity : ComponentActivity() {
             KithTheme {
                 val app = this.app ?: return@KithTheme
                 val chrome = chrome
+                val offline = recovery.offline
+                val connection = rememberConnection(app)
+                val problem = delayedProblem(connection.problem)
+                // Not over the offline screen, which says it already.
+                val pill = problem.takeIf { offline == null }
+                LaunchedEffect(pill) {
+                    Log.i(TAG, "STATUS_PILL host=$host problem=${pill?.name?.lowercase() ?: "none"}")
+                }
                 @OptIn(ExperimentalComposeUiApi::class)
                 Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
                     AppWindowFrame(
@@ -168,23 +178,42 @@ class AppActivity : ComponentActivity() {
                         bar = {
                             val title = pageTitle?.takeIf { it.isNotBlank() && offline == null } ?: app.label
                             ChromeBar(
-                                BarState(title, canGoBack, canGoForward),
+                                BarState(title, canGoBack, canGoForward, problem),
                                 onBack = ::back,
                                 onForward = ::forward,
                                 onReload = { reload("bar") },
                             ) { close ->
                                 ReloadMenuItem(close) { reload("menu") }
-                                AppMenuItems(app, close, show = { dialog = it })
+                                AppMenuItems(app, close, show = { dialog = it }, onConnection = ::showSheet)
                             }
                         },
                     ) {
                         AndroidView(factory = { view }, modifier = Modifier.fillMaxSize())
-                        val offline = offline
                         when {
-                            offline != null -> OfflineScreen(offline, app, chrome, onRetry = ::retry, onAddInvite = ::addInvite)
-                            !painted -> ConnectingScreen(app, chrome, CONNECTING_DELAY_MS)
+                            offline != null -> OfflineScreen(
+                                offline,
+                                app,
+                                chrome,
+                                connection,
+                                onRetry = { recovery.retryNow("button") },
+                                onAddInvite = ::addInvite,
+                            )
+                            !painted -> ConnectingScreen(app, chrome, CONNECTING_DELAY_MS, connection)
                         }
+                        StatusPill(pill, connection, onClick = ::showSheet, Modifier.align(Alignment.TopCenter))
                     }
+                }
+                if (sheet) {
+                    StatusSheet(
+                        app,
+                        connection,
+                        menu = !chrome.bar,
+                        onRetry = ::retryConnection,
+                        onReload = { reload("sheet") },
+                        onAddInvite = ::addInvite,
+                        show = { dialog = it },
+                        onDismiss = { sheet = false },
+                    )
                 }
                 prompts.Dialogs()
                 AppDialogHost(dialog, dismiss = { dialog = null }, onCleared = { reload("cleared") })
@@ -208,14 +237,6 @@ class AppActivity : ComponentActivity() {
                 if (now != null) appChanged(now)
             }
         }
-        lifecycleScope.launch {
-            InAppTunnel.networkChanges.collect {
-                if (offline != null) {
-                    Log.i(TAG, "OFFLINE_RETRY $host network change")
-                    wake.trySend(Unit)
-                }
-            }
-        }
         // The manifest's start_url (validated: same origin) if it's cached.
         val start = app.startUrl
         lifecycleScope.launch {
@@ -228,7 +249,10 @@ class AppActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Brought back from the list or a shortcut.
-        if (::host.isInitialized && app != null) Kith.opened(host)
+        if (::host.isInitialized && app != null) {
+            Kith.opened(host)
+            if (intent.getBooleanExtra(EXTRA_STATUS, false)) showSheet()
+        }
     }
 
     /** The app's entry changed (manifest, override, name, icons): follow it, without a reload. */
@@ -324,13 +348,53 @@ class AppActivity : ComponentActivity() {
         Kith.manifestSeen(host, manifest)
     }
 
+    /**
+     * Back in the foreground: dial now if the server was down (the tunnel
+     * stops dialling one nobody used for five minutes).
+     */
     override fun onStart() {
         super.onStart()
-        if (startedOnce && offline != null) {
-            Log.i(TAG, "OFFLINE_RETRY $host foreground")
-            wake.trySend(Unit)
+        if (!::recovery.isInitialized) return
+        recovery.foreground = true
+        if (startedOnce) {
+            if (recovery.offline != null) {
+                recovery.retryNow("foreground")
+            } else if (serverDown()) {
+                lifecycleScope.launch { retryConnection() }
+            }
         }
         startedOnce = true
+    }
+
+    override fun onStop() {
+        if (::recovery.isInitialized) recovery.foreground = false
+        super.onStop()
+    }
+
+    /** Whether the tunnel reports this app's server unreachable or not paired. */
+    private fun serverDown(): Boolean = when (Kith.states.value[host]?.connection) {
+        is ConnectionState.Unreachable, is ConnectionState.NotPaired -> true
+        else -> false
+    }
+
+    private fun showSheet() {
+        Log.i(TAG, "STATUS_SHEET host=$host")
+        sheet = true
+    }
+
+    /** The sheet's Retry: through the offline screen if it's up, so it reloads too. */
+    private suspend fun retryConnection() {
+        if (recovery.offline != null) {
+            recovery.retryNow("sheet")
+            return
+        }
+        try {
+            Kith.retry(host)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "RETRY_FAILED $host: $e")
+        }
     }
 
     private fun isSameOrigin(uri: Uri) =
@@ -346,81 +410,10 @@ class AppActivity : ComponentActivity() {
         session.goForward()
     }
 
-    /** Reload from the bar or its menu; on the offline screen, try again now. */
+    /** Reload from the bar, its menu or the sheet; on the offline screen, try again now. */
     private fun reload(via: String) {
         Log.i(TAG, "BAR_ACTION host=$host action=reload via=$via")
-        if (offline != null) wake.trySend(Unit) else session.reload()
-    }
-
-    /** A page of the app finished loading. */
-    private fun loaded() {
-        if (offline == null) return
-        Log.i(TAG, "OFFLINE_RECOVERED $host")
-        recovery?.cancel()
-        recovery = null
-        offline = null
-    }
-
-    /** The app's main document failed to load: show why, and keep trying. */
-    private fun mainDocumentFailed(uri: String, detail: String) {
-        if (recovery?.isActive == true) {
-            loadFailed.trySend(detail)
-            return
-        }
-        Log.i(TAG, "OFFLINE_SHOWN $host $detail")
-        offline = Offline(Offline.Status.Unknown, uri)
-        recovery = lifecycleScope.launch { recover() }
-    }
-
-    /**
-     * Shows what the tunnel knows about the server at once (a load that
-     * failed fast, or the dial that failed it). Then dials it ([Kith.retry]);
-     * if it answers, loads the page again (which ends this through
-     * [loaded]). Otherwise waits 2 s, doubling up to 30 s, or until [wake].
-     */
-    private suspend fun recover() {
-        var backoff = FIRST_RETRY_MS
-        var known = Kith.state(host)?.connection
-            ?.takeIf { it is ConnectionState.Unreachable || it is ConnectionState.NotPaired }
-        while (true) {
-            val uri = offline?.uri ?: return
-            offline = offline?.copy(checking = true, retryAt = null)
-            val connection = known ?: try {
-                Kith.retry(host).connection
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ConnectionState.Unreachable(0, Kith.describe(e))
-            }
-            known = null
-            val status = when (connection) {
-                is ConnectionState.Connected -> {
-                    Log.i(TAG, "OFFLINE_RELOAD $host")
-                    loadFailed.tryReceive() // conflated: drops a stale failure
-                    session.loadUri(uri)
-                    // Success ends this coroutine (see loaded()).
-                    val detail = withTimeoutOrNull(LOAD_TIMEOUT_MS) { loadFailed.receive() } ?: "no answer"
-                    Offline.Status.LoadFailed(detail)
-                }
-                is ConnectionState.NotPaired -> Offline.Status.NotPaired
-                is ConnectionState.Unreachable -> Offline.Status.Unreachable(connection.error)
-                // Not after a finished attempt.
-                ConnectionState.Idle, ConnectionState.Connecting -> Offline.Status.Unreachable("no answer")
-            }
-            Log.i(TAG, "OFFLINE_STATE $host $status retry_in_ms=$backoff")
-            offline = offline?.copy(status = status, checking = false, retryAt = SystemClock.elapsedRealtime() + backoff)
-            backoff = if (withTimeoutOrNull(backoff) { wake.receive() } != null) {
-                FIRST_RETRY_MS
-            } else {
-                minOf(backoff * 2, MAX_RETRY_MS)
-            }
-        }
-    }
-
-    /** The offline screen's Retry. */
-    private fun retry() {
-        Log.i(TAG, "OFFLINE_RETRY $host button")
-        wake.trySend(Unit)
+        if (recovery.offline != null) recovery.retryNow(via) else session.reload()
     }
 
     /** The list's paste field, for a new invite link. */
@@ -456,7 +449,7 @@ class AppActivity : ComponentActivity() {
             Log.w(TAG, "LOAD_ERROR uri=$uri category=${error.category} code=${error.code}")
             painted = true
             if (uri != null && isSameOrigin(Uri.parse(uri))) {
-                mainDocumentFailed(uri, "error ${error.category}/${error.code}")
+                recovery.failed(uri, "error ${error.category}/${error.code}")
             }
             // Gecko's error page stays underneath the offline screen.
             return null
@@ -515,10 +508,9 @@ class AppActivity : ComponentActivity() {
 
     companion object {
         private const val CONNECTING_DELAY_MS = 500L
-        private const val FIRST_RETRY_MS = 2_000L
-        private const val MAX_RETRY_MS = 30_000L
-        /** How long a reload may take before it counts as failed. */
-        private const val LOAD_TIMEOUT_MS = 60_000L
+
+        /** Boolean extra: open with the connection sheet showing. */
+        const val EXTRA_STATUS = "status"
 
         /**
          * [label], [icon] and [color] for the task's card in Recents. An
@@ -543,9 +535,9 @@ class AppActivity : ComponentActivity() {
          * once the process is gone, Recents only replaces the old task with
          * the new one if the intents are equal (action included).
          */
-        fun open(context: Context, app: SavedApp) {
-            Log.i(TAG, "APP_OPEN ${app.host}")
-            context.startActivity(Shortcuts.intent(context, app.host))
+        fun open(context: Context, app: SavedApp, status: Boolean = false) {
+            Log.i(TAG, "APP_OPEN ${app.host}" + if (status) " status" else "")
+            context.startActivity(Shortcuts.intent(context, app.host).apply { if (status) putExtra(EXTRA_STATUS, true) })
         }
     }
 }

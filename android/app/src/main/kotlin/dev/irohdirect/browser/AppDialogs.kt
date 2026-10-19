@@ -31,9 +31,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
 /*
- * An app's menu items and dialogs, shared by the list (long-press and ⋮)
- * and the app window's bar menu: App info, Show navigation bar, Add to
- * home screen, Clear data, Remove. The window adds Reload itself.
+ * An app's menu items and dialogs, shared by the list (long-press and ⋮),
+ * the app window's bar menu and its connection sheet: Connection, App
+ * info, Show navigation bar, Add to home screen, Clear data, Remove. The
+ * window adds Reload itself.
  */
 
 /** A dialog about one app (by host: it shows the app as it is now). */
@@ -48,11 +49,22 @@ sealed interface AppDialog {
 /**
  * The menu items for [app], for a DropdownMenu. [close] closes the menu;
  * [show] opens a dialog (shown with [AppDialogHost]). The bar toggle and
- * pinning act at once.
+ * pinning act at once. [onConnection], if given, adds "Connection" first
+ * (the connection sheet).
  */
 @Composable
-fun AppMenuItems(app: SavedApp, close: () -> Unit, show: (AppDialog) -> Unit) {
+fun AppMenuItems(app: SavedApp, close: () -> Unit, show: (AppDialog) -> Unit, onConnection: (() -> Unit)? = null) {
     val context = LocalContext.current
+    if (onConnection != null) {
+        DropdownMenuItem(
+            text = { Text("Connection") },
+            onClick = {
+                close()
+                onConnection()
+            },
+            modifier = Modifier.testTag("menu_connection"),
+        )
+    }
     DropdownMenuItem(
         text = { Text("App info") },
         onClick = {
@@ -132,6 +144,8 @@ fun AppDialogHost(dialog: AppDialog?, dismiss: () -> Unit, onCleared: () -> Unit
 @Composable
 private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
     val manifest = app.manifest
+    val connection = rememberConnection(app)
+    val now = rememberNow()
     AlertDialog(
         onDismissRequest = dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("app_info_dialog"),
@@ -140,6 +154,8 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InfoRow("Fingerprint", app.fingerprint, monospace = true, tag = "info_fingerprint")
+                InfoRow("Connection", connection.stateText, tag = "info_connection")
+                InfoRow("Last seen", connection.lastSeenText(now), tag = "info_last_seen")
                 InfoRow(
                     "Display",
                     if (manifest == null) "${app.display.value} (no manifest)" else app.display.value,
@@ -158,8 +174,9 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
     )
 }
 
+/** A label and its value, in the app info dialog and the connection sheet. */
 @Composable
-private fun InfoRow(label: String, value: String, monospace: Boolean = false, tag: String? = null) {
+fun InfoRow(label: String, value: String, monospace: Boolean = false, tag: String? = null) {
     Row {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
         Text(

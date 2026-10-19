@@ -1,6 +1,8 @@
 package dev.irohdirect.browser
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.MainThread
 import kotlinx.coroutines.CompletableDeferred
@@ -10,6 +12,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,13 +23,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
+import uniffi.tunnel_ffi.ConnectionState
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.ServerState
+import uniffi.tunnel_ffi.StateListener
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -45,6 +51,13 @@ import kotlin.time.Duration.Companion.seconds
  * which Gecko drops). Icons are downloaded when the chosen one changes or
  * its file is missing, and shortcuts follow the label and icon.
  *
+ * Connections: the tunnel reports each app's state ([states]); the
+ * windows, the list and the dialogs show it. When a connection last
+ * worked is saved on the list ([SavedApp.lastSeen]): soon after it
+ * changes, and every few minutes while connected, not on every change.
+ * Retrying is the tunnel's job (it dials unreachable servers again in the
+ * background); [retry] is for "try now".
+ *
  * Use from the main thread. Every write to the list goes through
  * [changes], in order.
  */
@@ -57,8 +70,6 @@ object Kith {
     private val changes = Mutex()
 
     private val tunnel = CompletableDeferred<Tunnel>()
-    /** The tunnel once it runs, for calls that don't wait. */
-    @Volatile private var running: Tunnel? = null
     private val fetcher by lazy { ManifestFetcher(Engine.runtime(context)) }
     /**
      * Apps whose manifest was fetched from the server in this process
@@ -73,6 +84,19 @@ object Kith {
 
     /** The saved apps, in the order they were added; null until loaded. */
     val apps: StateFlow<List<SavedApp>?> = _apps.asStateFlow()
+
+    private val main = Handler(Looper.getMainLooper())
+    private val _states = MutableStateFlow<Map<String, ServerState>>(emptyMap())
+
+    /**
+     * Each app's connection as the tunnel last reported it, by host; empty
+     * until the tunnel runs. Updated on the main thread, in order.
+     */
+    val states: StateFlow<Map<String, ServerState>> = _states.asStateFlow()
+
+    /** Last-seen times newer than the list's, waiting to be saved, by host. */
+    private val unsavedSeen = mutableMapOf<String, Long>()
+    private var savingSeen: Job? = null
 
     /** Test mode: a proxy outside the app (on the Mac) for these hosts. */
     data class External(val proxy: ProxyConfig, val hosts: List<String>)
@@ -106,9 +130,67 @@ object Kith {
                 return@launch
             }
             restore(started, saved)
-            running = started
+            started.setStateListener(object : StateListener {
+                override fun onState(host: String, state: ServerState) {
+                    main.post { stateChanged(host, state) }
+                }
+            })
             tunnel.complete(started)
             pushConfig()
+            refreshSeen()
+        }
+    }
+
+    /** The tunnel reported a new state for [host] (on the main thread). */
+    private fun stateChanged(host: String, state: ServerState) {
+        val before = _states.value[host]
+        _states.value += host to state
+        if (before == null || before.connection.label() != state.connection.label()) {
+            Log.i(TAG, "STATE host=$host ${state.connection.label()}")
+        }
+        state.lastConnectedMs?.let { seen(host, it) }
+    }
+
+    /**
+     * A connection to [host] worked at [ms]: saved with the list within
+     * [SEEN_SAVE_DELAY], together with any others by then.
+     */
+    private fun seen(host: String, ms: Long) {
+        val app = find(host) ?: return
+        if (ms <= (app.lastSeen ?: Long.MIN_VALUE) || ms <= (unsavedSeen[host] ?: Long.MIN_VALUE)) return
+        unsavedSeen[host] = ms
+        if (savingSeen?.isActive == true) return
+        savingSeen = background("LAST_SEEN_FAILED") {
+            delay(SEEN_SAVE_DELAY)
+            val pending = unsavedSeen.toMap()
+            unsavedSeen.clear()
+            changes.withLock {
+                val list = apps.value.orEmpty()
+                val next = list.map { app ->
+                    val ms = pending[app.host]
+                    if (ms != null && ms > (app.lastSeen ?: Long.MIN_VALUE)) app.copy(lastSeen = ms) else app
+                }
+                if (next != list) {
+                    withContext(Dispatchers.IO) { store.save(next) }
+                    _apps.value = next
+                }
+            }
+            Log.i(TAG, "LAST_SEEN_SAVED ${pending.keys.joinToString(",")}")
+        }
+    }
+
+    /**
+     * While connected, nothing is reported, so connected apps count as
+     * seen now every [SEEN_REFRESH]: a process that is killed loses at
+     * most that much.
+     */
+    private suspend fun refreshSeen() {
+        while (true) {
+            delay(SEEN_REFRESH)
+            val now = System.currentTimeMillis()
+            for ((host, state) in states.value) {
+                if (state.connection is ConnectionState.Connected) seen(host, now)
+            }
         }
     }
 
@@ -155,12 +237,6 @@ object Kith {
     }
 
     /**
-     * What the tunnel knows about [host]'s connection now; null before the
-     * tunnel runs or for a host it doesn't serve.
-     */
-    fun state(host: String): ServerState? = running?.state(host)
-
-    /**
      * Dials [host] now (or answers at once if connected) and returns its
      * state once the attempt is over, within 15 s.
      *
@@ -168,8 +244,20 @@ object Kith {
      */
     suspend fun retry(host: String): ServerState {
         val state = tunnel().retry(host)
-        Log.i(TAG, "RETRY $host ${state.connection}")
+        Log.i(TAG, "RETRY $host ${state.connection.label()}")
         return state
+    }
+
+    /**
+     * Dials every app the tunnel reports unreachable now (in the
+     * background), e.g. when the list comes to the foreground: its
+     * background dialling stops after five minutes without use.
+     */
+    fun retryUnreachable() {
+        for ((host, state) in states.value) {
+            if (state.connection !is ConnectionState.Unreachable || find(host) == null) continue
+            background("RETRY_FAILED $host") { retry(host) }
+        }
     }
 
     /**
@@ -243,6 +331,8 @@ object Kith {
         }
         fetching.remove(host)?.cancel()
         refreshed.remove(host)
+        _states.value -= host
+        unsavedSeen.remove(host)
         try {
             withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }
         } catch (e: Exception) {
@@ -491,6 +581,21 @@ object Kith {
     }
 
     private val READY_TIMEOUT = 30.seconds
+    private val SEEN_SAVE_DELAY = 15.seconds
+    private val SEEN_REFRESH = 5.minutes
+}
+
+/**
+ * For logs: `idle`, `connecting`, `connected path=direct`,
+ * `unreachable error=…` or `not_paired`. Round-trip times are left out,
+ * so labels only differ when the state does.
+ */
+fun ConnectionState.label(): String = when (this) {
+    ConnectionState.Idle -> "idle"
+    ConnectionState.Connecting -> "connecting"
+    is ConnectionState.Connected -> "connected path=${path.name.lowercase()}"
+    is ConnectionState.Unreachable -> "unreachable error=$error"
+    is ConnectionState.NotPaired -> "not_paired"
 }
 
 /** For logs: `reachable`, `not_paired` or `unreachable (<reason>)`. */

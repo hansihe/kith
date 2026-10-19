@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -202,12 +203,15 @@ data class BarState(
     val title: String,
     val canGoBack: Boolean,
     val canGoForward: Boolean,
+    /** A connection problem to show as a dot by the title. */
+    val problem: AppConnection.Problem? = null,
 )
 
 /**
- * The slim navigation bar: back, forward, reload, the page's title and
- * the overflow menu ([menu] fills it; `close` closes it). Colours come
- * from [LocalContentColor] (set by [AppWindowFrame]).
+ * The slim navigation bar: back, forward, reload, the page's title (with
+ * a dot while the connection isn't good) and the overflow menu ([menu]
+ * fills it; `close` closes it). Colours come from [LocalContentColor] (set
+ * by [AppWindowFrame]).
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -231,13 +235,20 @@ fun ChromeBar(
         IconButton(onClick = onReload, modifier = Modifier.testTag("bar_reload")) {
             Icon(Icons.Filled.Refresh, contentDescription = "Reload")
         }
-        Text(
-            state.title,
-            style = MaterialTheme.typography.titleSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(horizontal = 8.dp).testTag("bar_title"),
-        )
+        Row(
+            Modifier.weight(1f).padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            state.problem?.let { StatusDot(it, Modifier.testTag("bar_status_dot")) }
+            Text(
+                state.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("bar_title"),
+            )
+        }
         Box {
             var open by remember { mutableStateOf(false) }
             IconButton(onClick = { open = true }, modifier = Modifier.testTag("bar_menu")) {

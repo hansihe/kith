@@ -775,7 +775,8 @@ accounts or personal data are in them.
 
 Part A of the status work: `IrohConnector` tracks a state per server,
 remembers direct addresses, fails fast and notices dead connections; the
-FFI exposes it. The Android UI on top (pill, list status) is part B.
+FFI exposes it. The Android UI on top (pill, list status) is part B,
+[below](#connection-status-in-the-app).
 
 ### States
 
@@ -952,7 +953,169 @@ emulator's traffic arrives from the Mac itself.
   API; an empty QUIC datagram would work but sits unread in the server's
   datagram buffer), and the upstream netwatch fix above.
 
+## Connection status in the app
+
+Part B: the Android UI on part A's state, and a scripted network check.
+
+### What shows, and when
+
+`Kith.states` is one process-wide `StateFlow<Map<host, ServerState>>`,
+fed by the tunnel's listener and handed to the main thread in order. It
+also logs `STATE host=… <state>` for the checks.
+
+| State | Window (page up) | Bar (minimal-ui, browser) | List | Sheet title |
+|---|---|---|---|---|
+| `Connected`, direct | nothing | nothing | "Connected" | Connected, "Direct · 2 ms" |
+| `Connected`, relay | nothing (not a problem) | nothing | "Connected · relayed" | Connected, "Relayed · 80 ms" and why |
+| `Connecting`, connected before in this process | pill "Reconnecting…" | dot | nothing | Reconnecting… |
+| `Connecting`, first dial | nothing (the connecting screen covers it) | nothing | nothing | Connecting… |
+| `Unreachable` | pill "Offline · last seen 5 min ago" | dot | "Offline · last seen 2 h ago" | Offline, and the dial error |
+| `NotPaired` | pill "Not paired" | red dot | "Not paired" | Not paired, "Add invite link" |
+| `Idle` | nothing | nothing | "Last seen 3 h ago" if over an hour, else nothing | Not connected |
+
+- **The pill** (`StatusPill.kt`) sits at the top of the page, under the
+  bar when there is one, so it is inside the insets in every mode
+  (fullscreen: below the cutout). A problem shows after 1.5 s and goes as
+  soon as the server is connected; a change from one problem to another
+  shows at once. It is hidden while the offline screen is up, which says
+  the same. An inverse-surface capsule with a dot (amber; red for not
+  paired) or a small spinner for reconnecting.
+- **The sheet** (a modal bottom sheet): the status in plain words, the
+  path and round trip when connected, last seen, the dial error when
+  offline, Retry (`Kith.retry`) and Reload, and in windows without the bar
+  (standalone, fullscreen) the app's menu (App info, Show navigation bar,
+  Add to home screen, Clear data, Remove: `AppMenuItems` and
+  `AppDialogHost` as in the list).
+- **Reaching it when all is well:** a "Connection" item first in the app
+  menu: in the bar's menu it opens the sheet; in the list's (⋮ and
+  long-press) it opens the window with the sheet (`EXTRA_STATUS`). So
+  standalone and fullscreen apps get it through the list, with nothing
+  added over their page.
+- **App info** shows Connection ("Direct · 12 ms", "Offline", …) and last
+  seen.
+- **Connecting screen:** it was there (after 500 ms with nothing
+  painted). It keeps the 500 ms, so a page a service worker serves from
+  cache doesn't flash anything, but then shows what the tunnel knows:
+  "Can't reach X" or "not paired" rather than "Connecting to X…". Loads to
+  a server known to be down fail at once, so the offline screen follows
+  within milliseconds anyway.
+- **Offline screen:** "Try again" (was Retry), and under it "Last seen 5
+  min ago", or "Checking…" while dialling or loading.
+- **Last seen** is `SavedApp.lastSeen` in `apps.json`: the newer of that
+  and the tunnel's `lastConnectedMs`. Written at most every 15 s (changes
+  are collected and saved together), and every 5 minutes for connected
+  apps (the tunnel reports nothing while connected), so a killed process
+  loses at most 5 minutes.
+
+### One retry loop
+
+The tunnel's background dialler (2 s doubling to 30 s, at once on a
+network change) is the only loop. `OfflineRecovery` (`Recovery.kt`, out of
+`AppActivity`) follows the state: it shows Unreachable or NotPaired at
+once and loads the page when the server is `Connected`. Its own
+backoff, the window's network-change trigger and `InAppTunnel`'s
+`networkChanges` flow are gone (the tunnel dials unreachable servers on a
+network change itself). What's left:
+
+- **Try again**, the sheet's Retry and Reload: `retry(host)` now.
+- **Foreground:** a window coming back calls `retry` if its server was
+  down (the dialler stops after 5 idle minutes), and so does the list for
+  every unreachable app, so its statuses aren't stale.
+- **Keep trying:** while the offline screen is in the foreground, a
+  `retry` every 4 minutes keeps the server in use; otherwise the dialler
+  would stop after 5 minutes with nobody loading anything.
+- **The page failed but the server answers** (the tunnel can't see that,
+  e.g. the upstream app is down): reloads after 5 s, doubling to 60 s.
+
+The price: recovery after a server returns now waits for the dialler's
+next attempt (up to 30 s plus the dial) instead of the window's own 2 s
+loop: `--ui`'s offline step came back after 7 s (2 s before).
+
+### Network check (`device-check -- --network`)
+
+Its own mode rather than steps under `--ui`: it changes the device's
+network (always restored in a `finally`: airplane off, Wi-Fi and data on,
+then it waits for Wi-Fi to be the default again) and mostly waits on
+timeouts. Two apps poll the test app every 500 ms (`/poll`, new; the
+server notes arrival times, `GET /ticks`): app (minimal-ui, the bar) and
+other (standalone). Times are measured on the Mac from the action to the
+marker in logcat or the UI dump, so they include up to about a second of
+polling. The poll page changes nothing on screen: content that keeps
+changing never lets uiautomator see the window idle, and every dump fails.
+`tunnel-core` logs `dialling` (debug) for each dial, so the check can
+count them.
+
+| Scenario (emulator, 6 runs) | Bound | Measured |
+|---|---|---|
+| `kill -9` of other's `tunnel serve`: pill | 15 s | 4.8–6.0 s ("Reconnecting…": the 3 s answer timeout on a new poll stream) |
+| … pill says "Offline · last seen just now" | | 19.0–19.4 s (plus the 15 s dial) |
+| … sheet: title, last seen, the 5 menu items (standalone) | | as expected |
+| … the sheet's Reload: offline screen "Can't reach", "Last seen just now" | 5 s | 2.5 s from the tap (the load itself fails at once) |
+| … the list: "Offline · last seen just now", "Connected" | | as expected |
+| server restarted (same state), after the window's foreground retry ended: page reloaded by itself, no pill | 40 s | 8.1–8.7 s (the background dialler); 1.1 s in 3 earlier runs, where the foreground retry's dial was still out |
+| airplane mode on: pill and the bar's dot | 15 s | 5.4–5.9 s |
+| airplane mode off: polls again, pill gone | 30 s | 1.8–9.9 s |
+| Wi-Fi off, mobile data on: longest gap between polls | 12 s | 0.6–5.5 s in 5 runs; **once no recovery** (below) |
+| Wi-Fi back on | 12 s | 0.5–8.7 s (8.7 s once: the 8 s silence watcher) |
+| Kith force-stopped and opened again: first connection | direct, 300 ms | direct, 16–23 ms; `direct-addrs` has both servers |
+| last seen saved in `apps.json` | | both apps |
+| `tunnel serve remove`: pill "Not paired" | 10 s | 2.2–3.9 s (the server's 3 s check) |
+| … 10 s of polling and a reload: loads failed at once, dials | ≤ 1 dial | 91–94 failed loads, **0 dials** (the server closed the live connection with "not paired"); the reload shows "isn't paired" |
+| from the list's menu, Connection: the window with its sheet (all well) | | "Connected", "Direct · 2 ms" |
+
+Screenshots in `spike/out/device-network/`: `list-connected`,
+`sheet-connected`, `pill-standalone`, `sheet-standalone`,
+`offline-last-seen`, `list-statuses`, `pill-bar`, `pill-airplane`,
+`pill-not-paired`, `offline-not-paired`. No personal data: test apps and
+the emulator.
+
+- **iroh can fail to rebind after a network change.** In one of six runs
+  Wi-Fi off left app's endpoint deaf: `failed to rebind Os { code: 98,
+  AddrInUse }`, then every send on it `socket closed`, the re-dial timed
+  out, and it only came back when Wi-Fi did (the next major change). The
+  other app's endpoint rebound and moved to mobile data at once. netwatch
+  closes the old socket and binds the same port again
+  (`SocketState::rebind`); the port is still in use, and it retries only
+  on the next major change, which may never come. The failed rebind shows
+  up in most runs, in one of the two changes, and is usually harmless (one
+  of the endpoint's sockets survives); the check names it in its detail. Fix: in iroh
+  (retry the bind, or bind a new port), or here by replacing an endpoint
+  whose dials fail after a network change.
+- **Wi-Fi back on, once 8.7 s:** the mobile path died under the polls'
+  keep-alive stream, so no new stream went unanswered and only the 8 s
+  silence watcher noticed; the re-dial then went through the relay
+  first.
+- The emulator doesn't do real handovers (both networks NAT through the
+  Mac); the phone wasn't connected, so the suite hasn't run there yet.
+
+### Results
+
+| Run | Result |
+|---|---|
+| emulator `--network` | **16/16** ×2 with the final code (and 15/15 ×3, 15/16 once, the rebind above, on the way there) |
+| emulator `--ui` | **56/56** (settle step now waits for "Last seen"; offline back after 7 s, not paired after 4 s) |
+| emulator `--paired --in-app`, `--iroh --in-app`, direct | **20/20** each; 6/6 tunnels direct (first 11 ms and 5 ms) |
+| desktop `--paired` (`--pref security.warn_submit_secure_to_insecure=false`) | **18/18**; 5/5 tunnels direct |
+| `cargo test --workspace` | 77 pass |
+| clippy `-D warnings`, `cargo fmt --check`, `nix flake check`, `assembleRelease` | pass |
+
+### Open points
+
+- The rebind failure above (upstream issue, or endpoint replacement here).
+- Recovery waits for the dialler's backoff (up to 30 s); a shorter cap
+  while a window is showing the offline screen would bring back the old
+  2 s, at the cost of the dialler knowing about windows.
+- "Not paired" isn't re-checked by itself (only by Try again, the 4-minute
+  keep-trying, or the tunnel's 3-minute cache running out on a load).
+- A blip longer than 1.5 s (Wi-Fi off, once) shows "Reconnecting…" for a
+  moment; the delay could be longer for `Connecting` than for `Offline`.
+- The pill covers the top of the page while shown; an app with its own
+  header loses a strip of it.
+- Last seen is "just now" for up to a minute and coarse after that; the
+  tunnel's `lastConnectedMs` is "now" while connected, so a crash loses at
+  most 5 minutes of it.
+- Run `--network` on the phone: real Wi-Fi to cellular, relay paths.
+
 ## Next
 
-- Status pill, in-app scanner, identity header (TARGET.md sequence,
-  step 6).
+- In-app scanner, identity header (TARGET.md sequence, step 7).

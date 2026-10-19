@@ -1007,6 +1007,7 @@ impl Target {
             .clone()
             .with_addrs(remembered.into_iter().map(TransportAddr::Ip));
         let protocol = state.effective_protocol();
+        debug!(remote = %self.id.fmt_short(), hints = addr.addrs.len(), "dialling");
         let (target, attempt) = (self.clone(), session.clone());
         tokio::spawn(async move {
             let result = target.dial(&lease.endpoint, addr, protocol).await;
