@@ -1,12 +1,12 @@
 {
   "manifest_version": 2,
-  "name": "iroh tunnel",
+  "name": "Kith",
   "version": "0.1.0",
   "description": "Routes *.alt through the app's local SOCKS5 proxy.",
   "browser_specific_settings": {
     "gecko": {
-      "id": "tunnel@iroh-direct-browser",
-      "strict_min_version": "91.1"
+      "id": "kith@bukholm.com",
+      "strict_min_version": "158.0"
     }
   },
   "permissions": [
@@ -22,7 +22,7 @@
     ]
   },
   "experiment_apis": {
-    "irohPrefs": {
+    "kithPrefs": {
       "schema": "experiments/prefs/schema.json",
       "parent": {
         "scopes": [
@@ -31,7 +31,7 @@
         "script": "experiments/prefs/api.js",
         "paths": [
           [
-            "irohPrefs"
+            "kithPrefs"
           ]
         ]
       }

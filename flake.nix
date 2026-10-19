@@ -1,5 +1,5 @@
 {
-  description = "iroh-direct-browser: serve web apps over iroh into GeckoView";
+  description = "Kith: serve web apps over iroh into GeckoView";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -74,9 +74,9 @@
           ]
         );
 
-        # Host binaries: the tunnel CLI and the spike test app.
-        tunnel = rustPlatform.buildRustPackage {
-          pname = "iroh-direct-browser";
+        # Host binaries: the kith CLI and the test app.
+        kith = rustPlatform.buildRustPackage {
+          pname = "kith";
           version = "0.1.0";
           src = lib.fileset.toSource {
             root = ./.;
@@ -104,18 +104,18 @@
 
         checkPython = pkgs.python3.withPackages (ps: [ ps.selenium ]);
 
-        # Spike check runner (spike/check.py): the test app and SOCKS proxy run
+        # Check runner (e2e/check.py): the test app and SOCKS proxy run
         # here; the browser is desktop Firefox or the app on a USB device.
         # dumbpipe is the iroh server for `--iroh` runs.
         desktopCheck = pkgs.writeShellApplication {
           name = "desktop-check";
           runtimeInputs = [
-            tunnel
+            kith
             pkgs.dumbpipe
             pkgs.geckodriver
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./spike/check.py} desktop \
+            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} desktop \
               --extension ${./extension} \
               --firefox "''${FIREFOX:-${firefoxBin}}" \
               "$@"
@@ -125,15 +125,15 @@
           name = "device-check";
           # Same SDK as the dev shell, so adb client and server versions match.
           runtimeInputs = [
-            tunnel
+            kith
             pkgs.dumbpipe
             androidSdk
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./spike/check.py} device "$@"
+            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} device "$@"
           '';
         };
-        # `nix run .#emulator`: boots the AVD in .emulator/ (spike/emulator.sh).
+        # `nix run .#emulator`: boots the AVD in .emulator/ (e2e/emulator.sh).
         # Google's signature (which Hypervisor.framework needs) survives
         # packaging, so the emulator runs from the store as it is.
         emulatorApp = pkgs.writeShellApplication {
@@ -146,14 +146,14 @@
             export ANDROID_SDK_ROOT=${emulatorSdk}/share/android-sdk
             export ANDROID_HOME=$ANDROID_SDK_ROOT
             export KITH_SYSTEM_IMAGE='${systemImage.id}'
-            ${builtins.readFile ./spike/emulator.sh}
+            ${builtins.readFile ./e2e/emulator.sh}
           '';
         };
       in
       {
         packages = {
-          default = tunnel;
-          inherit tunnel;
+          default = kith;
+          inherit kith;
           desktop-check = desktopCheck;
           device-check = deviceCheck;
         }
@@ -165,19 +165,19 @@
           desktop-check = flake-utils.lib.mkApp { drv = desktopCheck; };
           device-check = flake-utils.lib.mkApp { drv = deviceCheck; };
           testapp = flake-utils.lib.mkApp {
-            drv = tunnel;
+            drv = kith;
             exePath = "/bin/testapp";
           };
-          tunnel = flake-utils.lib.mkApp {
-            drv = tunnel;
-            exePath = "/bin/tunnel";
+          kith = flake-utils.lib.mkApp {
+            drv = kith;
+            exePath = "/bin/kith";
           };
         }
         // lib.optionalAttrs (system == "aarch64-darwin") {
           emulator = flake-utils.lib.mkApp { drv = emulatorApp; };
         };
 
-        checks.tunnel = tunnel;
+        checks.kith = kith;
 
         devShells.default = pkgs.mkShell {
           packages = [
@@ -200,7 +200,7 @@
           FIREFOX = firefoxBin;
 
           shellHook = ''
-            echo "iroh-direct-browser dev shell: rust $(rustc --version | cut -d' ' -f2), NDK ${ndkVersion}"
+            echo "kith dev shell: rust $(rustc --version | cut -d' ' -f2), NDK ${ndkVersion}"
           '';
         };
       }

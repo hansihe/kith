@@ -3,7 +3,7 @@
 //! client dials the direct addresses in the server's `EndpointAddr`.
 //!
 //! Compatibility with the real `dumbpipe listen-tcp` is covered by
-//! `spike/check.py --iroh`.
+//! `e2e/check.py --iroh`.
 
 mod common;
 

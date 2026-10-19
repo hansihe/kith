@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "iroh-direct-browser"
+rootProject.name = "kith"
 include(":app")

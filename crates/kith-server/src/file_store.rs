@@ -18,7 +18,7 @@ use crate::store::{ClientRecord, InviteRecord, State, Store, UnixTime};
 /// Every operation takes an exclusive lock (on a sibling `<file>.lock`),
 /// reads the file, and for changes writes a temporary file and renames it
 /// over the original. So several processes can share the file: e.g.
-/// `tunnel serve invite` adds an invite while `tunnel serve` runs, and
+/// `kith serve invite` adds an invite while `kith serve` runs, and
 /// redeeming stays atomic across them. The cost is a file read per
 /// operation, which is fine at the rate phones connect.
 ///

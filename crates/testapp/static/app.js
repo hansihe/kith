@@ -1,4 +1,4 @@
-// Runs the spike checks against whatever origin served this page and
+// Runs the checks against whatever origin served this page and
 // reports them to /results. Check 9 (non-.alt sites bypass the proxy) is a
 // navigation, so the runner does it, not this page.
 

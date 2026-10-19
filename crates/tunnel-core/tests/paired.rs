@@ -1,5 +1,5 @@
 //! SOCKS → iroh (paired mode) → TCP, against an in-process `KithServer`
-//! forwarding to a TCP upstream, as `tunnel serve` does.
+//! forwarding to a TCP upstream, as `kith serve` does.
 
 mod common;
 
@@ -82,7 +82,7 @@ impl TestServer {
     }
 
     /// Shuts the server down and starts it again with the same key, store
-    /// and port, as a restarted `tunnel serve` would be.
+    /// and port, as a restarted `kith serve` would be.
     async fn restart(self) -> Self {
         let port = *self.addr.ip_addrs().next().expect("a direct address");
         self.router.shutdown().await.unwrap();

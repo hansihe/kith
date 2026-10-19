@@ -22,10 +22,10 @@ function checkAllowed(name) {
   }
 }
 
-this.irohPrefs = class extends ExtensionAPI {
+this.kithPrefs = class extends ExtensionAPI {
   getAPI() {
     return {
-      irohPrefs: {
+      kithPrefs: {
         async set(name, value) {
           checkAllowed(name);
           switch (typeof value) {

@@ -5,7 +5,7 @@ It's built on iroh but doesn't use the name, which is n0's brand.
 
 Where we're heading, as agreed on 2026-10-19. Not all of it is built; the
 [last section](#sequence) says what comes when. [brief.md](brief.md) has the
-original design and [spike/FINDINGS.md](spike/FINDINGS.md) has what has been
+original design and [e2e/FINDINGS.md](e2e/FINDINGS.md) has what has been
 proven so far.
 
 ## Apps and origins
@@ -41,14 +41,14 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
 | | Open | Paired |
 |---|---|---|
 | Protocol | dumbpipe's (`DUMBPIPEV0`) | ours (`kith/0`, pairing on `kith-pair/0`) |
-| Server | `dumbpipe listen-tcp --host localhost:3000`, nothing from us | our Rust crate, or `tunnel serve` wrapping it |
+| Server | `dumbpipe listen-tcp --host localhost:3000`, nothing from us | our Rust crate, or `kith serve` wrapping it |
 | Who gets in | anyone with the endpoint id | phones on the server's allowed list |
 | Connections | one QUIC connection per browser TCP connection (dumbpipe accepts one stream per connection) | one long-lived connection, a stream per browser connection |
 | Use | demos, LAN, things that are fine to be public | anything with users |
 
 **Paired mode** adds three things on top of a bare ticket:
 
-1. **Invites.** `tunnel serve invite` prints a QR code with the endpoint id,
+1. **Invites.** `kith serve invite` prints a QR code with the endpoint id,
    its relay URL and a one-time token. The phone presents the token on its first connection and
    the server adds the phone's identity to its allowed list. After that the
    phone just connects; iroh authenticates both ends on every connection.
@@ -58,7 +58,7 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
    plus the server's endpoint id, so servers can't tell they're talking to the
    same phone.
 3. **The phone's identity for the app.** Apps using the crate get it as a
-   typed value on each request; `tunnel serve` in front of a plain HTTP app
+   typed value on each request; `kith serve` in front of a plain HTTP app
    can add an `Iroh-Client-Id` header (removing any the browser sent). This
    one is optional.
 
@@ -104,13 +104,13 @@ phone's master secret and the server's endpoint id.
 - `kith-server` (the SDK, below).
 - Client side in `tunnel-core`: paired mode in `IrohConnector` (one cached
   connection per app, reconnecting) and `pair()`.
-- `tunnel` CLI: `tunnel serve --upstream 127.0.0.1:3000 --state ./state
+- `kith` CLI: `kith serve --upstream 127.0.0.1:3000 --state ./state
   [--invite]` (`--invite` prints one at startup, valid for a day by default),
-  `tunnel serve invite [--label] [--expires] [--uses] [--full] [--qr [--light]]`, `tunnel serve clients`, `tunnel serve remove`, and `tunnel socks --add <link> --identity <file>`.
+  `kith serve invite [--label] [--expires] [--uses] [--full] [--qr [--light]]`, `kith serve clients`, `kith serve remove`, and `kith socks --add <link> --identity <file>`.
 
 The ALPNs and the link scheme are constants in `kith-proto`, so they are a
-one-line change until the first release. The Android application id
-(`dev.irohdirect.browser`) changes before release too.
+one-line change until the first release. The Android application id is
+`com.bukholm.kith`.
 
 ### kith-server (paired mode, server side)
 
@@ -134,7 +134,7 @@ one-line change until the first release. The Android application id
 
   A small storage trait with an in-memory version (tests) and a JSON file
   version (default). Apps with a database implement their own. The file
-  version does a locked read-modify-write per operation, so `tunnel serve
+  version does a locked read-modify-write per operation, so `kith serve
   invite` (a separate process) can add invites while the server runs.
 - `load_or_create_secret_key(path)`: writes the key file readable only by
   its owner.
@@ -231,7 +231,7 @@ server is a laptop or home machine.
   to the foreground. One loop: the tunnel's background dialling; windows
   follow its state and reload when the server is back.
 - The Rust side reports connection state per server.
-- Server side: make `tunnel serve` easy to run as a background service.
+- Server side: make `kith serve` easy to run as a background service.
 
 ### Browser features we still have to provide
 
@@ -242,11 +242,11 @@ long-press menu on links and images, and full-screen video.
 ## Sequence
 
 1. **Phase 2, step 1: dumbpipe mode** (done, see FINDINGS): iroh connector,
-   `tunnel socks --dumbpipe`, checks pass through iroh on desktop and phone.
+   `kith socks --dumbpipe`, checks pass through iroh on desktop and phone.
 2. **Design discussion: the crate and its storage**, before step 2.
 3. **Phase 2, step 2: paired mode** (done; desktop 18/18, phone 20/20):
-   our protocol, invites, per-server phone identities, `tunnel serve` and
-   `tunnel serve invite`.
+   our protocol, invites, per-server phone identities, `kith serve` and
+   `kith serve invite`.
 4. **Phase 3, first usable version** (done; phone suites 20/20 and a
    37-step scripted UI check): iroh in the app, app list, add by paste or
    link, endpoint-id origins, no chrome with outside links going to the

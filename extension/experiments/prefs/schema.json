@@ -1,6 +1,6 @@
 [
   {
-    "namespace": "irohPrefs",
+    "namespace": "kithPrefs",
     "description": "Sets the few Gecko prefs the app depends on.",
     "functions": [
       {

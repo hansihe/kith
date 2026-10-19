@@ -1,5 +1,5 @@
 //! FileStore: persistence and atomic redeeming across instances sharing a
-//! file, as `tunnel serve` and `tunnel serve invite` will.
+//! file, as `kith serve` and `kith serve invite` will.
 
 use std::sync::Arc;
 

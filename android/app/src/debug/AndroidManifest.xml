@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
-        <!-- spike/check.py's page checks: takes a proxy config from intent
+        <!-- e2e/check.py's page checks: takes a proxy config from intent
              extras, so debug builds only. -->
         <activity
             android:name=".TestBrowserActivity"
@@ -10,7 +10,7 @@
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
-        <!-- spike/check.py: opens an app window by its data URI from adb
+        <!-- e2e/check.py: opens an app window by its data URI from adb
              (`am start -n …/.DebugAppWindow -d kith-app://<host>`), e.g. the
              removed screen, which a disabled pinned shortcut won't launch.
              AppActivity itself isn't exported. -->

@@ -2,7 +2,7 @@
 
 // Routes *.alt through the app's loopback SOCKS5 proxy, and applies the
 // Gecko prefs the app needs (secure-context allowlist etc.) through the
-// irohPrefs experiment API.
+// kithPrefs experiment API.
 //
 // The app sends { type: "config", id, proxy: { port, username, password },
 // prefs: { name: value } } over native messaging and gets back
@@ -29,7 +29,7 @@ let configWaiters = [];
 
 function setConfig(next) {
   config = next;
-  console.info(`iroh tunnel: proxy on 127.0.0.1:${next.port}`);
+  console.info(`Kith: proxy on 127.0.0.1:${next.port}`);
   for (const resolve of configWaiters) resolve();
   configWaiters = [];
 }
@@ -44,7 +44,7 @@ function waitForConfig() {
 
 function proxyInfo() {
   if (!config) {
-    console.warn("iroh tunnel: no proxy config yet, failing request closed");
+    console.warn("Kith: no proxy config yet, failing request closed");
     return FAIL_CLOSED;
   }
   return {
@@ -62,14 +62,14 @@ browser.proxy.onRequest.addListener(async () => {
   return proxyInfo();
 }, { urls: PROXIED_URLS });
 
-browser.proxy.onError.addListener((e) => console.error("iroh tunnel: proxy error", e));
+browser.proxy.onError.addListener((e) => console.error("Kith: proxy error", e));
 
 async function applyPrefs(prefs) {
-  if (!browser.irohPrefs) throw new Error("irohPrefs experiment API unavailable");
+  if (!browser.kithPrefs) throw new Error("kithPrefs experiment API unavailable");
   const applied = {};
   for (const [name, value] of Object.entries(prefs ?? {})) {
-    await browser.irohPrefs.set(name, value);
-    applied[name] = await browser.irohPrefs.get(name);
+    await browser.kithPrefs.set(name, value);
+    applied[name] = await browser.kithPrefs.get(name);
   }
   return applied;
 }
@@ -87,7 +87,7 @@ async function applyConfig(port, msg) {
     try {
       port.postMessage({ type: "configured", id: msg.id ?? null, ...r });
     } catch (e) {
-      console.warn("iroh tunnel: app went away before the reply", e);
+      console.warn("Kith: app went away before the reply", e);
     }
   };
   try {
@@ -96,7 +96,7 @@ async function applyConfig(port, msg) {
     reply({ ok: true, prefs });
   } catch (e) {
     // The previous config (if any) stays in force.
-    console.error("iroh tunnel: config failed", e);
+    console.error("Kith: config failed", e);
     reply({ ok: false, error: String(e?.message ?? e) });
   }
 }

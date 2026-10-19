@@ -30,7 +30,7 @@ static INSTALLED: Once = Once::new();
 ///
 /// Called by the JVM with a valid `env` for the current thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_dev_irohdirect_browser_KithNative_installContext(
+pub unsafe extern "system" fn Java_com_bukholm_kith_KithNative_installContext(
     env: *mut JNIEnv,
     _this: jobject,
     context: jobject,

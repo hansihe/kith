@@ -21,7 +21,7 @@ use tunnel_core::{
 };
 
 #[derive(Parser)]
-#[command(about = "Kith tunnel tools")]
+#[command(name = "kith", about = "Kith tunnel tools")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -93,7 +93,7 @@ struct Serve {
     #[arg(long, required = true)]
     state: Option<PathBuf>,
     /// Print an invite (QR code and link) on stderr once the server is
-    /// reachable, and keep serving. Takes the options below, as `tunnel
+    /// reachable, and keep serving. Takes the options below, as `kith
     /// serve invite` does; it expires after 1d unless --expires says
     /// otherwise.
     #[arg(long)]
@@ -102,15 +102,15 @@ struct Serve {
     invite_args: InviteArgs,
 }
 
-/// Options of an invite, for `tunnel serve invite` and `tunnel serve
+/// Options of an invite, for `kith serve invite` and `kith serve
 /// --invite`.
 #[derive(Args)]
 struct InviteArgs {
-    /// Shown in `tunnel serve clients` for phones paired with it.
+    /// Shown in `kith serve clients` for phones paired with it.
     #[arg(long)]
     label: Option<String>,
-    /// Validity, e.g. 30m, 12h, 1d. Default: none for `tunnel serve
-    /// invite`, 1d for `tunnel serve --invite`.
+    /// Validity, e.g. 30m, 12h, 1d. Default: none for `kith serve
+    /// invite`, 1d for `kith serve --invite`.
     #[arg(long, value_parser = serve::parse_duration)]
     expires: Option<Duration>,
     /// How many phones can use it. Default: 1.
@@ -290,7 +290,7 @@ enum Target {
     Link(AddLink),
 }
 
-/// Where `tunnel socks` keeps what it knows, when going over iroh.
+/// Where `kith socks` keeps what it knows, when going over iroh.
 struct IrohOptions {
     identity: Option<PathBuf>,
     data_dir: Option<PathBuf>,

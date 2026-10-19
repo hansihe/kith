@@ -1,4 +1,4 @@
-//! `tunnel serve`: paired mode in front of a plain TCP app.
+//! `kith serve`: paired mode in front of a plain TCP app.
 //!
 //! Everything lives in one state directory, shared by the running server
 //! and the commands that manage it:
@@ -7,7 +7,7 @@
 //!   origin. Losing it unpairs every phone.
 //! - `store.json`: allowed phones and outstanding invites ([`FileStore`]).
 //! - `addr`: the server's current address as a ticket (relay URL and
-//!   direct addresses), kept up to date while it runs, so `tunnel serve
+//!   direct addresses), kept up to date while it runs, so `kith serve
 //!   invite` can print a link. It stays local; links only carry the relay
 //!   URL unless asked for `--full`.
 
@@ -35,10 +35,10 @@ const STORE_FILE: &str = "store.json";
 const ADDR_FILE: &str = "addr";
 
 /// How often the running server re-checks live connections against the
-/// store, so `tunnel serve remove` takes effect without a restart.
+/// store, so `kith serve remove` takes effect without a restart.
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// How long the invite of `tunnel serve --invite` is valid unless
+/// How long the invite of `kith serve --invite` is valid unless
 /// `--expires` says otherwise: time enough to get it to a phone, and a
 /// server restarted every day doesn't collect usable invites.
 pub const STARTUP_INVITE_EXPIRY: Duration = Duration::from_secs(86_400);
@@ -126,7 +126,7 @@ async fn startup_invite(server: KithServer, endpoint: Endpoint, invite: Invite) 
                 "{qr}\nInvite ({uses}, {expiry}): scan the code, or open the link on the phone:\n{created}\n"
             );
         }
-        Err(e) => warn!("no invite: {e:#}; make one with `tunnel serve invite`"),
+        Err(e) => warn!("no invite: {e:#}; make one with `kith serve invite`"),
     }
 }
 
@@ -161,7 +161,7 @@ fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// An invite to make: for `tunnel serve invite`, or `tunnel serve
+/// An invite to make: for `kith serve invite`, or `kith serve
 /// --invite` (which always prints the QR code).
 pub struct Invite {
     pub options: InviteOptions,
@@ -193,7 +193,7 @@ fn server_id(state: &Path) -> anyhow::Result<EndpointId> {
     let path = state.join(KEY_FILE);
     anyhow::ensure!(
         path.exists(),
-        "no server key at {}; start `tunnel serve --state {}` first",
+        "no server key at {}; start `kith serve --state {}` first",
         path.display(),
         state.display()
     );
@@ -232,7 +232,7 @@ async fn current_addr(
                     Ok(addr)
                 }
                 _ => Err(anyhow::anyhow!(
-                    "no relay address for the server in {} after {}s, so phones couldn't reach it; is `tunnel serve --state {}` running and online?",
+                    "no relay address for the server in {} after {}s, so phones couldn't reach it; is `kith serve --state {}` running and online?",
                     path.display(),
                     REACHABLE_TIMEOUT.as_secs(),
                     state.display()
@@ -281,7 +281,7 @@ pub async fn remove(state: &Path, client: &str) -> anyhow::Result<()> {
     anyhow::ensure!(store.remove_client(id).await?, "{id} is not a paired phone");
     println!("removed {id}");
     eprintln!(
-        "a running `tunnel serve` disconnects it within {}s",
+        "a running `kith serve` disconnects it within {}s",
         REVALIDATE_INTERVAL.as_secs()
     );
     Ok(())

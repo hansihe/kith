@@ -1,4 +1,4 @@
-//! Spike test app: serves a page that runs the secure-context / transport
+//! Test app: serves a page that runs the secure-context / transport
 //! checks in the browser, plus the endpoints those checks talk to.
 //!
 //! The page POSTs its results to `/results`, which are logged here, so a run

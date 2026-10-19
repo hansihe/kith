@@ -10,7 +10,7 @@ val rustAbis = listOf("arm64-v8a", "x86_64")
 val cargoWorkspace: Directory = rootProject.layout.projectDirectory.dir("..")
 
 android {
-    namespace = "dev.irohdirect.browser"
+    namespace = "com.bukholm.kith"
     // SDK components come read-only from flake.nix, so pin them here rather
     // than letting AGP try to download its defaults.
     // GeckoView 158 requires compileSdk 37.2.
@@ -21,7 +21,7 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "dev.irohdirect.browser"
+        applicationId = "com.bukholm.kith"
         minSdk = 26
         targetSdk = 36
         versionCode = 1

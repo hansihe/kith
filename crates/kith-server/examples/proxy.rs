@@ -1,5 +1,5 @@
 //! An existing local web app behind Kith: every stream from a paired phone
-//! becomes a TCP connection to the app. `tunnel serve` is this plus a CLI.
+//! becomes a TCP connection to the app. `kith serve` is this plus a CLI.
 //!
 //! ```sh
 //! cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state
