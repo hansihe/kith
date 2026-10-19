@@ -17,7 +17,7 @@ import uniffi.tunnel_ffi.inspectLink
 
 /**
  * The home screen's state: the add flow (paste, then confirm) and the
- * remove confirmation. Adding runs in [viewModelScope], so it survives the
+ * app dialogs (info, clear data, remove: [AppDialogHost]). Adding runs in [viewModelScope], so it survives the
  * activity being recreated.
  */
 class HomeModel : ViewModel() {
@@ -46,8 +46,8 @@ class HomeModel : ViewModel() {
     var step by mutableStateOf<Step?>(null)
         private set
 
-    /** The app whose removal is being confirmed. */
-    var removing by mutableStateOf<SavedApp?>(null)
+    /** The open app dialog, if any. */
+    var dialog by mutableStateOf<AppDialog?>(null)
 
     private val openRequests = Channel<SavedApp>(Channel.BUFFERED)
     private var probing: Job? = null
@@ -94,7 +94,7 @@ class HomeModel : ViewModel() {
             return
         }
         Log.i(TAG, "ADD_CONFIRM host=${info.host} invite=${info.hasInvite} saved=${saved != null}")
-        step = Step.Confirm(link, info, saved?.name ?: Kith.defaultName(info.endpointId), saved = saved != null)
+        step = Step.Confirm(link, info, saved?.label ?: Kith.defaultName(info.endpointId), saved = saved != null)
         probing?.cancel()
         if (!info.hasInvite) probe(link)
     }
@@ -117,9 +117,12 @@ class HomeModel : ViewModel() {
         val confirm = step as? Step.Confirm ?: return
         if (confirm.adding) return
         step = confirm.copy(adding = true, error = null)
+        // Named only if the user typed a name of their own: otherwise the
+        // manifest's name shows once known.
+        val typed = confirm.name.trim().takeIf { it.isNotEmpty() && it != Kith.defaultName(confirm.info.endpointId) }
         viewModelScope.launch {
             try {
-                val app = Kith.add(confirm.link, confirm.info, confirm.name)
+                val app = Kith.add(confirm.link, confirm.info, typed)
                 step = null
                 openRequests.send(app)
             } catch (e: CancellationException) {
@@ -129,10 +132,5 @@ class HomeModel : ViewModel() {
                 step = confirm.copy(adding = false, error = Kith.describe(e))
             }
         }
-    }
-
-    fun remove(app: SavedApp) {
-        removing = null
-        Kith.remove(app.host)
     }
 }

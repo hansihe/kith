@@ -8,7 +8,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -31,7 +29,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -57,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,7 +62,6 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.irohdirect.browser.HomeModel.Step
@@ -142,7 +137,7 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
                 apps.isEmpty() -> EmptyState(Modifier.align(Alignment.Center))
                 else -> LazyColumn(Modifier.fillMaxSize().testTag("app_list")) {
                     items(apps, key = { it.host }) { app ->
-                        AppRow(app, onOpen = { onOpen(app) }, onRemove = { model.removing = app })
+                        AppRow(app, onOpen = { onOpen(app) }, show = { model.dialog = it })
                     }
                 }
             }
@@ -154,7 +149,7 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
         is Step.Confirm -> ConfirmDialog(step, model)
         null -> {}
     }
-    model.removing?.let { RemoveDialog(it, model) }
+    AppDialogHost(model.dialog, dismiss = { model.dialog = null })
 }
 
 @Composable
@@ -176,17 +171,17 @@ private fun EmptyState(modifier: Modifier) {
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun AppRow(app: SavedApp, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun AppRow(app: SavedApp, onOpen: () -> Unit, show: (AppDialog) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     ListItem(
-        headlineContent = { Text(app.name) },
+        headlineContent = { Text(app.label) },
         supportingContent = { Text(app.fingerprint, fontFamily = FontFamily.Monospace) },
-        leadingContent = { Monogram(app) },
+        leadingContent = { AppIcon(app) },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         trailingContent = {
             Box {
                 IconButton(onClick = { menu = true }, modifier = Modifier.testTag("menu:${app.host}")) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "More for ${app.name}")
+                    Icon(Icons.Filled.MoreVert, contentDescription = "More for ${app.label}")
                 }
                 DropdownMenu(
                     expanded = menu,
@@ -194,14 +189,7 @@ private fun AppRow(app: SavedApp, onOpen: () -> Unit, onRemove: () -> Unit) {
                     // A popup: a semantics root of its own.
                     modifier = Modifier.semantics { testTagsAsResourceId = true },
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("Remove") },
-                        onClick = {
-                            menu = false
-                            onRemove()
-                        },
-                        modifier = Modifier.testTag("remove"),
-                    )
+                    AppMenuItems(app, close = { menu = false }, show = show)
                 }
             }
         },
@@ -209,22 +197,6 @@ private fun AppRow(app: SavedApp, onOpen: () -> Unit, onRemove: () -> Unit) {
             .testTag("app:${app.host}")
             .combinedClickable(onClick = onOpen, onLongClick = { menu = true }),
     )
-}
-
-/** A placeholder icon: the name's initial on a colour from the endpoint id. */
-@Composable
-fun Monogram(app: SavedApp, size: Dp = 40.dp) {
-    val hue = (app.endpointId.hashCode().toUInt() % 360u).toFloat()
-    Box(
-        Modifier.size(size).clip(CircleShape).background(Color.hsl(hue, 0.45f, 0.45f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            app.name.take(1).uppercase(),
-            color = Color.White,
-            style = if (size > 48.dp) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium,
-        )
-    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
@@ -352,25 +324,6 @@ private fun ProbeInfo(probe: ProbeResult?) {
             modifier = Modifier.testTag("probe_result"),
         )
     }
-}
-
-@OptIn(ExperimentalComposeUiApi::class)
-@Composable
-private fun RemoveDialog(app: SavedApp, model: HomeModel) {
-    AlertDialog(
-        onDismissRequest = { model.removing = null },
-        modifier = Modifier.semantics { testTagsAsResourceId = true },
-        title = { Text("Remove ${app.name}?") },
-        text = {
-            Text("Its data on this phone (storage, cookies, cache) is deleted.")
-        },
-        confirmButton = {
-            TextButton(onClick = { model.remove(app) }, modifier = Modifier.testTag("confirm_remove")) {
-                Text("Remove")
-            }
-        },
-        dismissButton = { TextButton(onClick = { model.removing = null }) { Text("Cancel") } },
-    )
 }
 
 @Composable

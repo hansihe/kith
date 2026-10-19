@@ -493,7 +493,212 @@ mobile data), Wi-Fi to cellular handover on real radios, doze, battery and
 OEM quirks (Samsung's keyboard and PiP), scanning QR codes with the real
 camera, and performance numbers (connect times here are host-local).
 
+## Phase 3, step 4: manifests, chrome, shortcuts
+
+Apps now look like apps: the list, the window and the launcher use the web
+app manifest's name, icons and colours, the window's chrome follows
+`display`, and each app can be pinned to the home screen. Checked on the
+emulator only (Android 17); the phone wasn't connected.
+
+**Getting the manifest.** Two paths, both through the extension's proxy and
+the tunnel:
+
+- **Gecko (primary).** `ContentDelegate.onWebAppManifest` fires on every
+  top-level DOMContentLoaded (ContentDelegateChild runs
+  `ManifestObtainer.contentObtainManifest` in an idle callback);
+  `dom.manifest.enabled` is already on in GeckoView. The window only
+  accepts a manifest whose start_url is on its own origin and saves it
+  when it differs from the cache.
+- **Our own fetch** (`ManifestFetcher`, through `GeckoWebExecutor`):
+  `GET http://<host>/`, the first `<link rel="manifest">`, then the
+  manifest, and the icons. No cookies, no automatic redirects (up to 3
+  followed by hand, same origin only). It runs right after an app is
+  added (no page is loaded yet; best effort, it doesn't hold up the open),
+  when Gecko's manifest changed, and once per process per app. It's needed
+  because **Gecko's processed manifest drops `display_override`**: with a
+  Gecko manifest cached, only display_override is taken from this path. A
+  change to display_override alone reaches the phone on the app's first
+  page load after a restart.
+
+**The cache.** `files/apps.json` is now version 2 (version 1 still reads).
+Each entry adds the validated manifest (name, short_name, start_url,
+scope, display, display_override, orientation, colours, the chosen "any"
+and maskable icon with its file and source), the "Show navigation bar"
+override (unset, on or off), when the app was last opened, and whether the
+user typed its name. Icons are PNGs in `files/icons/<host>/`, named after
+a hash of their URL and pruned when unused. Removing an app deletes the
+directory with the entry. The list renders from the cache, offline too;
+`apps.json` is now read synchronously at start, so a window opened cold
+from a shortcut has its chrome on the first frame.
+
+**Names.** The label is the name the user typed when adding (if they
+changed the default), else the manifest's `name`, else `short_name`, else
+"App xxxx-xxxx". Shortcuts' short label prefers `short_name`.
+
+**Limits and validation** (the manifest comes from the server):
+
+- Names: C0/C1 controls and bidi controls (U+200E/F, U+061C,
+  U+202A–202E, U+2066–2069) stripped, whitespace collapsed, capped at 60
+  (name) and 30 (short_name) code points.
+- Colours: strict hex only; transparent counts as absent, anything else is
+  made opaque.
+- URLs: start_url, scope and icons must be `http://<host>` (port 80, no
+  user info), else they're ignored. A manifest can never point the window
+  elsewhere; the never-leave-the-origin rule is unchanged. **`scope` is
+  stored, not enforced.**
+- Icons: SVG skipped; prefer the smallest of at least 192 px, else the
+  largest; at most 1 MB downloaded (read with a cap). The bounds are
+  decoded first (more than 4096 px per side is rejected), then decoded
+  sampled, scaled to at most 256 px and re-encoded as PNG.
+- Bodies: HTML read up to 512 KB, the manifest up to 256 KB; every fetch
+  times out after 60 s. At most 100 icons and 16 display_override entries
+  are read.
+- display and display_override: the four standard modes only.
+  Orientation: the spec's values, mapped to `SCREEN_ORIENTATION_*`
+  (portrait and landscape follow the sensor within that orientation).
+
+**Chrome.**
+
+- minimal-ui and browser (the default) get a 48 dp bar: back, forward,
+  reload, the page title and a menu.
+- standalone gets nothing.
+- fullscreen hides the system bars; a swipe reveals them for a while.
+- The per-app "Show navigation bar" is in the bar's menu and the list's
+  long-press menu. Turning it on in fullscreen also brings back the system
+  bars.
+- The menus offer reload (bar only), app info (name, fingerprint, display
+  mode, whether the bar is the user's choice), show/hide the bar, add to
+  home screen, clear data and remove.
+- theme_color fills the status bar area and the bar. Icons are light or
+  dark by luminance.
+- background_color is behind the Connecting and Offline screens, which now
+  show the app icon.
+- Edge-to-edge insets are handled in every mode: system bars, cutout and
+  keyboard.
+- A window opens with the cached display, or browser, and switches in
+  place when the manifest arrives: the bar slides, the colours fade, the
+  page isn't reloaded.
+- The launch URL is the cached start_url, else `/`.
+
+**Tasks and shortcuts.**
+
+- **Recents.** Each window sets its task description: label, icon and
+  theme colour. On API 37+ it uses `TaskDescription.Builder.setIcon(Icon)`
+  (added in 37.0); below that, the deprecated bitmap constructor is the
+  only way to pass a bitmap.
+- **Pinned shortcuts** (`app:<host>`) come from either menu. The intent is
+  the window's own keyed launch (`VIEW kith-app://<host>` on AppActivity).
+  Their icons are adaptive: the maskable icon, else the "any" icon at 60%
+  on background_color, else a generated monogram.
+- **Recent apps** are dynamic shortcuts, pushed on every open.
+- **Label or icon changes** update both kinds of shortcut.
+- **Removing an app** drops its dynamic shortcut and disables pinned ones
+  ("Removed from Kith"); adding it again re-enables them. A window opened
+  for an app that isn't on the list shows "This app was removed" with a
+  button to the list.
+
+**Emulator launcher (Pixel launcher, google_apis 37.2).**
+
+- The pin request opens a sheet whose button reads "Add to home screen".
+- The shortcut lands on the second home page.
+- Tapping it starts AppActivity even though it isn't exported, because
+  launchers start shortcut intents as the publisher. That holds after a
+  force-stop too.
+- A disabled shortcut stays on the home screen. Tapping it only shows the
+  message.
+- `pm clear` removes our pinned shortcuts from the launcher.
+- The Recents card's title chip shows "Kith", not the task label; the
+  label shows in the card's content description and in `dumpsys activity
+  activities` (only for live tasks, not in `dumpsys activity recents`).
+
+**Surprises.**
+
+- GeckoView hands manifest colours over as `#AARRGGBB` (reordered for
+  `Color.parseColor`), not Gecko's `#rrggbbaa`.
+- GeckoWebExecutor requests do go through the extension's proxy: the
+  executor's fetch of an unpaired app failed with the tunnel's "not
+  paired", and the test app logged its requests with the `.alt` Host.
+- The list opened windows with an intent without an action, while
+  shortcuts use VIEW. Once the process had died, a shortcut then made a
+  second Recents task for the same app, because document tasks match on
+  the whole intent. Both paths now use the same intent.
+- Pages don't resize for the keyboard by default: GeckoView follows the
+  spec's `interactive-widget=resizes-visual`. The window does resize, but
+  an input fixed to the bottom of the page stays half covered unless the
+  page asks for `resizes-content`. That's standard browser behaviour, so
+  we don't override it.
+- Entering fullscreen the first time shows Android's one-time "Viewing
+  full screen" notice.
+
+**Test app and check.**
+
+- The test app serves a manifest on every page: "Kith Check", start_url
+  `/?source=manifest`, minimal-ui, theme and background colours, two "any"
+  PNGs and a maskable one.
+- Per-Host overrides come through `POST /manifest`. The UI check makes the
+  second origin standalone with its own name and colour.
+- `/nav` is a page for back and forward.
+- A debug-only exported alias, `.DebugAppWindow`, lets the check open a
+  window for a removed app, as a stale shortcut would. It's a plain adb
+  command, so it works on a phone too (`adb root` would only work on the
+  emulator).
+
+| Run (emulator-5554) | Result |
+|---|---|
+| `device-check -- --ui` | **56/56** steps, 3 runs (about 6 min each) |
+| direct, `--paired` | 20/20 each |
+| `--paired --in-app` | 20/20; first tunnel 12 ms, all direct |
+| `--iroh --in-app` | 20/20; 4–8 ms per connection, all direct |
+| desktop `--paired` (`--pref security.warn_submit_secure_to_insecure=false`) | 18/18 |
+| `cargo test`, clippy, fmt, `nix flake check`, `assembleRelease` | pass |
+
+The new UI steps are:
+
+- **List:** the manifest name and icons, the cached manifests and the icon
+  files.
+- **Bar:** title, back and forward on `/nav`; reload.
+- **Theme colour:** sampled from screenshots of the status bar and the
+  bar, and of the status bar in standalone.
+- **Standalone:** no bar.
+- **Recents:** the task labels.
+- **Override:** on from the list's menu, off from the bar's.
+- **Pinned shortcut:** requested from the bar and accepted in the
+  launcher's sheet. Tapping it on the launcher returns to the app's single
+  task, and also does after a force-stop, with the cached chrome on the
+  first frame.
+- **Dynamic shortcuts:** both apps.
+- **A manifest rename:** reaches the list and the shortcut.
+- **Removal:** the pinned shortcut is disabled, the dynamic one is gone,
+  the icons are deleted, and the removed screen shows with its way back
+  to the list.
+
+Screenshots (`spike/out/device-ui/`): `list-manifest`, `bar-nav`,
+`standalone`, `override`, `pin-dialog`, `launcher-shortcut`, `removed`. No
+accounts or personal data are in them.
+
+### Open points
+
+- **Not run on the phone.** That leaves untested:
+  - the pre-37 task-description path
+  - One UI's launcher (pin sheet, badges, Recents)
+  - fullscreen with the keyboard open
+
+  Fullscreen was checked by hand, not by the scripted check.
+- **No unit tests for the parsers** (the project has no JVM test setup);
+  they were exercised on the device with hostile names, odd colours and
+  off-origin and SVG icons.
+- **No cookies on our fetches.** A manifest or icon that needs a login
+  cookie only arrives through Gecko's path (the manifest), or not at all
+  (the icon).
+- **No rename after adding.** Once the user has typed a name, the
+  manifest's never replaces it.
+- **The debug alias** lets any app on a debug build open a window for any
+  host.
+- **AppActivity is still about 545 lines.** The bar, screens, icons,
+  shortcuts and dialogs are in their own files; the session and recovery
+  logic remain.
+
 ## Next
 
-- Shortcuts as separate tasks, manifest name/icon/colours and `display`,
-  status pill, in-app scanner, identity header (TARGET.md sequence, step 5).
+- Status pill, in-app scanner, identity header (TARGET.md sequence,
+  step 6).

@@ -7,7 +7,11 @@
 //! Two more pages for the phone app's UI check: `/dialogs` (every web
 //! dialog and a file input) and `/storage` (whether data from an earlier
 //! visit survived). They report to `/reports/<name>`, which the runner
-//! reads back from `/reports/<name>` (GET, every report so far).
+//! reads back from `/reports/<name>` (GET, every report so far). `/nav`
+//! is a chain of pages for the app window's back, forward and reload.
+//!
+//! Every page links a web app manifest (`/manifest.webmanifest`), which
+//! the runner can change per Host (`POST /manifest`).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -38,6 +42,12 @@ const SW_JS: &str = include_str!("../static/sw.js");
 const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
 const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
 const STORAGE_HTML: &str = include_str!("../static/storage.html");
+// Plain discs on distinct colours, so a screenshot shows which one is in
+// use: the 192 px "any" icon green, the 512 px one blue, the maskable one
+// orange (its disc inside the safe zone).
+const ICON_192_PNG: &[u8] = include_bytes!("../static/icon-192.png");
+const ICON_512_PNG: &[u8] = include_bytes!("../static/icon-512.png");
+const MASKABLE_512_PNG: &[u8] = include_bytes!("../static/maskable-512.png");
 
 #[derive(Parser)]
 struct Args {
@@ -58,6 +68,8 @@ struct AppState {
     landing: Mutex<HashMap<String, String>>,
     /// Reports from the dialog and storage pages, by name, in order.
     reports: Mutex<HashMap<String, Vec<Value>>>,
+    /// Members merged over the base manifest, by Host (`POST /manifest`).
+    manifests: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
 }
 
 type Shared = Arc<AppState>;
@@ -78,6 +90,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/landing", post(set_landing))
         .route("/dialogs", get(dialogs).post(dialogs))
         .route("/storage", get(|| async { Html(STORAGE_HTML) }))
+        .route("/nav", get(nav))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/manifest", post(set_manifest))
+        .route("/icon-192.png", get(|| async { png(ICON_192_PNG) }))
+        .route("/icon-512.png", get(|| async { png(ICON_512_PNG) }))
+        .route("/maskable-512.png", get(|| async { png(MASKABLE_512_PNG) }))
         .route(
             "/reports/{name}",
             get(get_reports).post(add_report).delete(clear_reports),
@@ -116,12 +134,14 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// The check page. Without `?other=`, redirects to the landing page set for
-/// this host, or adds the other origin set for it, if any.
+/// this host, or adds the other origin set for it, if any. `source` (the
+/// manifest's start_url adds it) doesn't count as a query here.
 async fn index(
     State(state): State<Shared>,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    Query(mut query): Query<HashMap<String, String>>,
 ) -> Response {
+    query.remove("source");
     if query.is_empty()
         && let Some(to) = state.landing.lock().unwrap().get(&host_of(&headers))
     {
@@ -158,6 +178,102 @@ async fn set_landing(
         }
     }
     StatusCode::NO_CONTENT
+}
+
+/// The manifest every page links: [`base_manifest`] with this Host's
+/// overrides merged over it.
+async fn manifest(State(state): State<Shared>, headers: HeaderMap) -> impl IntoResponse {
+    let mut manifest = base_manifest();
+    if let Some(overrides) = state.manifests.lock().unwrap().get(&host_of(&headers))
+        && let Value::Object(members) = &mut manifest
+    {
+        for (key, value) in overrides {
+            if value.is_null() {
+                members.remove(key);
+            } else {
+                members.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    (
+        [(header::CONTENT_TYPE, "application/manifest+json")],
+        Json(manifest),
+    )
+}
+
+fn base_manifest() -> Value {
+    json!({
+        "name": "Kith Check",
+        "short_name": "Check",
+        "start_url": "/?source=manifest",
+        "scope": "/",
+        "display": "minimal-ui",
+        "orientation": "portrait",
+        "theme_color": "#1b5e20",
+        "background_color": "#fff3e0",
+        "icons": [
+            { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+            { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+            {
+                "src": "/maskable-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable"
+            }
+        ]
+    })
+}
+
+/// `{host: {member: value, …} | null}`: members to merge over the base
+/// manifest for that Host (a null member removes it), or null to drop the
+/// Host's overrides.
+async fn set_manifest(
+    State(state): State<Shared>,
+    Json(hosts): Json<HashMap<String, Option<serde_json::Map<String, Value>>>>,
+) -> StatusCode {
+    let mut manifests = state.manifests.lock().unwrap();
+    for (host, members) in hosts {
+        match members {
+            Some(members) => manifests.insert(host, members),
+            None => manifests.remove(&host),
+        };
+    }
+    StatusCode::NO_CONTENT
+}
+
+#[derive(Deserialize)]
+struct NavQuery {
+    #[serde(default)]
+    n: u32,
+}
+
+/// Page `n` of a chain (title `nav:<n>`): one link filling the window, to
+/// page `n + 1`.
+async fn nav(Query(q): Query<NavQuery>) -> Html<String> {
+    let n = q.n;
+    let next = n.saturating_add(1);
+    Html(format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <title>nav:{n}</title>
+  <style>
+    html, body {{ margin: 0; height: 100%; font: 28px system-ui, sans-serif; }}
+    a {{ position: fixed; inset: 0; display: flex; align-items: center;
+         justify-content: center; background: #e8f5e9; color: #1b5e20; }}
+  </style>
+</head>
+<body><a href="/nav?n={next}">Page {n}: next</a></body>
+</html>
+"#
+    ))
+}
+
+fn png(bytes: &'static [u8]) -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "image/png")], bytes)
 }
 
 /// The dialogs page. POST too: its repost step submits a form to itself.

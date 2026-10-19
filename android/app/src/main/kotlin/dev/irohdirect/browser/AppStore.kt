@@ -16,10 +16,21 @@ data class SavedApp(
      * invite (spent once the app was added).
      */
     val link: String,
-    /** Shown in the list and on the window's task; never the hostname. */
+    /**
+     * The name the user typed when adding it if [named], else the default
+     * ([defaultName]). What to show is [label].
+     */
     val name: String,
     /** When it was added, in milliseconds since the epoch. */
     val added: Long,
+    /** The user chose [name]: it wins over the manifest's names. */
+    val named: Boolean = false,
+    /** The app's manifest as last seen (cached, so the list works offline). */
+    val manifest: AppManifest? = null,
+    /** "Show navigation bar": the user's override; null follows the manifest. */
+    val showBar: Boolean? = null,
+    /** When its window was last opened, in milliseconds since the epoch. */
+    val lastOpened: Long? = null,
 ) {
     /** The endpoint id in z-base-32. */
     val endpointId: String get() = host.removeSuffix(".alt")
@@ -27,7 +38,28 @@ data class SavedApp(
     val fingerprint: String get() = fingerprint(endpointId)
 
     val url: String get() = "http://$host/"
+
+    /**
+     * Shown in the list and on the window's task; never the hostname: the
+     * user's name, else the manifest's name or short name, else the default.
+     */
+    val label: String get() = if (named) name else manifest?.name ?: manifest?.shortName ?: name
+
+    /** For a shortcut's short label: like [label], preferring short_name. */
+    val shortLabel: String get() = if (named) name else manifest?.shortName ?: manifest?.name ?: name
+
+    /** The manifest's effective display mode (browser without one). */
+    val display: Display get() = manifest?.effectiveDisplay ?: Display.BROWSER
+
+    /** Whether the window shows our navigation bar: the override, else the display mode. */
+    val barShown: Boolean get() = showBar ?: display.hasBar
+
+    /** Where the window starts: the manifest's start_url (validated), else `/`. */
+    val startUrl: String get() = manifest?.startUrl ?: url
 }
+
+/** The name of an app the user didn't name, before its manifest is known. */
+fun defaultName(endpointId: String) = "App ${fingerprint(endpointId)}"
 
 /**
  * The first 8 characters of a z-base-32 endpoint id, in two groups: enough
@@ -39,8 +71,16 @@ fun fingerprint(endpointId: String): String =
 /**
  * The app list, as a small JSON file in app-private storage:
  *
- *     {"version": 1, "apps": [{"host": "<z32>.alt", "link": "kith://add?ticket=…",
- *                              "name": "Notes", "added": 1760000000000}]}
+ *     {"version": 2, "apps": [{"host": "<z32>.alt", "link": "kith://add?ticket=…",
+ *                              "name": "Notes", "named": true, "added": 1760000000000,
+ *                              "lastOpened": 1760000100000, "showBar": false,
+ *                              "manifest": {"source": "gecko", "name": "Notes", "display": "standalone",
+ *                                           "themeColor": "#1b5e20", "icon": {"src": "http://…/icon.png",
+ *                                           "size": 192, "file": "any-1a2b3c4d.png"}, …}}]}
+ *
+ * (see [AppManifest.toJson]). Version 1 had only host, link, name and
+ * added; its names count as the user's unless they are the default.
+ * Icons are PNG files under `files/icons/<host>/` ([AppIcons]).
  *
  * Writes replace the file atomically. Not thread-safe: [Kith] serializes
  * access.
@@ -61,17 +101,35 @@ class AppStore(context: Context) {
         return (0 until apps.length()).mapNotNull { i ->
             try {
                 val app = apps.getJSONObject(i)
+                val host = app.getString("host")
+                val name = app.getString("name")
                 SavedApp(
-                    host = app.getString("host"),
+                    host = host,
                     link = app.getString("link"),
-                    name = app.getString("name"),
+                    name = name,
                     added = app.getLong("added"),
+                    named = if (app.has("named")) {
+                        app.getBoolean("named")
+                    } else {
+                        name != defaultName(host.removeSuffix(".alt"))
+                    },
+                    manifest = app.optJSONObject("manifest")?.let { manifest(it, host, i) },
+                    showBar = if (app.has("showBar")) app.getBoolean("showBar") else null,
+                    lastOpened = if (app.has("lastOpened")) app.getLong("lastOpened") else null,
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "APP_STORE_BAD_ENTRY $i: $e")
                 null
             }
         }
+    }
+
+    /** A bad cached manifest only loses the cache, not the app. */
+    private fun manifest(json: JSONObject, host: String, i: Int): AppManifest? = try {
+        AppManifest.fromCache(json, host)
+    } catch (e: Exception) {
+        Log.e(TAG, "APP_STORE_BAD_MANIFEST $i: $e")
+        null
     }
 
     fun save(apps: List<SavedApp>) {
@@ -85,7 +143,13 @@ class AppStore(context: Context) {
                             .put("host", it.host)
                             .put("link", it.link)
                             .put("name", it.name)
+                            .put("named", it.named)
                             .put("added", it.added)
+                            .apply {
+                                it.lastOpened?.let { t -> put("lastOpened", t) }
+                                it.showBar?.let { b -> put("showBar", b) }
+                                it.manifest?.let { m -> put("manifest", m.toJson()) }
+                            }
                     },
                 ),
             )
@@ -101,6 +165,6 @@ class AppStore(context: Context) {
 
     private companion object {
         const val FILE_NAME = "apps.json"
-        const val VERSION = 1
+        const val VERSION = 2
     }
 }

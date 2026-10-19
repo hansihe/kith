@@ -145,7 +145,8 @@ Native UI, not a page in Gecko.
 - Each entry: name, icon, status or "last seen".
 - Name, icon and colours come from the app's web app manifest, fetched over
   the tunnel when the app is added and cached so the list works offline. Fall
-  back to the hostname and an icon generated from the endpoint id.
+  back to "App" plus the fingerprint and an icon generated from the endpoint
+  id. A name the user typed when adding the app beats the manifest's.
 - Adding: from a QR code scanned by the system camera (the link opens us),
   or pasted. An in-app scanner is optional; avoid Google's barcode library so
   phones without Google services work.
@@ -163,6 +164,8 @@ Native UI, not a page in Gecko.
   Recents.
 - Not a separately installed app (that would mean an APK per app). Most
   launchers badge pinned shortcuts with our icon.
+- Removing an app disables its pinned shortcuts (Android can't remove them)
+  and drops its recent one; a stale launch shows "This app was removed".
 
 ### Chrome
 
@@ -192,8 +195,9 @@ Apps choose with the manifest's standard `display` member (and
   status pill's sheet and on long-press in the list.
 
 Other manifest members we honour: `name`, `short_name`, `icons`,
-`background_color` (connecting and offline screens), `start_url`, `scope`,
-`orientation`. Server settings (mode, identity header) live in the server's
+`background_color` (connecting and offline screens), `start_url` (same
+origin only), `scope` (stored, not enforced: the window never leaves the
+origin anyway), `orientation`. Server settings (mode, identity header) live in the server's
 config, not the manifest. We'd only add our own manifest section once an app
 needs something the standard can't express.
 
@@ -237,9 +241,14 @@ long-press menu on links and images, and full-screen video.
    link, endpoint-id origins, no chrome with outside links going to the
    default browser, web dialogs and file picker, offline and not-paired
    screens with retry.
-5. **Next**: shortcuts as separate tasks, manifest name/icon/colours and
-   `display`, status pill, in-app scanner, identity header.
-6. **Later**: permission prompts, downloads, notifications.
+5. **Manifests, chrome and shortcuts** (done; emulator suites 20/20 and a
+   56-step scripted UI check): manifest name, icon, colours, `display`
+   (bar, standalone, fullscreen) with a per-app "Show navigation bar",
+   `start_url` and `orientation`, cached for offline; Recents task
+   descriptions; pinned and recent shortcuts, disabled when an app is
+   removed.
+6. **Next**: status pill, in-app scanner, identity header.
+7. **Later**: permission prompts, downloads, notifications.
 
 Follow-ups: subdomain origins; upstream bug for the form-submission check
 ignoring the allowlist; possibly an upstream `*.alt` suffix pref.

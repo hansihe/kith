@@ -42,6 +42,19 @@ removal (/storage), the offline screen with the server stopped and its
 auto-retry once it is back, the not-paired screen after `tunnel serve
 remove` and pairing again from it, and removal. Screenshots go to the out
 dir. (Phase 3)
+
+The UI check also covers web app manifests (the test app serves one per
+origin, `POST /manifest`: app keeps the base minimal-ui one, other is
+standalone with its own name and theme colour): names and icons on the
+list and in the store; the bar's title, back, forward and reload (/nav);
+no bar in standalone; the "Show navigation bar" override from the list's
+menu and back from the bar's; theme colours sampled from screenshots;
+task labels in Recents; a pinned shortcut accepted in the launcher's
+dialog and tapped on the home screen (warm, and cold after a force-stop:
+the app's own task, cached chrome); dynamic shortcuts; a manifest name
+change reaching the list and the shortcut; and after removal a disabled
+shortcut, deleted icons and the removed screen (opened through the debug
+build's exported DebugAppWindow alias).
 """
 
 import argparse
@@ -53,6 +66,7 @@ import re
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -60,6 +74,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 DIRECT_HOSTS = ("myapp.alt", "otherapp.alt")
@@ -68,6 +83,9 @@ PACKAGE = "dev.irohdirect.browser"
 ACTIVITY = f"{PACKAGE}/.TestBrowserActivity"
 # The launcher: the app list.
 HOME_ACTIVITY = f"{PACKAGE}/.HomeActivity"
+# Debug builds only: an exported alias of the (unexported) app window, so
+# adb can open a window for any host, e.g. the removed screen.
+DEBUG_APP_WINDOW = f"{PACKAGE}/.DebugAppWindow"
 LOG_TAG = "IrohBrowser"
 # tunnel-ffi's tracing output (the in-app proxy).
 TUNNEL_LOG_TAG = "KithTunnel"
@@ -679,7 +697,7 @@ class Ui:
         """Taps a node, at fraction `fx` of its width (list rows: near the
         left, clear of a picture-in-picture window at the top right)."""
         node = node or self.wait(rid, text, timeout)
-        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+        x1, y1, x2, y2 = bounds(node)
         x, y = x1 + int((x2 - x1) * fx), (y1 + y2) // 2
         if long:
             self.dev.adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "800")
@@ -697,10 +715,13 @@ class Ui:
             self.type(ch)
             time.sleep(0.2)
 
+    def size(self):
+        return tuple(map(int, re.search(r"(\d+)x(\d+)", self.dev.adb("shell", "wm", "size")).groups()))
+
     def tap_center(self):
         """The middle of the screen: the test pages put the control to tap
         there, filling the window (web content isn't in the UI dump)."""
-        w, h = map(int, re.search(r"(\d+)x(\d+)", self.dev.adb("shell", "wm", "size")).groups())
+        w, h = self.size()
         self.dev.adb("shell", "input", "tap", str(w // 2), str(h // 2))
 
     def wait_desc(self, desc, timeout=30):
@@ -716,11 +737,48 @@ class Ui:
     def focus(self):
         return self.dev.adb("shell", "dumpsys window | grep mCurrentFocus").strip()
 
+    def wait_text(self, rid, text, timeout=30):
+        """Waits for node `rid` to have exactly `text`. Returns the text
+        it has at the end."""
+        deadline = time.time() + timeout
+        got = None
+        while time.time() < deadline:
+            node = self.find(self.dump(), rid)
+            got = node.get("text") if node else None
+            if got == text:
+                break
+            time.sleep(0.3)
+        return got
+
+    def pixels(self):
+        """The screen as (width, height, RGBA bytes): `screencap` without
+        -p writes a small header (width, height, format, and on newer
+        Androids the colour space), then the raw pixels."""
+        data = subprocess.run(self.dev.prefix + ["exec-out", "screencap"],
+                              check=True, capture_output=True).stdout
+        w, h, fmt = struct.unpack("<III", data[:12])
+        if fmt != 1:
+            raise RuntimeError(f"screencap format {fmt}, expected RGBA_8888")
+        return w, h, data[len(data) - w * h * 4:]
+
+    def row_color(self, y, shot=None):
+        """The most common colour in screen row `y` (a band of colour with
+        icons or text on it), as "#rrggbb"."""
+        w, _, px = shot or self.pixels()
+        row = px[y * w * 4:(y + 1) * w * 4]
+        counts = Counter(bytes(row[x * 4:x * 4 + 3]) for x in range(0, w, 2))
+        return "#" + counts.most_common(1)[0][0].hex()
+
     def screenshot(self, path):
         data = subprocess.run(self.dev.prefix + ["exec-out", "screencap", "-p"],
                               check=True, capture_output=True).stdout
         path.write_bytes(data)
         print(f"  screenshot {path}")
+
+
+def bounds(node):
+    """A UI dump node's bounds: x1, y1, x2, y2."""
+    return tuple(map(int, re.findall(r"\d+", node["bounds"])))
 
 
 def without_invite(link):
@@ -739,11 +797,63 @@ def paired_clients(state):
     return [line.split()[0] for line in out.splitlines()[1:] if line.strip()]
 
 
+def colors_close(a, b, tolerance=6):
+    """Whether two "#rrggbb" colours differ by at most `tolerance` per channel."""
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= tolerance for i in (1, 3, 5))
+
+
+def shortcut(dev, host):
+    """App `host`'s shortcut (id `app:<host>`) as `dumpsys shortcut` shows
+    it in our package's list: {"flags": "DynPinIc…", "text": the whole
+    entry}, or None. Flags: Dyn (dynamic), Pin (pinned), Dis (disabled)."""
+    dump = dev.adb("shell", "dumpsys", "shortcut")
+    m = re.search(rf"ShortcutInfo \{{id=app:{re.escape(host)}, flags=0x[0-9a-f]+ \[([^\]]*)\]"
+                  rf"(.*?)(?=ShortcutInfo \{{|\n\s*\n)", dump, re.S)
+    return {"flags": m.group(1), "text": m.group(2)} if m else None
+
+
+def app_windows(dev):
+    """Kith's live activities, from `dumpsys activity activities`: a dict
+    per activity with its task id, component, the host in its
+    kith-app:// data (or None) and its task description's label."""
+    dump = dev.adb("shell", "dumpsys", "activity", "activities")
+    windows = []
+    for block in re.split(r"\* Hist +#\d+: ", dump)[1:]:
+        head = re.match(r"ActivityRecord\{\S+ \S+ (\S+) t(\d+)", block)
+        if not head or not head.group(1).startswith(PACKAGE):
+            continue
+        host = re.search(r"dat=kith-app://([^/\s]+)", block)
+        label = re.search(r'taskDescription: label="(.*?)" icon', block)
+        windows.append({"component": head.group(1), "task": int(head.group(2)),
+                        "host": host and host.group(1), "label": label and label.group(1)})
+    return windows
+
+
+def resumed_task(dev):
+    """The resumed activity's task id, or None."""
+    m = re.search(r"ResumedActivity: ActivityRecord\{\S+ \S+ \S+ t(\d+)",
+                  dev.adb("shell", "dumpsys", "activity", "activities"))
+    return m and int(m.group(1))
+
+
+def recent_tasks(dev, host):
+    """Ids of the tasks in Recents whose intent opens app `host`."""
+    tasks = []
+    for block in dev.adb("shell", "dumpsys", "activity", "recents").split("* Recent #")[1:]:
+        task = re.match(r"\d+: Task\{\S+ #(\d+)", block)
+        intent = re.search(r"\n\s*intent=\{(.*)\}", block)
+        if task and intent and re.search(rf"dat=kith-app://{re.escape(host)}(?![\w.])", intent.group(1)):
+            tasks.append(int(task.group(1)))
+    return tasks
+
+
 def run_ui(args, out):
     """The app list end to end: add one app by pasting its kith://add link
     and one through a VIEW intent (as when the system camera scans its QR
     code), run the page checks in the app window, restart the app and open
-    the saved app without a new invite, then remove both."""
+    the saved app without a new invite, check the manifests' chrome and
+    shortcuts, dialogs, storage, offline and not paired, then remove
+    both."""
     dev = Device(args.serial, out)
     ui = Ui(dev)
     model = dev.adb("shell", "getprop", "ro.product.model").strip()
@@ -755,6 +865,13 @@ def run_ui(args, out):
     # A screen that dims and sleeps during the long waits eats taps.
     dev.adb("shell", "svc", "power", "stayon", "usb", check=False)
     checks, info = [], {}
+    # The test app's base manifest (app keeps it: minimal-ui) and other's
+    # members over it.
+    APP_THEME = "#1b5e20"
+    OTHER_NAME, OTHER_NAME_2, OTHER_SHORT_2 = "Kith Other", "Kith Other Renamed", "Other 2"
+    OTHER_THEME = "#0d47a1"
+    OTHER_MANIFEST = {"display": "standalone", "name": OTHER_NAME, "short_name": "Other",
+                      "theme_color": OTHER_THEME}
 
     def step(name, ok, detail=""):
         checks.append(check(name, ok, detail))
@@ -1123,6 +1240,276 @@ def run_ui(args, out):
              "recovered" if recovered else "window didn't recover")
         dev.save_log("ui-not-paired")
 
+    def set_manifest(host, members):
+        """Members the test app merges over its base manifest for `host`
+        (replacing earlier ones; None: the base manifest)."""
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{backend.app_port}/manifest", method="POST",
+            data=json.dumps({host: members}).encode(), headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).close()
+
+    def entry(host):
+        """`host`'s entry in apps.json, or {}."""
+        return next((a for a in store() or [] if a["host"] == host), {})
+
+    def icon_dir(host):
+        """`ls` of the app's icon directory (an error once it's gone)."""
+        return dev.adb("shell", f"run-as {PACKAGE} ls files/icons/{host} 2>&1", check=False)
+
+    def open_from_list(host):
+        """Opens `host` from the list: back to its window if it's alive."""
+        home(clear_log=True)
+        ui.tap(rid=f"app:{host}", fx=0.2)
+        if not dev.wait_for_log(rf"APP_OPEN {re.escape(host)}", 10):
+            raise RuntimeError(f"tapping {host} didn't open it")
+
+    def wait_color(y, want, timeout=10):
+        """Screen row `y`'s colour once it is `want` (colours animate in),
+        or what it is when the time is up."""
+        deadline = time.time() + timeout
+        while True:
+            got = ui.row_color(y)
+            if colors_close(got, want) or time.time() > deadline:
+                return got
+            time.sleep(0.5)
+
+    def short(host):
+        return "app" if host == app_host else "other" if host == other_host else host[:8]
+
+    def chrome_checks():
+        """The window's chrome from the manifests: app's bar (minimal-ui)
+        and theme colour, other's standalone window, the "Show navigation
+        bar" override both ways, and the task labels in Recents."""
+        # minimal-ui: the bar, following the page's history.
+        landing(app_host, "/nav?n=1")
+        landing(other_host, "/nav?n=1")
+        open_fresh(app_host)
+        bar = ui.wait(rid="chrome_bar")
+        titles = [ui.wait_text("bar_title", "nav:1")]
+        ui.tap_center()
+        titles.append(ui.wait_text("bar_title", "nav:2"))
+        ui.tap(rid="bar_back")
+        titles.append(ui.wait_text("bar_title", "nav:1"))
+        ui.tap(rid="bar_forward")
+        titles.append(ui.wait_text("bar_title", "nav:2"))
+        log = dev.log()
+        step("bar: title follows the page, back and forward",
+             titles == ["nav:1", "nav:2", "nav:1", "nav:2"]
+             and f"BAR_ACTION host={app_host} action=back" in log
+             and f"BAR_ACTION host={app_host} action=forward" in log, " -> ".join(map(str, titles)))
+
+        def gets():
+            return len(re.findall(rf"GET /nav\?n=2 host={re.escape(app_host)}", plain_text(backend.app_log)))
+        before = gets()
+        ui.tap(rid="bar_reload")
+        deadline = time.time() + 20
+        while gets() <= before and time.time() < deadline:
+            time.sleep(0.3)
+        step("bar: reload", gets() > before and dev.wait_for_log(
+            rf"BAR_ACTION host={re.escape(app_host)} action=reload via=bar", 5),
+             f"GET /nav?n=2: {before} -> {gets()}")
+
+        # The status bar area (above the bar) and the bar in theme_color.
+        top = bounds(bar)[1]
+        info["status_bar_px"] = top
+        status = wait_color(top // 2, APP_THEME)
+        in_bar = ui.row_color(top + 4)
+        ui.screenshot(out / "bar-nav.png")
+        step("theme colour: status bar and bar (minimal-ui)",
+             colors_close(status, APP_THEME) and colors_close(in_bar, APP_THEME),
+             f"status bar {status}, bar {in_bar}, theme_color {APP_THEME}")
+
+        # standalone: no bar; theme_color behind the status bar.
+        open_from_list(other_host)
+        chrome = dev.wait_for_log(rf"CHROME host={re.escape(other_host)} (.*)", 20)
+        wait_title("nav:1")
+        time.sleep(1)
+        no_bar = not ui.find(ui.dump(), rid="chrome_bar")
+        status = wait_color(top // 2, OTHER_THEME)
+        ui.screenshot(out / "standalone.png")
+        step("standalone: no bar", chrome and "display=standalone bar=false" in chrome.group(1) and no_bar,
+             chrome.group(0) if chrome else "no CHROME line")
+        step("theme colour: status bar (standalone)", colors_close(status, OTHER_THEME),
+             f"status bar {status}, theme_color {OTHER_THEME}")
+
+        # Both windows are alive: their tasks carry the apps' labels.
+        labels = {short(w["host"]): w["label"] for w in app_windows(dev) if w["host"]}
+        step("recents: task labels", labels.get("app") == "Check app" and labels.get("other") == OTHER_NAME,
+             json.dumps(labels))
+
+        # "Show navigation bar" on from the list's menu (long-press) ...
+        home(clear_log=True)
+        ui.tap(rid=f"app:{other_host}", long=True, fx=0.2)
+        toggle = ui.wait(rid="menu_toggle_bar")
+        was = toggle.get("checked")
+        ui.tap(toggle)
+        turned_on = dev.wait_for_log(rf"SHOW_BAR host={re.escape(other_host)} value=true", 10)
+        open_from_list(other_host)
+        bar = ui.wait(rid="chrome_bar", timeout=10)
+        in_bar = wait_color(bounds(bar)[1] + 4, OTHER_THEME)
+        ui.screenshot(out / "override.png")
+        step("override: bar shown, set from the list's menu",
+             was == "false" and turned_on and entry(other_host).get("showBar") is True
+             and colors_close(in_bar, OTHER_THEME),
+             f"was checked={was}, showBar={entry(other_host).get('showBar')}, bar {in_bar}")
+
+        # ... and off again from the bar's menu.
+        ui.tap(rid="bar_menu")
+        toggle = ui.wait(rid="menu_toggle_bar")
+        was = toggle.get("checked")
+        ui.tap(toggle)
+        turned_off = dev.wait_for_log(rf"SHOW_BAR host={re.escape(other_host)} value=false", 10)
+        try:
+            gone = ui.wait(rid="chrome_bar", gone=True, timeout=10)
+        except RuntimeError:
+            gone = False
+        step("override: bar hidden again from the bar's menu",
+             was == "true" and turned_off and gone and entry(other_host).get("showBar") is False,
+             f"was checked={was}, showBar={entry(other_host).get('showBar')}")
+        landing(app_host, "")
+        dev.save_log("ui-chrome")
+
+    def launcher_shortcut(label, pages=4):
+        """Goes to the launcher's first home page and finds the shortcut
+        `label` there or on the next pages (a new shortcut takes the first
+        free cell, perhaps on a new page). Returns the node, or None."""
+        for _ in range(2):  # the second press scrolls to the first page
+            dev.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+            time.sleep(1)
+        w, h = ui.size()
+        for page in range(pages):
+            nodes = None
+            for _ in range(10):
+                if (nodes := ui.dump()) is not None:
+                    break
+                time.sleep(0.3)
+            node = next((n for n in nodes or [] if n.get("text") == label
+                         and n.get("package") != PACKAGE), None)
+            if node:
+                info["shortcut_page"] = page
+                return node
+            dev.adb("shell", "input", "swipe", str(w * 5 // 6), str(h // 2), str(w // 6), str(h // 2), "300")
+            time.sleep(1)
+        return None
+
+    def window_opened(host, timeout=20):
+        """After a launch: the resumed task, the app whose window it shows
+        and the Recents tasks of `host` (exactly that task when right)."""
+        deadline = time.time() + timeout
+        task, shown = None, None
+        while time.time() < deadline:
+            if "AppActivity" in ui.focus():
+                task = resumed_task(dev)
+                shown = next((w["host"] for w in app_windows(dev) if w["task"] == task), None)
+                if shown:
+                    break
+            time.sleep(0.5)
+        return task, shown, recent_tasks(dev, host)
+
+    def shortcut_checks():
+        """Pinned shortcut from the bar's menu, opening the app from it
+        (warm and cold), dynamic shortcuts, and a manifest name change
+        reaching the list and the shortcut."""
+        open_from_list(app_host)
+        ui.wait(rid="chrome_bar")
+        ui.tap(rid="bar_menu")
+        ui.tap(rid="menu_pin")
+        requested = dev.wait_for_log(rf"SHORTCUT_PIN_REQUESTED host={re.escape(app_host)} supported=(\w+)", 10)
+        # The launcher asks (the Pixel launcher: a sheet with "Add to home
+        # screen"; others: "Add").
+        add = None
+        deadline = time.time() + 20
+        while not add and time.time() < deadline:
+            add = next((n for n in ui.dump() or [] if n.get("package") != PACKAGE
+                        and n.get("text", "").strip().lower() in ("add", "add to home screen")), None)
+            time.sleep(0.3)
+        ui.screenshot(out / "pin-dialog.png")
+        if add:
+            ui.tap(add)
+        pinned = None
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            pinned = shortcut(dev, app_host)
+            if pinned and "Pin" in pinned["flags"]:
+                break
+            time.sleep(0.5)
+        step("pinned shortcut from the bar's menu",
+             requested and requested.group(1) == "true" and add and pinned and "Pin" in pinned["flags"]
+             and "shortLabel=Check app," in pinned["text"],
+             f"supported={requested and requested.group(1)}, launcher dialog {'shown' if add else 'not found'},"
+             f" flags {pinned and pinned['flags']}")
+
+        # Warm: the window is alive; the shortcut returns to its task.
+        node = launcher_shortcut("Check app")
+        ui.screenshot(out / "launcher-shortcut.png")
+        if not node:
+            step("shortcut opens the app's task", False, "not found on the launcher")
+            return
+        dev.adb("logcat", "-c")
+        ui.tap(node)
+        task, shown, tasks = window_opened(app_host)
+        reloaded = "APP_WINDOW_LOAD" in dev.log()
+        step("shortcut opens the app's task", shown == app_host and tasks == [task] and not reloaded,
+             f"task {task} shows {shown and short(shown)}; app's tasks in Recents {tasks}"
+             + ("; reloaded" if reloaded else ""))
+
+        # Cold: no process; the window starts with the cached chrome.
+        dev.adb("shell", "am", "force-stop", PACKAGE)
+        dev.adb("logcat", "-c")
+        node = launcher_shortcut("Check app")
+        if node:
+            ui.tap(node)
+        task, shown, tasks = window_opened(app_host)
+        chrome = dev.wait_for_log(rf"CHROME host={re.escape(app_host)} (.*)", 20)
+        load = dev.wait_for_log(rf"APP_WINDOW_LOAD {re.escape(app_host)} (\S+)", 30)
+        expect = f"display=minimal-ui bar=true source=cache fullscreen=false theme={APP_THEME}"
+        step("shortcut, cold start: the app's task, cached chrome and start_url",
+             node and shown == app_host and tasks == [task] and chrome and expect in chrome.group(1)
+             and load and load.group(1) == f"http://{app_host}/?source=manifest",
+             f"task {task} shows {shown and short(shown)}; app's tasks {tasks};"
+             f" {chrome.group(1) if chrome else 'no CHROME'}; loaded {load and load.group(1)}")
+
+        flags = {short(h): (shortcut(dev, h) or {}).get("flags") for h in (app_host, other_host)}
+        step("dynamic shortcuts for both", all("Dyn" in (f or "") for f in flags.values()), json.dumps(flags))
+
+        # The server renames other: the list and its shortcut follow.
+        set_manifest(other_host, {**OTHER_MANIFEST, "name": OTHER_NAME_2, "short_name": OTHER_SHORT_2})
+        open_from_list(other_host)
+        updated = dev.wait_for_log(rf"SHORTCUT_UPDATED host={re.escape(other_host)}", 30)
+        other_shortcut = shortcut(dev, other_host) or {"text": ""}
+        home()
+        try:
+            listed = ui.wait(text=OTHER_NAME_2, timeout=10)
+        except RuntimeError:
+            listed = False
+        step("name change: list and shortcut follow",
+             updated and listed and f"shortLabel={OTHER_SHORT_2}," in other_shortcut["text"]
+             and f"longLabel={OTHER_NAME_2}," in other_shortcut["text"],
+             re.sub(r"\s+", " ", " ".join(re.findall(r"(?:short|long)Label=[^,]*", other_shortcut["text"]))))
+        landing(other_host, "")
+        dev.save_log("ui-shortcuts")
+
+    def removed_checks():
+        """After removing app: its shortcuts, icons and the removed screen."""
+        pinned = shortcut(dev, app_host)
+        step("removal: pinned shortcut disabled, dynamic gone",
+             pinned and pinned["flags"].startswith("Dis") and "Dyn" not in pinned["flags"]
+             and "disabledMessage=Removed from Kith" in pinned["text"],
+             f"flags {pinned and pinned['flags']}")
+        listing = icon_dir(app_host)
+        step("removal: icons deleted", "No such file" in listing, listing.strip()[:120])
+        # A disabled pinned shortcut doesn't launch (the launcher says
+        # why), so the debug build's exported alias opens the window.
+        dev.adb("shell", shlex.join(["am", "start", "-W", "-n", DEBUG_APP_WINDOW,
+                                     "-d", f"kith-app://{app_host}"]))
+        ui.wait(rid="removed_screen")
+        ui.screenshot(out / "removed.png")
+        ui.tap(rid="removed_open_list")
+        ui.wait(rid=f"app:{other_host}")
+        step("removed screen; Open Kith shows the list",
+             f"APP_REMOVED_SCREEN host={app_host}" in dev.log() and "HomeActivity" in ui.focus()
+             and f"APP_WINDOW_LOAD {app_host}" not in dev.log())
+
     with Backend(out, transport="paired", in_app=True) as backend:
         app_host, other_host = backend.host_list
         app_link, other_link = backend.link_list
@@ -1134,6 +1521,7 @@ def run_ui(args, out):
             data=json.dumps({app_host: other_host, other_host: app_host}).encode(),
             headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=5).close()
+        set_manifest(other_host, OTHER_MANIFEST)
         print(f"device: {model}; UI check")
         try:
             # 1. Empty list.
@@ -1219,6 +1607,35 @@ def run_ui(args, out):
                  and not any("invite" in a["link"] for a in saved),
                  json.dumps([{k: a[k] for k in ("host", "name")} for a in saved]))
 
+            # The manifests (each window loaded once): other's name, both
+            # icons; cached in the store, icon files saved.
+            deadline = time.time() + 30
+            while True:
+                nodes = ui.dump() or []
+                icons = {short(h): (ui.find(nodes, rid=f"icon:{h}") or {}).get("content-desc")
+                         for h in (app_host, other_host)}
+                named = ui.find(nodes, text=OTHER_NAME)
+                if named and set(icons.values()) == {"manifest icon"} or time.time() > deadline:
+                    break
+                time.sleep(0.5)
+            ui.screenshot(out / "list-manifest.png")
+            step("list: manifest name and icons", named and set(icons.values()) == {"manifest icon"},
+                 f"other listed as {OTHER_NAME!r}: {bool(named)}; icons {json.dumps(icons)}")
+            cached = {short(h): entry(h).get("manifest") or {} for h in (app_host, other_host)}
+            step("store: cached manifests",
+                 cached["app"].get("name") == "Kith Check" and cached["app"].get("display") == "minimal-ui"
+                 and cached["app"].get("startUrl") == f"http://{app_host}/?source=manifest"
+                 and cached["app"].get("themeColor") == APP_THEME
+                 and cached["other"].get("name") == OTHER_NAME and cached["other"].get("display") == "standalone"
+                 and cached["other"].get("themeColor") == OTHER_THEME,
+                 json.dumps({k: {f: m.get(f) for f in ("name", "display", "themeColor")}
+                             for k, m in cached.items()}))
+            files = {short(h): icon_dir(h).split() for h in (app_host, other_host)}
+            step("icon files saved",
+                 all(any(f.startswith("any-") for f in fs) and any(f.startswith("maskable-") for f in fs)
+                     for fs in files.values()),
+                 json.dumps(files))
+
             # 5. Restart the app; open the saved app without a new invite.
             dev.adb("shell", "am", "force-stop", PACKAGE)
             home(clear_log=True)
@@ -1238,33 +1655,45 @@ def run_ui(args, out):
             step("server: same single paired phone", len(after) == 1 and after == clients,
                  f"before {clients}, after {after}")
 
-            # 6. Web dialogs, answered through the native UI.
+            # 6. Chrome from the manifests: bar, standalone, override,
+            # theme colour, Recents labels.
+            chrome_checks()
+
+            # 7. Shortcuts: pinned (and opened from the launcher), dynamic,
+            # following a name change.
+            shortcut_checks()
+
+            # 8. Web dialogs, answered through the native UI.
             dialog_checks(app_host)
 
-            # 7. Site data: it persists, and removing the app clears it.
+            # 9. Site data: it persists, and removing the app clears it.
             storage_checks(other_host, other_link)
 
-            # 8. Offline: the server stops, then comes back.
+            # 10. Offline: the server stops, then comes back.
             offline_checks(app_host)
 
-            # 9. Not paired: the server removed this phone; pair again from
+            # 11. Not paired: the server removed this phone; pair again from
             # the screen's action.
             not_paired_checks(app_host)
 
-            # 10. Remove both (menu and long-press).
+            # 12. Remove both (menu and long-press); app's shortcuts, icons
+            # and window after removal.
             home(clear_log=True)
             ui.tap(rid=f"menu:{app_host}")
             ui.tap(rid="remove")
             ui.tap(rid="confirm_remove")
             ui.wait(rid=f"app:{app_host}", gone=True)
+            if not dev.wait_for_log(rf"APP_REMOVED host={re.escape(app_host)}", 20):
+                raise RuntimeError("removal never finished")
+            removed_checks()
             ui.tap(rid=f"app:{other_host}", long=True, fx=0.2)
             ui.tap(rid="remove")
             ui.tap(rid="confirm_remove")
             ui.wait(rid="empty_state")
             deadline = time.time() + 10
-            while dev.log().count("APP_REMOVED") < 2 and time.time() < deadline:
+            while dev.log().count("APP_REMOVED host=") < 2 and time.time() < deadline:
                 time.sleep(0.3)
-            step("both removed, list empty", dev.log().count("APP_REMOVED") == 2)
+            step("both removed, list empty", dev.log().count("APP_REMOVED host=") == 2)
             step("store empty", store() == [], json.dumps(store()))
             configs = [json.loads(m) for m in re.findall(r"CONFIGURED (\{.*\})", dev.log())]
             step("allowlist empty", configs and configs[-1].get("ok") and not allowlist_of(configs[-1]),

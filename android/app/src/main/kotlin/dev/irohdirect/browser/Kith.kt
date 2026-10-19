@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.annotation.MainThread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -31,11 +32,20 @@ import kotlin.time.Duration.Companion.seconds
  * The process-wide app controller: the saved app list, the in-app tunnel
  * and the extension's config. Started by whichever activity comes first.
  *
- * On start it re-adds every saved app to the tunnel (each on its own, so a
- * bad entry only loses that app), then sends the extension the proxy and
- * every host. Each add or remove sends the new full host list.
+ * On start it loads the list (at once: a window opened cold from a
+ * shortcut needs its app and cached manifest for its first frame), then
+ * re-adds every saved app to the tunnel (each on its own, so a bad entry
+ * only loses that app) and sends the extension the proxy and every host.
+ * Each add or remove sends the new full host list.
  *
- * Use from the main thread.
+ * Manifests: the window reports what Gecko found ([manifestSeen]); our own
+ * fetch ([ManifestFetcher]) runs right after adding an app, when Gecko's
+ * manifest changed, and once per process per app (for display_override,
+ * which Gecko drops). Icons are downloaded when the chosen one changes or
+ * its file is missing, and shortcuts follow the label and icon.
+ *
+ * Use from the main thread. Every write to the list goes through
+ * [changes], in order.
  */
 object Kith {
     private val scope = MainScope()
@@ -46,6 +56,16 @@ object Kith {
     private val changes = Mutex()
 
     private val tunnel = CompletableDeferred<Tunnel>()
+    private val fetcher by lazy { ManifestFetcher(Engine.runtime(context)) }
+    /**
+     * Apps whose manifest was fetched from the server in this process
+     * (successfully: a failed fetch at add time doesn't count).
+     */
+    private val refreshed = mutableSetOf<String>()
+    /** Running manifest fetches, by host. */
+    private val fetching = mutableMapOf<String, Job>()
+    /** One icon download at a time per app. */
+    private val iconLocks = mutableMapOf<String, Mutex>()
     private val _apps = MutableStateFlow<List<SavedApp>?>(null)
 
     /** The saved apps, in the order they were added; null until loaded. */
@@ -70,12 +90,11 @@ object Kith {
             Engine.configure(ext.proxy, ext.hosts)
             return
         }
+        // Small, and windows need it before their first frame.
+        val saved = store.load()
+        _apps.value = saved
         scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                WebPrompts.clearUploads(this@Kith.context)
-                store.load()
-            }
-            _apps.value = saved
+            withContext(Dispatchers.IO) { WebPrompts.clearUploads(this@Kith.context) }
             val started = try {
                 withContext(Dispatchers.IO) { InAppTunnel.get(this@Kith.context) }
             } catch (e: Exception) {
@@ -133,18 +152,22 @@ object Kith {
 
     /**
      * Adds an app from [link] (pairing if it carries an invite) and saves
-     * it as [name]. An app that is saved already is returned as is, after
+     * it, as [name] if the user named it (null: the manifest's name, once
+     * known). An app that is saved already is returned as is, after
      * pairing again if the link has an invite (e.g. after the server
      * removed this phone).
      *
+     * Then fetches its manifest in the background (best effort: the
+     * window's first load fills the cache otherwise).
+     *
      * @throws TunnelException with the reason adding failed.
      */
-    suspend fun add(link: String, info: LinkInfo, name: String): SavedApp =
+    suspend fun add(link: String, info: LinkInfo, name: String?): SavedApp =
         // In Kith's scope, so a pairing that went through is saved even if
         // the screen that asked is gone.
         scope.async { addNow(link, info, name) }.await()
 
-    private suspend fun addNow(link: String, info: LinkInfo, name: String): SavedApp {
+    private suspend fun addNow(link: String, info: LinkInfo, name: String?): SavedApp {
         apps.first { it != null }
         find(info.host)?.let { saved ->
             if (info.hasInvite) {
@@ -157,16 +180,19 @@ object Kith {
         val app = SavedApp(
             host = host,
             link = info.savedLink,
-            name = name.trim().ifEmpty { defaultName(info.endpointId) },
+            name = name?.trim()?.ifEmpty { null } ?: defaultName(info.endpointId),
             added = System.currentTimeMillis(),
+            named = !name.isNullOrBlank(),
         )
         changes.withLock {
             val list = (apps.value.orEmpty().filter { it.host != host }) + app
             withContext(Dispatchers.IO) { store.save(list) }
             _apps.value = list
         }
-        Log.i(TAG, "APP_ADDED host=$host name=${app.name}")
+        Log.i(TAG, "APP_ADDED host=$host name=${app.name} named=${app.named}")
         pushConfig()
+        background("SHORTCUT_FAILED $host") { withContext(Dispatchers.IO) { Shortcuts.added(context, app) } }
+        refresh(host)
         return app
     }
 
@@ -193,6 +219,13 @@ object Kith {
             withContext(Dispatchers.IO) { store.save(list) }
             _apps.value = list
         }
+        fetching.remove(host)?.cancel()
+        refreshed.remove(host)
+        try {
+            withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }
+        } catch (e: Exception) {
+            Log.e(TAG, "SHORTCUT_FAILED $host: $e")
+        }
         tunnel().remove(host)
         pushConfig()
         try {
@@ -202,6 +235,8 @@ object Kith {
         } catch (e: Exception) {
             Log.e(TAG, "clearing data of $host failed: $e")
         }
+        // An icon download in progress deletes its file itself once it finds the app gone.
+        withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
         Log.i(TAG, "APP_REMOVED host=$host")
     }
 
@@ -237,7 +272,186 @@ object Kith {
     suspend fun awaitReady(host: String): Boolean =
         withTimeoutOrNull(READY_TIMEOUT) { Engine.awaitHosts(listOf(host)) } != null
 
-    fun defaultName(endpointId: String) = "App ${fingerprint(endpointId)}"
+    fun defaultName(endpointId: String) = dev.irohdirect.browser.defaultName(endpointId)
+
+    /**
+     * The window of [host] was opened (created, or brought back): records
+     * when, and makes it the first recent shortcut.
+     */
+    fun opened(host: String) {
+        background("OPENED_FAILED $host") {
+            val (_, app) = update(host) { it.copy(lastOpened = System.currentTimeMillis()) } ?: return@background
+            withContext(Dispatchers.IO) { Shortcuts.opened(context, app) }
+        }
+    }
+
+    /**
+     * Asks the launcher to pin a shortcut to [host]; [unsupported] runs
+     * (on the main thread) if it can't.
+     */
+    fun requestPin(host: String, unsupported: () -> Unit = {}) {
+        background("SHORTCUT_FAILED $host") {
+            val app = find(host) ?: return@background
+            if (!withContext(Dispatchers.IO) { Shortcuts.requestPin(context, app) }) unsupported()
+        }
+    }
+
+    /** "Show navigation bar" for [host]: true or false, or null to follow the manifest. */
+    fun setShowBar(host: String, show: Boolean?) {
+        background("SHOW_BAR_FAILED $host") {
+            update(host) { it.copy(showBar = show) }
+            Log.i(TAG, "SHOW_BAR host=$host value=$show")
+        }
+    }
+
+    /**
+     * Clears [host]'s site data (cookies, storage, cache, service
+     * workers), keeping the app. Returns when done; runs to the end even
+     * if the caller goes away.
+     */
+    suspend fun clearData(host: String) {
+        scope.async {
+            Engine.runtime(context).storageController
+                .clearDataFromHost(host, StorageController.ClearFlags.ALL)
+                .await()
+            Log.i(TAG, "DATA_CLEARED host=$host")
+        }.await()
+    }
+
+    /**
+     * The window of [host] loaded a page whose manifest Gecko processed
+     * ([AppManifest.fromGecko], already checked to be this app's). Saves
+     * it if it differs from the cache (keeping the cached
+     * display_override), then fetches icons and updates shortcuts as
+     * needed. Our own fetch follows when it changed, and on the first
+     * report in this process.
+     */
+    fun manifestSeen(host: String, manifest: AppManifest) {
+        background("MANIFEST_FAILED $host") {
+            var changed = false
+            val (before, after) = update(host) { app ->
+                val cached = app.manifest
+                changed = cached == null || !cached.sameAs(manifest)
+                if (!changed && cached?.source == AppManifest.Source.GECKO) {
+                    app
+                } else {
+                    app.copy(
+                        manifest = manifest
+                            .copy(displayOverride = cached?.displayOverride.orEmpty())
+                            .keepingFilesOf(cached),
+                    )
+                }
+            } ?: return@background
+            Log.i(TAG, "MANIFEST host=$host source=gecko changed=$changed display=${after.display.value}")
+            manifestStored(before, after)
+            if (changed || host !in refreshed) refresh(host)
+        }
+    }
+
+    /** Fetches [host]'s manifest ourselves, unless that's running already. */
+    private fun refresh(host: String) {
+        if (fetching[host]?.isActive == true) return
+        fetching[host] = background("MANIFEST_FETCH_FAILED $host") {
+            if (!awaitReady(host)) {
+                Log.w(TAG, "MANIFEST_FETCH host=$host result=not_ready")
+                return@background
+            }
+            val fetched = fetcher.manifest(host) ?: return@background
+            refreshed.add(host)
+            var changed = false
+            val (before, after) = update(host) { app ->
+                val cached = app.manifest
+                // With Gecko's manifest cached, only display_override is new.
+                val next = if (cached?.source == AppManifest.Source.GECKO) {
+                    cached.copy(displayOverride = fetched.displayOverride)
+                } else {
+                    fetched.keepingFilesOf(cached)
+                }
+                changed = cached == null || !cached.sameAs(next) || cached.displayOverride != next.displayOverride
+                if (changed) app.copy(manifest = next) else app
+            } ?: return@background
+            Log.i(TAG, "MANIFEST host=$host source=fetch changed=$changed display=${after.display.value}")
+            manifestStored(before, after)
+        }
+    }
+
+    /**
+     * After a manifest was stored: downloads icons that are missing, and
+     * updates shortcuts if the label or an icon changed.
+     */
+    private suspend fun manifestStored(before: SavedApp, after: SavedApp) {
+        // Null: removed meanwhile (its shortcuts are disabled; leave them).
+        val app = downloadIcons(after.host) ?: return
+        val iconsOf = { a: SavedApp -> a.manifest?.icon?.file to a.manifest?.maskable?.file }
+        if (app.label != before.label || app.shortLabel != before.shortLabel || iconsOf(app) != iconsOf(before)) {
+            withContext(Dispatchers.IO) { Shortcuts.update(context, app) }
+        }
+    }
+
+    /**
+     * Downloads [host]'s chosen icons that have no file yet (or lost it),
+     * and deletes files no longer used. Returns the app as it is after.
+     */
+    private suspend fun downloadIcons(host: String): SavedApp? = iconLock(host).withLock {
+        for (kind in IconKind.entries) {
+            val app = find(host) ?: return@withLock null
+            val icon = app.manifest?.icon(kind) ?: continue
+            val present = withContext(Dispatchers.IO) { AppIcons.file(context, host, icon) != null }
+            if (present) continue
+            val bytes = fetcher.icon(host, icon.src) ?: continue
+            val file = withContext(Dispatchers.IO) { AppIcons.store(context, host, kind, icon.src, bytes) }
+            if (file == null) {
+                Log.w(TAG, "ICON_REJECTED host=$host kind=${kind.purpose} src=${icon.src}")
+                continue
+            }
+            if (find(host) == null) {
+                // Removed meanwhile.
+                withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
+                return@withLock null
+            }
+            update(host) { a ->
+                val manifest = a.manifest
+                val current = manifest?.icon(kind)
+                if (current?.src == icon.src) a.copy(manifest = manifest.withIcon(kind, current.copy(file = file))) else a
+            }
+            Log.i(TAG, "ICON_SAVED host=$host kind=${kind.purpose} file=$file src=${icon.src}")
+        }
+        val app = find(host) ?: return@withLock null
+        val keep = setOfNotNull(app.manifest?.icon?.file, app.manifest?.maskable?.file)
+        withContext(Dispatchers.IO) { AppIcons.prune(context, host, keep) }
+        app
+    }
+
+    private fun iconLock(host: String) = iconLocks.getOrPut(host) { Mutex() }
+
+    /**
+     * Changes [host]'s entry with [change] and saves the list, if the app
+     * is still on it and something changed. Returns the entry before and
+     * after (the same when unchanged), or null if it isn't on the list.
+     */
+    private suspend fun update(host: String, change: (SavedApp) -> SavedApp): Pair<SavedApp, SavedApp>? =
+        changes.withLock {
+            val list = apps.value.orEmpty()
+            val before = list.find { it.host == host } ?: return@withLock null
+            val after = change(before)
+            if (after != before) {
+                val next = list.map { if (it.host == host) after else it }
+                withContext(Dispatchers.IO) { store.save(next) }
+                _apps.value = next
+            }
+            before to after
+        }
+
+    /** Runs [block] in Kith's scope, logging (not throwing) a failure as [what]. */
+    private fun background(what: String, block: suspend () -> Unit): Job = scope.launch {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "$what: $e", e)
+        }
+    }
 
     /** A message for the user; logs keep the details. */
     fun describe(e: Throwable): String = when (e) {

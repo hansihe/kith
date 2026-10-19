@@ -9,6 +9,15 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
             android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+
+        <!-- spike/check.py: opens an app window by its data URI from adb
+             (`am start -n …/.DebugAppWindow -d kith-app://<host>`), e.g. the
+             removed screen, which a disabled pinned shortcut won't launch.
+             AppActivity itself isn't exported. -->
+        <activity-alias
+            android:name=".DebugAppWindow"
+            android:exported="true"
+            android:targetActivity=".AppActivity" />
     </application>
 
 </manifest>
