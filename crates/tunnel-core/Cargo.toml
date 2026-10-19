@@ -23,3 +23,5 @@ tracing = "0.1.44"
 iroh = { version = "1.3.0", features = ["test-utils"] }
 kith-server = { version = "0.1.0", path = "../kith-server" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }
+# Logs of a failing test, with RUST_LOG set.
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

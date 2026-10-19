@@ -38,11 +38,6 @@ const ADDR_FILE: &str = "addr";
 /// store, so `kith serve remove` takes effect without a restart.
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// How long the invite of `kith serve --invite` is valid unless
-/// `--expires` says otherwise: time enough to get it to a phone, and a
-/// server restarted every day doesn't collect usable invites.
-pub const STARTUP_INVITE_EXPIRY: Duration = Duration::from_secs(86_400);
-
 /// Runs the server until ctrl-c or SIGTERM. With `invite`, prints one on
 /// stderr once phones can reach the server.
 pub async fn run(upstream: SocketAddr, state: &Path, invite: Option<Invite>) -> anyhow::Result<()> {
@@ -58,7 +53,8 @@ pub async fn run(upstream: SocketAddr, state: &Path, invite: Option<Invite>) -> 
     let id = endpoint.id();
 
     let server = KithServer::new(store);
-    tokio::spawn(proxy_to_tcp(server.listener(), upstream));
+    let listener = server.listener().expect("taken once");
+    tokio::spawn(proxy_to_tcp(listener, upstream));
     let router = server.register(Router::builder(endpoint.clone())).spawn();
 
     println!(
@@ -112,7 +108,10 @@ async fn startup_invite(server: KithServer, endpoint: Endpoint, invite: Invite) 
     let (uses, expires_in) = (invite.options.uses, invite.options.expires_in);
     match server.invite(&endpoint, invite.options).await {
         Ok(created) => {
-            let qr = created.qr_with(invite.qr.unwrap_or_default());
+            // Without the code (a full link may not fit), the link still works.
+            let qr = created
+                .qr_with(invite.qr.unwrap_or_default())
+                .unwrap_or_else(|e| format!("({e:#})"));
             let expiry = expires_in.map_or_else(
                 || "never expires".to_owned(),
                 |d| format!("expires {}", format_time(now().saturating_add(d.as_secs()))),
@@ -182,7 +181,10 @@ pub async fn invite(state: &Path, invite: Invite) -> anyhow::Result<()> {
     let link = invite_link(addr, token, style);
     println!("{link}");
     if let Some(qr) = invite.qr {
-        eprintln!("{}", render_qr(&link, qr));
+        match render_qr(&link, qr) {
+            Ok(qr) => eprintln!("{qr}"),
+            Err(e) => warn!("no QR code: {e:#}"),
+        }
     }
     Ok(())
 }
@@ -328,6 +330,18 @@ fn format_time(unix: u64) -> String {
     )
 }
 
+/// How long an invite is valid; `None`: it never expires.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expiry(pub Option<Duration>);
+
+/// Parses `never`, or a duration for [`parse_duration`].
+pub fn parse_expiry(s: &str) -> Result<Expiry, String> {
+    match s.trim() {
+        "never" => Ok(Expiry(None)),
+        s => parse_duration(s).map(|d| Expiry(Some(d))),
+    }
+}
+
 /// Parses `30s`, `30m`, `12h`, `1d` or `2w`.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
@@ -363,6 +377,12 @@ mod tests {
         for bad in ["", "m", "30", "30x", "-1d", "1.5h"] {
             assert!(parse_duration(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(parse_expiry("never"), Ok(Expiry(None)));
+        assert_eq!(
+            parse_expiry("12h"),
+            Ok(Expiry(Some(Duration::from_secs(43_200))))
+        );
+        assert!(parse_expiry("forever").is_err());
     }
 
     #[test]

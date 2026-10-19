@@ -25,7 +25,7 @@
 //!
 //! - `axum.rs`: an axum app that greets each phone by its id.
 //!   `cargo run -p kith-server --features qr --example axum -- ./state`
-//! - `proxy.rs`: an existing local web app behind Kith (what `tunnel
+//! - `proxy.rs`: an existing local web app behind Kith (what `kith
 //!   serve` does).
 //!   `cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state`
 
@@ -42,7 +42,10 @@ mod store;
 mod stream;
 
 pub use file_store::FileStore;
-pub use invite::{Invite, InviteOptions, LinkStyle, REACHABLE_TIMEOUT, create_invite, invite_link};
+pub use invite::{
+    DEFAULT_INVITE_EXPIRY, Invite, InviteOptions, LinkStyle, REACHABLE_TIMEOUT, create_invite,
+    invite_link,
+};
 pub use key::load_or_create_secret_key;
 pub use proxy::proxy_to_tcp;
 #[cfg(feature = "qr")]

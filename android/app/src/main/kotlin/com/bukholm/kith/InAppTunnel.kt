@@ -6,6 +6,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.util.Log
 import uniffi.tunnel_ffi.Tunnel
+import uniffi.tunnel_ffi.initLogging
 
 /**
  * The in-app SOCKS proxy and iroh connector (tunnel-ffi), one per process
@@ -23,6 +24,8 @@ object InAppTunnel {
     fun get(context: Context): Tunnel = tunnel ?: start(context.applicationContext).also { tunnel = it }
 
     private fun start(context: Context): Tunnel {
+        // Before the first Tunnel, which sets up logging with the default.
+        DebugHooks.tunnelLogFilter()?.let { initLogging(it) }
         // Before any iroh endpoint exists, so its resolver uses the
         // system's DNS servers.
         KithNative.installContext(context)

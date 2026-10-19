@@ -55,9 +55,6 @@ object Engine {
     /** Test switch: never send a config, so `*.alt` loads fail closed. */
     var configDisabled = false
 
-    /** Test switch: leave Gecko's insecure-form-submission warning on. */
-    var keepSubmitWarning = false
-
     /** The runtime, created (and the extension installed) on first use. */
     fun runtime(context: Context): GeckoRuntime = runtime ?: createRuntime(context.applicationContext)
 
@@ -162,7 +159,9 @@ object Engine {
         // phone), Gecko would try https://<host> instead. `.alt` hosts
         // only exist over the tunnel, as http.
         put("browser.fixup.fallback-to-https", false)
-        if (!keepSubmitWarning) put("security.warn_submit_secure_to_insecure", false)
+        // Gecko's insecure-form warning ignores the allowlist, so it would
+        // show for every form an app posts to its own http origin.
+        put("security.warn_submit_secure_to_insecure", false)
     }
 
     private fun configMessage(id: Int, proxy: ProxyConfig, hosts: List<String>) = JSONObject()

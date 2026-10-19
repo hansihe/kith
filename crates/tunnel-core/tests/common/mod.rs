@@ -7,13 +7,41 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iroh::endpoint::{Builder, presets};
-use iroh::{Endpoint, EndpointAddr, RelayMode};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::broadcast;
 use tunnel_core::iroh_connector::{DUMBPIPE_ALPN, DUMBPIPE_HANDSHAKE};
-use tunnel_core::{IrohConnector, SocksServer};
+use tunnel_core::{IrohConnector, ServerStatus, SocksServer};
+
+/// How long a whole test may take. Generous: tests run in parallel, in
+/// release builds on a busy machine (`nix flake check`).
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs a test on a multi-threaded runtime of its own, with an overall
+/// timeout so a hang fails with a message instead of stalling the run, and
+/// logs on (`RUST_LOG`; shown for failing tests). Shutting the runtime
+/// down is bounded too: dropping it would wait for every blocking task.
+pub fn run(test: impl Future<Output = ()>) {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .try_init()
+        .ok();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(TEST_TIMEOUT, test)
+            .await
+            .unwrap_or_else(|_| panic!("test timed out after {TEST_TIMEOUT:?}"))
+    });
+    runtime.shutdown_timeout(Duration::from_secs(5));
+}
 
 pub fn local_builder() -> Builder {
     Endpoint::builder(presets::Minimal)
@@ -112,4 +140,22 @@ pub async fn round_trip(proxy: SocketAddr, host: &str, body: &[u8]) {
     s.read_to_end(&mut response).await.unwrap();
     assert_eq!(&response[..4], b"got:");
     assert!(response[4..] == *body, "body corrupted in transit");
+}
+
+/// The next published status of `id`, within `within`.
+pub async fn next_status(
+    events: &mut broadcast::Receiver<(EndpointId, ServerStatus)>,
+    id: EndpointId,
+    within: Duration,
+) -> ServerStatus {
+    tokio::time::timeout(within, async {
+        loop {
+            let (from, status) = events.recv().await.unwrap();
+            if from == id {
+                return status;
+            }
+        }
+    })
+    .await
+    .expect("no state change in time")
 }

@@ -19,6 +19,12 @@ const LINGER: Duration = Duration::from_secs(5);
 
 /// Who a stream is from. The id is verified: iroh authenticates the phone's
 /// key during the handshake, and only allowed phones get streams.
+///
+/// It identifies the phone, not the page that sent the request: like a
+/// cookie, it comes with every request to the app, including ones another
+/// site's page triggers (possible through `kith socks` on a desktop).
+/// Check `Origin` or `Sec-Fetch-Site` on state-changing requests, as for
+/// CSRF in any web app.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClientInfo {
     /// The phone's identity for this server.

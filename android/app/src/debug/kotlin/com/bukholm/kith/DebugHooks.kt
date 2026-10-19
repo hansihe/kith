@@ -30,6 +30,13 @@ object DebugHooks {
         return Uri.fromFile(file)
     }
 
+    /**
+     * The in-app tunnel's log filter: tunnel-core's per-tunnel lines
+     * (`tunnel open`, `connect_ms=`) are at debug level, and check.py reads
+     * them from logcat. The `debug.kith.log` property still wins.
+     */
+    fun tunnelLogFilter(): String? = "info,tunnel_core=debug,tunnel_ffi=debug"
+
     private fun getprop(name: String): String = try {
         val process = ProcessBuilder("getprop", name).redirectErrorStream(true).start()
         process.inputStream.bufferedReader().use { it.readText() }.trim().also { process.waitFor() }

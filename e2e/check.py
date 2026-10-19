@@ -1,35 +1,32 @@
 """End-to-end check runner.
 
-Both modes start the test app and the SOCKS proxy on this machine, load the
-check page in a Gecko browser that routes *.alt through the proxy, and
-collect the page's results. Check 9 (non-.alt traffic bypasses the proxy) is
-done here by navigation.
+Both modes start the test app on this machine with two server endpoints in
+front of it (one per origin) that the SOCKS proxy reaches over iroh, so the
+hosts are <endpoint id>.alt. By default they are `kith serve` in Kith's
+paired mode: each makes an invite and the proxy pairs through its
+kith://add link. With --open they are `dumbpipe listen-tcp`, added by their
+bare tickets. A Gecko browser that routes *.alt through the proxy loads the
+check page, and the runner collects the page's results. Check 9 (non-.alt
+traffic bypasses the proxy) is done here by navigation.
 
-By default the proxy maps myapp.alt and otherapp.alt straight to the test
-app over TCP. With --iroh, two `dumbpipe listen-tcp` endpoints (one per
-origin) front the test app and the proxy reaches them over iroh, so the hosts
-become <endpoint id>.alt. With --paired, two `kith serve` endpoints do the
-same in Kith's paired mode: each makes an invite and the proxy pairs with it
-through the kith://add link. (Phase 2)
-
-With --in-app (device only, with --iroh or --paired), there is no proxy on
-this machine: the app runs the proxy and iroh itself and gets the tickets or
-kith://add links as the `add` intent extra. Hosts come from the servers
-(dumbpipe tickets decoded here, `kith serve`'s JSON line) and are checked
-against what the app reports; tunnel counts and connect times come from
-logcat. Only the test app's port is reversed, for check 9. (Phase 3)
-
-  desktop  Firefox via geckodriver; the extension is loaded as a temporary
-           add-on with the proxy config baked into config.js. (Phase 1A)
-  device   The installed Android app (GeckoView) on a USB-connected phone,
-           reaching the proxy through `adb reverse`. The app passes the proxy
-           config to the built-in extension over native messaging, and the
-           extension sets prefs through its experiment API. (Phase 1B)
+  desktop  Firefox via geckodriver, with `kith socks` here as the proxy. The
+           extension is loaded as a temporary add-on with the proxy config
+           baked into config.js, and the runner sets the prefs the app sets.
+           (Phase 1A)
+  device   The installed Android app (GeckoView) on a USB-connected phone.
+           The app runs the proxy and iroh itself and gets the links as the
+           `add` intent extra; it passes the proxy config to the built-in
+           extension over native messaging, and the extension sets prefs
+           through its experiment API. Hosts come from the servers (dumbpipe
+           tickets decoded here, `kith serve`'s JSON line) and are checked
+           against what the app reports; tunnel counts and connect times
+           come from logcat. Only the test app's port is reversed, for
+           check 9. (Phases 1B and 3)
 
 Run through the flake so every tool is pinned:
 
-    nix run .#desktop-check -- [--iroh | --paired] [--headed] [--pref name=value ...]
-    nix run .#device-check  -- [--iroh | --paired] [--in-app] [--serial SERIAL] [--keep-submit-warning]
+    nix run .#desktop-check -- [--open] [--headed] [--pref name=value ...]
+    nix run .#device-check  -- [--open] [--serial SERIAL]
     nix run .#device-check  -- --ui
     nix run .#device-check  -- --network
 
@@ -88,7 +85,6 @@ import zipfile
 from collections import Counter
 from pathlib import Path
 
-DIRECT_HOSTS = ("myapp.alt", "otherapp.alt")
 PACKAGE = "com.bukholm.kith"
 # Debug builds only: the page checks' browser, configured by intent extras.
 ACTIVITY = f"{PACKAGE}/.TestBrowserActivity"
@@ -169,17 +165,18 @@ def wait_for_port(port, timeout=10):
 
 
 class Backend:
-    """The test app plus the SOCKS proxy in front of it, and with iroh the
-    server endpoints in between.
+    """The test app, two server endpoints in front of it and, with
+    `socks`, the SOCKS proxy here.
 
-    transport: "direct" (TCP), "dumbpipe" or "paired".
-    in_app: no proxy here; `links` are for the app to add (iroh only).
+    transport: "paired" (`kith serve`) or "dumbpipe".
+    socks: run `kith socks` with the links (desktop); without it, `links`
+    are for the app to add.
     """
 
-    def __init__(self, out, transport="direct", in_app=False):
+    def __init__(self, out, transport="paired", socks=False):
         self.out = out
         self.transport = transport
-        self.in_app = in_app
+        self.socks = socks
         self.procs = []
         # `kith serve` processes by name, so the UI check can stop and
         # restart them.
@@ -195,39 +192,34 @@ class Backend:
             stderr=open(self.app_log, "w")))
         wait_for_port(self.app_port)
 
-        via = {"direct": "direct TCP", "dumbpipe": "via iroh (dumbpipe)",
-               "paired": "via iroh (Kith paired mode)"}[self.transport]
         if self.transport == "dumbpipe":
             tickets = [self.start_dumbpipe(name) for name in ("app", "other")]
             links = [(t, host_from_ticket(t)) for t in tickets]
-            targets = [a for t in tickets for a in ("--dumbpipe", t)]
-        elif self.transport == "paired":
+        else:
             links = [self.start_kith_server(name) for name in ("app", "other")]
+        self.link_list = [link for link, _ in links]
+        self.links = " ".join(self.link_list)
+        hosts = [host for _, host in links]
+
+        via = {"dumbpipe": "dumbpipe", "paired": "Kith paired mode"}[self.transport]
+        if self.socks:
             # A fresh phone identity, so pairing really happens every run.
             identity = self.out / "identity"
             identity.unlink(missing_ok=True)
-            targets = ["--identity", str(identity)]
-            targets += [a for link, _ in links for a in ("--add", link)]
-        else:
-            targets = [a for host in DIRECT_HOSTS
-                       for a in ("--map", f"{host}=127.0.0.1:{self.app_port}")]
-
-        if self.in_app:
-            # The phone pairs itself, from the identity it keeps.
-            self.link_list = [link for link, _ in links]
-            self.links = " ".join(self.link_list)
-            hosts = [host for _, host in links]
-            print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), {via}")
-        else:
             self.socks_log = self.out / "socks.log"
             socks = subprocess.Popen(
-                ["kith", "socks", *targets],
+                ["kith", "socks", "--identity", str(identity),
+                 *[a for link in self.link_list for a in ("--add", link)]],
                 env={**os.environ, "RUST_LOG": "info,tunnel_core=debug"},
                 stdout=subprocess.PIPE, stderr=open(self.socks_log, "w"), text=True)
             self.procs.append(socks)
             self.proxy = json.loads(socks.stdout.readline())
-            hosts = self.proxy["hosts"]
-            print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, {via}")
+            if self.proxy["hosts"] != hosts:
+                raise RuntimeError(f"kith socks serves {self.proxy['hosts']}, servers say {hosts}")
+            print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, via {via}")
+        else:
+            # The phone pairs itself, from the identity it keeps.
+            print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), via {via}")
         self.app_host, self.other_host = hosts
         self.host_list = hosts
         self.hosts = ",".join(hosts)
@@ -406,17 +398,21 @@ def run_desktop(args, out):
             time.sleep(0.5)
         raise RuntimeError("page never reported results (see checks.png)")
 
-    with Backend(out, transport=args.transport) as backend:
+    with Backend(out, transport=args.transport, socks=True) as backend:
         xpi = build_xpi(args.extension, backend.proxy, out)
 
         opts = Options()
         opts.binary_location = args.firefox
         if not (args.headed or args.keep_open):
             opts.add_argument("-headless")
-        # Harness-only: show raw JSON so check 9 can read /whoami.
-        prefs = {"devtools.jsonview.enabled": False}
-        if not args.no_allowlist:
-            prefs["dom.securecontext.allowlist"] = backend.hosts
+        prefs = {
+            # Harness-only: show raw JSON so check 9 can read /whoami.
+            "devtools.jsonview.enabled": False,
+            # What the app sets (Engine.prefs in the Android app).
+            "dom.securecontext.allowlist": backend.hosts,
+            "browser.fixup.fallback-to-https": False,
+            "security.warn_submit_secure_to_insecure": False,
+        }
         prefs.update(dict(args.pref))
         for name, value in prefs.items():
             opts.set_preference(name, value)
@@ -529,32 +525,19 @@ def run_device(args, out):
     # with a fresh identity.
     dev.adb("shell", "pm", "clear", PACKAGE)
 
-    with Backend(out, transport=args.transport, in_app=args.in_app) as backend:
-        ports = [backend.app_port] + ([] if args.in_app else [backend.proxy["port"]])
-        for port in ports:
-            dev.adb("reverse", f"tcp:{port}", f"tcp:{port}")
-        if args.in_app:
-            # Every launch is a new process, so the app adds the links each
-            # time; after the first, pairing finds the phone already allowed.
-            proxy_extras = {"add": backend.links}
-        else:
-            proxy_extras = {
-                "socks_port": backend.proxy["port"],
-                "socks_user": backend.proxy["username"],
-                "socks_pass": backend.proxy["password"],
-                "hosts": backend.hosts,
-            }
+    with Backend(out, transport=args.transport) as backend:
+        dev.adb("reverse", f"tcp:{backend.app_port}", f"tcp:{backend.app_port}")
         checks, prompts, stats, info = [], [], {"times": []}, {}
         try:
             # Main run: the page checks.
             print(f"device: {model}; running page checks…")
-            dev.launch(url=backend.page_url, keep_submit_warning=args.keep_submit_warning,
-                       **proxy_extras)
-            if args.in_app:
-                ready = wait_for_tunnel(dev, backend, checks)
-                if ready:
-                    info["tunnel_ready"] = ready
-                    print(f"in-app tunnel ready: {ready}")
+            # Every launch is a new process, so the app adds the links each
+            # time; after the first, pairing finds the phone already allowed.
+            dev.launch(url=backend.page_url, add=backend.links)
+            ready = wait_for_tunnel(dev, backend, checks)
+            if ready:
+                info["tunnel_ready"] = ready
+                print(f"in-app tunnel ready: {ready}")
             msg = wait_for_config(dev, backend.host_list, 60)
             configured = msg is not None
             log = dev.log()
@@ -579,7 +562,7 @@ def run_device(args, out):
             dev.save_log("main")
             main_log = dev.log()
             prompts += prompts_in(main_log)
-            stats = tunnel_stats(main_log if args.in_app else backend.socks_text())
+            stats = tunnel_stats(main_log)
             if page:
                 print(f"page: {page['url']}\nUA: {page['userAgent']}\n")
                 checks += page["checks"]
@@ -588,46 +571,38 @@ def run_device(args, out):
 
             # 9. Hosts outside *.alt go direct.
             whoami = f"http://127.0.0.1:{backend.app_port}/whoami"
-            dev.launch(url=whoami, **proxy_extras)
+            dev.launch(url=whoami, add=backend.links)
             stop = dev.wait_for_log(r"PAGE_STOP url=\S*/whoami success=(\w+)", 60)
             seen = backend.app_saw(rf"GET /whoami host=127\.0\.0\.1:{backend.app_port}")
             checks.append(check("9 direct (loopback)", stop and stop.group(1) == "true" and seen,
                                 "testapp saw Host: 127.0.0.1" if seen else "no direct request seen"))
             dev.save_log("direct-loopback")
-            if args.in_app:
-                # A new process: the master secret must have been read back,
-                # or pairing again would have been refused.
-                info["identity_persisted"] = "master secret loaded" in dev.log()
+            # A new process: the master secret must have been read back,
+            # or pairing again would have been refused.
+            info["identity_persisted"] = "master secret loaded" in dev.log()
 
             if not args.no_internet:
-                dev.launch(url="https://example.com/", **proxy_extras)
+                dev.launch(url="https://example.com/", add=backend.links)
                 title = dev.wait_for_log(r"TITLE (Example Domain)", 60)
                 checks.append(check("9 direct (internet)", title,
                                     "title: Example Domain" if title else "page didn't load"))
                 dev.save_log("direct-internet")
 
             # Fail closed: no config ever reaches the extension, so *.alt
-            # loads must error rather than go direct. In-app, the tunnel
-            # still runs, so this also shows the extension, not a missing
-            # proxy, is what holds the request back.
-            before = 0 if args.in_app else tunnels_opened(backend.socks_text())
-            dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True,
-                       **({"add": backend.links} if args.in_app else {}))
+            # loads must error rather than go direct. The tunnel still runs,
+            # so this also shows the extension, not a missing proxy, is what
+            # holds the request back.
+            dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True, add=backend.links)
             failed = dev.wait_for_log(
                 rf"(LOAD_ERROR uri=http://{re.escape(backend.app_host)}/\?failclosed.*"
                 r"|PAGE_STOP url=\S*failclosed success=false)",
                 60)
             detail = failed.group(1) if failed else "load didn't fail"
             ok = bool(failed)
-            if args.in_app:
-                running = dev.wait_for_log(r"TUNNEL_READY", 30)
-                after = tunnels_opened(dev.log())
-                if not running:
-                    ok = False
-                    detail += "; in-app tunnel never became ready"
-            else:
-                after = tunnels_opened(backend.socks_text())
-            leaked = after != before or backend.app_saw(r"failclosed")
+            if not dev.wait_for_log(r"TUNNEL_READY", 30):
+                ok = False
+                detail += "; in-app tunnel never became ready"
+            leaked = tunnels_opened(dev.log()) > 0 or backend.app_saw(r"failclosed")
             if leaked:
                 detail += "; but a request got through"
             checks.append(check("1B fail closed without config", ok and not leaked, detail))
@@ -636,8 +611,7 @@ def run_device(args, out):
             dev.adb("reverse", "--remove-all", check=False)
 
         return report(checks, prompts, out,
-                      {"mode": "device", "transport": args.transport, "in_app": args.in_app,
-                       "model": model, "keep_submit_warning": args.keep_submit_warning, **info},
+                      {"mode": "device", "transport": args.transport, "model": model, **info},
                       stats)
 
 
@@ -666,8 +640,8 @@ def wait_for_config(dev, hosts, timeout):
 
 def wait_for_tunnel(dev, backend, checks, timeout=90):
     """Waits for the in-app tunnel to add every link. Returns the marker
-    line, or None after adding a failed check (only on failure, so a pass
-    has the same checks as the other modes)."""
+    line, or None after adding a failed check (only on failure: a pass
+    adds no check)."""
     m = dev.wait_for_log(r"(TUNNEL_READY port=(\d+) hosts=\[(.*)\]|TUNNEL_ADD_FAILED.*)", timeout)
     if not m or not m.group(1).startswith("TUNNEL_READY"):
         checks.append(check("3 in-app tunnel ready", False,
@@ -1565,7 +1539,7 @@ def run_ui(args, out):
              f"APP_REMOVED_SCREEN host={app_host}" in dev.log() and "HomeActivity" in ui.focus()
              and f"APP_WINDOW_LOAD {app_host}" not in dev.log())
 
-    with Backend(out, transport="paired", in_app=True) as backend:
+    with Backend(out) as backend:
         app_host, other_host = backend.host_list
         app_link, other_link = backend.link_list
         app_url = f"http://{app_host}/?other={other_host}"
@@ -1887,7 +1861,7 @@ def run_network(args, out):
             return time.time() - started
         return None
 
-    with Backend(out, transport="paired", in_app=True) as backend:
+    with Backend(out) as backend:
         app_host, other_host = backend.host_list
         app_link, other_link = backend.link_list
         for host in (app_host, other_host):
@@ -2108,12 +2082,10 @@ def main():
     common.add_argument("--out", type=Path, default=Path("e2e/out"))
     common.add_argument("--timeout", type=float, default=240, help="seconds to wait for page results")
     common.add_argument("--no-internet", action="store_true", help="skip the example.com direct check")
-    transport = common.add_mutually_exclusive_group()
-    transport.add_argument("--iroh", dest="transport", action="store_const", const="dumbpipe",
-                           help="put dumbpipe endpoints between the proxy and the test app (Phase 2)")
-    transport.add_argument("--paired", dest="transport", action="store_const", const="paired",
-                           help="put `kith serve` endpoints in front and pair with them (Phase 2)")
-    common.set_defaults(transport="direct")
+    common.add_argument("--open", dest="transport", action="store_const", const="dumbpipe",
+                        default="paired",
+                        help="put `dumbpipe listen-tcp` endpoints in front of the test app and add"
+                             " their bare tickets, instead of pairing with `kith serve` (Phase 2)")
 
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2125,18 +2097,13 @@ def main():
     desktop.add_argument("--headed", action="store_true", help="show the browser window")
     desktop.add_argument("--keep-open", action="store_true",
                          help="wait for Enter before closing (implies --headed)")
-    desktop.add_argument("--no-allowlist", action="store_true",
-                         help="don't set dom.securecontext.allowlist (negative control)")
     desktop.add_argument("--pref", action="append", default=[], type=parse_pref,
-                         metavar="NAME=VALUE", help="extra Firefox pref (value parsed as JSON if possible)")
+                         metavar="NAME=VALUE",
+                         help="extra Firefox pref, or one overriding the app's (value parsed as JSON if possible)")
 
     device = sub.add_parser("device", parents=[common], help="Android app on a USB device (Phase 1B)")
     device.add_argument("--serial", help="adb serial, if several devices are connected")
     device.add_argument("--install", type=Path, metavar="APK", help="install this APK first")
-    device.add_argument("--keep-submit-warning", action="store_true",
-                        help="leave security.warn_submit_secure_to_insecure at its default")
-    device.add_argument("--in-app", action="store_true",
-                        help="the app runs the proxy and iroh itself; needs --iroh or --paired (Phase 3)")
     device.add_argument("--ui", action="store_true",
                         help="drive the app list instead: add, open, restart, remove (Phase 3)")
     device.add_argument("--network", action="store_true",
@@ -2152,11 +2119,7 @@ def main():
         out = (args.out / "device-ui").resolve()
         out.mkdir(parents=True, exist_ok=True)
         return run_ui(args, out)
-    in_app = getattr(args, "in_app", False)
-    if in_app and args.transport == "direct":
-        ap.error("--in-app needs --iroh or --paired (the in-app proxy only speaks iroh)")
-    suffix = {"direct": "", "dumbpipe": "-iroh", "paired": "-paired"}[args.transport]
-    suffix += "-in-app" if in_app else ""
+    suffix = "-open" if args.transport == "dumbpipe" else ""
     out = (args.out / (args.mode + suffix)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     return run_desktop(args, out) if args.mode == "desktop" else run_device(args, out)

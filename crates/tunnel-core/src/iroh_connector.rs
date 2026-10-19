@@ -28,8 +28,18 @@
 //!   server ([`DEFAULT_SILENCE_TIMEOUT`], or [`ANSWER_TIMEOUT`] after a new
 //!   stream) is closed and dialled again, so a crashed or restarted server,
 //!   or a path lost to a network change, is noticed in seconds.
+//! - A connection that keeps closing soon after it was established
+//!   ([`SHORT_LIVED`]) counts as unreachable from the second time in a
+//!   row, and is dialled again with the same backoff, so a server that
+//!   accepts and then drops the phone isn't redialled in a tight loop.
 //! - The direct addresses a connection ends up on are remembered (see
 //!   [`addr_book`](crate::addr_book)) and used as hints on the next dial.
+//!
+//! Each new paired-mode connection to a server bumps its
+//! [`ServerStatus::generation`]. Whenever a server's published state stops
+//! being [`ConnectionState::Connected`], or its generation changes, the
+//! connection before has been closed already, so every stream on it has
+//! failed by the time anyone hears of the change.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -101,6 +111,13 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 /// server; the wait doubles after each failure.
 pub const DEFAULT_REDIAL_BACKOFF: (Duration, Duration) =
     (Duration::from_secs(2), Duration::from_secs(30));
+
+/// A paired-mode connection that ends sooner than this after it was
+/// established is short-lived. The first one is dialled again at once (a
+/// server restart looks like this); from the second in a row the server
+/// counts as unreachable and is dialled again with backoff
+/// ([`DEFAULT_REDIAL_BACKOFF`], longer the more there were).
+pub const SHORT_LIVED: Duration = Duration::from_secs(10);
 
 /// How long a server's "not paired" is believed: new CONNECTs fail at once
 /// meanwhile. Pairing again ([`IrohConnector::add_link`]) or
@@ -238,6 +255,13 @@ pub struct ServerStatus {
     /// otherwise when the last one ended (or pairing last succeeded).
     /// `None` if never in this process; persisting it is up to the app.
     pub last_connected: Option<SystemTime>,
+    /// How many paired-mode connections to the server have been
+    /// established in this process: one more for each new connection, the
+    /// same while one connection changes paths (direct or relay). When it
+    /// changes, or the state stops being connected, every stream on the
+    /// connection before has already failed. Open-mode (dumbpipe) servers
+    /// have a connection per stream, and stay at 0.
+    pub generation: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -380,7 +404,7 @@ impl IrohConnector {
     /// id the endpoint's address lookup has to find it.
     ///
     /// Adding a target again updates its address and protocol; its endpoint
-    /// (and a cached connection) is kept.
+    /// is kept, and so is a cached connection unless the protocol changes.
     pub fn add(&self, addr: impl Into<EndpointAddr>, protocol: Protocol) -> String {
         let addr = addr.into();
         let id = addr.id;
@@ -389,8 +413,15 @@ impl IrohConnector {
             let mut state = target.state();
             state.addr = addr;
             if state.protocol != protocol {
+                let before = state.effective_protocol();
                 state.protocol = protocol;
                 state.learned = None;
+                if state.effective_protocol() != before {
+                    target.disconnect(&mut state);
+                    if matches!(state.phase, Phase::Connected(_) | Phase::Connecting) {
+                        target.set_phase(&mut state, Phase::Idle);
+                    }
+                }
             }
         } else {
             targets.insert(id, Target::new(self.config.clone(), addr, protocol, true));
@@ -403,36 +434,43 @@ impl IrohConnector {
     /// [`Protocol::Paired`]; without one, registers it as
     /// [`Protocol::Auto`]. Returns the hostname.
     ///
-    /// If pairing fails, a target that wasn't registered before stays
-    /// unregistered. Pairing ends a "not paired" or "unreachable" state.
+    /// Connecting to pair may take the dial timeout. If pairing fails, or
+    /// this future is dropped first, a target that wasn't registered
+    /// before stays unregistered, and one that was keeps its protocol.
+    /// Pairing ends a "not paired" or "unreachable" state.
     pub async fn add_link(&self, link: &AddLink) -> Result<String, AddLinkError> {
         let addr = link.addr().clone();
         let Some(token) = link.invite else {
             return Ok(self.add(addr, Protocol::Auto));
         };
         let id = addr.id;
-        let existed = lock(&self.targets).contains_key(&id);
-        let host = self.add(addr.clone(), Protocol::Paired);
-        let target = self.target(&host).expect("just added");
-        let result = async {
-            let lease = target.lease(true).await.map_err(AddLinkError::Endpoint)?;
-            kith_proto::pair(&lease.endpoint, addr, &token).await?;
-            Ok(())
-        }
-        .await;
-        match result {
-            Ok(()) => {
-                info!(remote = %id.fmt_short(), "paired");
-                target.paired();
-                Ok(host)
-            }
-            Err(e) => {
-                if !existed {
-                    self.remove(id);
-                }
-                Err(e)
-            }
-        }
+        // A new target is registered while pairing, for the endpoint to pair
+        // from, and removed again unless pairing succeeds.
+        let mut unregister = Unregister {
+            connector: self,
+            target: None,
+        };
+        let target = {
+            let mut targets = lock(&self.targets);
+            targets
+                .entry(id)
+                .or_insert_with(|| {
+                    let target =
+                        Target::new(self.config.clone(), addr.clone(), Protocol::Paired, true);
+                    unregister.target = Some(target.clone());
+                    target
+                })
+                .clone()
+        };
+        let lease = target.lease(true).await.map_err(AddLinkError::Endpoint)?;
+        let dial_timeout = self.config.dial_timeout;
+        kith_proto::pair(&lease.endpoint, addr.clone(), &token, dial_timeout).await?;
+        drop(lease);
+        unregister.target = None;
+        info!(remote = %id.fmt_short(), "paired");
+        let host = self.add(addr, Protocol::Paired);
+        target.paired();
+        Ok(host)
     }
 
     /// Checks whether a server answers and lets this phone in, without
@@ -450,21 +488,14 @@ impl IrohConnector {
     pub async fn probe(&self, addr: impl Into<EndpointAddr>) -> Probe {
         let addr = addr.into();
         let registered = lock(&self.targets).get(&addr.id).cloned();
-        let target = match registered {
-            Some(target) => target,
-            None => Target::new(self.config.clone(), addr, Protocol::Auto, false),
+        let (target, _temporary) = match registered {
+            Some(target) => (target, None),
+            None => {
+                let target = Target::new(self.config.clone(), addr, Protocol::Auto, false);
+                (target.clone(), Some(Temporary(target)))
+            }
         };
         let probe = Probe::from(target.retry().await.state);
-        if !target.registered {
-            let endpoint = {
-                let mut state = target.state();
-                state.session = None;
-                state.endpoint.take()
-            };
-            if let Some((_, endpoint)) = endpoint {
-                endpoint.close().await;
-            }
-        }
         debug!(remote = %target.id.fmt_short(), ?probe, "probed");
         probe
     }
@@ -502,19 +533,37 @@ impl IrohConnector {
         let Some(target) = lock(&self.targets).remove(&id) else {
             return false;
         };
+        self.removed(target);
+        true
+    }
+
+    /// [`remove`](Self::remove) for `target` only, not for another target
+    /// registered under its id since.
+    fn remove_target(&self, target: &Arc<Target>) {
+        let mut targets = lock(&self.targets);
+        if targets
+            .get(&target.id)
+            .is_some_and(|t| Arc::ptr_eq(t, target))
+        {
+            let target = targets.remove(&target.id).expect("just checked");
+            drop(targets);
+            self.removed(target);
+        }
+    }
+
+    fn removed(&self, target: Arc<Target>) {
+        let id = target.id;
         let endpoint = {
             let mut state = target.state();
-            state.session = None;
+            target.disconnect(&mut state);
             state.phase = Phase::Idle;
+            target.stop_redial(&mut state);
             state.endpoint.take()
         };
         self.config.addrs.forget(id);
-        if let Some((_, endpoint)) = endpoint
-            && let Ok(rt) = tokio::runtime::Handle::try_current()
-        {
-            rt.spawn(async move { endpoint.close().await });
+        if let Some((_, endpoint)) = endpoint {
+            close_in_background(endpoint);
         }
-        true
     }
 
     pub fn hosts(&self) -> Vec<String> {
@@ -558,15 +607,16 @@ impl IrohConnector {
         told
     }
 
-    /// Closes every endpoint, waiting for peers to be told. Targets stay
+    /// Closes every endpoint, waiting for peers to be told, and stops
+    /// dialling unreachable servers in the background. Targets stay
     /// registered; using one again opens a new endpoint.
     pub async fn close(&self) {
         let endpoints: Vec<_> = lock(&self.targets)
             .values()
             .filter_map(|t| {
                 let mut state = t.state();
-                state.session = None;
                 t.endpoint_closed(&mut state);
+                t.stop_redial(&mut state);
                 state.endpoint.take()
             })
             .collect();
@@ -614,7 +664,7 @@ struct TargetState {
     /// With a generation, so an idle timer only closes the endpoint it was
     /// started for.
     endpoint: Option<(u64, Endpoint)>,
-    generation: u64,
+    endpoint_generation: u64,
     /// Leases out: streams open or being opened, and dials.
     active: usize,
     /// When the target was last used: a CONNECT (even one that failed
@@ -623,10 +673,19 @@ struct TargetState {
     /// The current connection attempt, or the connection it made.
     session: Option<Arc<Session>>,
     phase: Phase,
-    /// What was published last, to publish changes only.
-    published: Option<ConnectionState>,
+    /// What was published last, with its generation, to publish changes
+    /// only.
+    published: Option<(ConnectionState, u64)>,
     last_connected: Option<SystemTime>,
-    /// Wakes the background dialler while one runs (see [`redial`]).
+    /// Paired-mode connections established so far: the published
+    /// [`ServerStatus::generation`].
+    connections: u64,
+    /// When the current paired-mode connection was established.
+    connected_at: Option<Instant>,
+    /// Connections in a row that were [`SHORT_LIVED`].
+    short_lived: u32,
+    /// Wakes the background dialler while one runs (see [`redial`]); it
+    /// stops once this is no longer its own.
     redial: Option<Arc<Notify>>,
 }
 
@@ -696,7 +755,8 @@ impl Session {
     /// Whether it is still in flight, or made a connection that is open.
     fn is_usable(&self) -> bool {
         match &*self.result.borrow() {
-            None => true,
+            // An attempt whose task is gone without a result never ends.
+            None => self.result.has_changed().is_ok(),
             Some(Ok(Dialed::Kith(kith))) => kith.conn.close_reason().is_none(),
             Some(_) => false,
         }
@@ -709,6 +769,13 @@ impl Session {
     fn live_kith(&self) -> bool {
         matches!(&*self.result.borrow(),
             Some(Ok(Dialed::Kith(kith))) if kith.conn.close_reason().is_none())
+    }
+
+    /// Closes the paired-mode connection it made, if any.
+    fn close(&self) {
+        if let Some(Ok(Dialed::Kith(kith))) = &*self.result.borrow() {
+            kith.conn.close(0u8.into(), b"closed");
+        }
     }
 }
 
@@ -790,13 +857,16 @@ impl Target {
                 protocol,
                 learned: None,
                 endpoint: None,
-                generation: 0,
+                endpoint_generation: 0,
                 active: 0,
                 last_used: Instant::now(),
                 session: None,
                 phase: Phase::Idle,
                 published: None,
                 last_connected: None,
+                connections: 0,
+                connected_at: None,
+                short_lived: 0,
                 redial: None,
             }),
         })
@@ -886,11 +956,11 @@ impl Target {
         );
         let generation = {
             let mut state = self.state();
-            state.generation += 1;
-            state.endpoint = Some((state.generation, endpoint.clone()));
+            state.endpoint_generation += 1;
+            state.endpoint = Some((state.endpoint_generation, endpoint.clone()));
             state.session = None;
             state.active += 1;
-            state.generation
+            state.endpoint_generation
         };
         tokio::spawn(close_when_idle(
             Arc::downgrade(self),
@@ -1033,6 +1103,8 @@ impl Target {
         match result {
             Ok(Dialed::Kith(kith)) => {
                 state.last_connected = Some(SystemTime::now());
+                state.connections += 1;
+                state.connected_at = Some(Instant::now());
                 self.set_phase(&mut state, Phase::Connected(Link::Kith(kith.conn.clone())));
                 tokio::spawn(watch_connection(
                     Arc::downgrade(self),
@@ -1086,7 +1158,7 @@ impl Target {
                 if checking && state.redial.is_none() {
                     let wake = Arc::new(Notify::new());
                     state.redial = Some(wake.clone());
-                    tokio::spawn(redial(Arc::downgrade(self), wake));
+                    tokio::spawn(redial(Arc::downgrade(self), wake, state.short_lived));
                 }
             }
         }
@@ -1104,9 +1176,29 @@ impl Target {
         }
     }
 
-    /// The endpoint was (or is about to be) closed by us: nothing is
-    /// connected any more, and a failure is no longer being checked.
+    /// Ends the current connection or connection attempt. A paired-mode
+    /// connection is closed first, so its streams have failed before the
+    /// new state is published.
+    fn disconnect(&self, state: &mut TargetState) {
+        if let Some(session) = state.session.take() {
+            session.close();
+        }
+        if let Phase::Connected(Link::Kith(conn)) = &state.phase {
+            conn.close(0u8.into(), b"closed");
+        }
+    }
+
+    /// Stops the background dialler, if one runs.
+    fn stop_redial(&self, state: &mut TargetState) {
+        if let Some(wake) = state.redial.take() {
+            wake.notify_one();
+        }
+    }
+
+    /// The endpoint is about to be closed by us: nothing is connected any
+    /// more, and a failure is no longer being checked.
     fn endpoint_closed(&self, state: &mut TargetState) {
+        self.disconnect(state);
         match &mut state.phase {
             Phase::Connected(_) | Phase::Connecting => self.set_phase(state, Phase::Idle),
             Phase::Unreachable { checking, .. } => *checking = false,
@@ -1139,6 +1231,23 @@ impl Target {
         {
             info!(remote = %self.id.fmt_short(), "server removed this phone");
             self.failed(&mut state, &DialError::NotPaired);
+            return;
+        }
+        let lived = state.connected_at.take().map(|at| at.elapsed());
+        if lived.is_some_and(|lived| lived < SHORT_LIVED) {
+            state.short_lived += 1;
+        } else {
+            state.short_lived = 0;
+        }
+        if state.short_lived > 1 {
+            // The redial backoff grows with the count (see `redial`).
+            let e = anyhow::anyhow!(
+                "connection closed within {}s of opening, {} times in a row",
+                SHORT_LIVED.as_secs(),
+                state.short_lived
+            );
+            info!(remote = %self.id.fmt_short(), "{e}");
+            self.failed(&mut state, &DialError::Unreachable(Arc::new(e)));
             return;
         }
         match state.endpoint().cloned() {
@@ -1217,15 +1326,18 @@ impl Target {
             return;
         }
         let status = self.status_of(state);
-        if state
-            .published
-            .as_ref()
-            .is_some_and(|p| p.same_as(&status.state))
-        {
+        if state.published.as_ref().is_some_and(|(p, generation)| {
+            p.same_as(&status.state) && *generation == status.generation
+        }) {
             return;
         }
-        info!(remote = %self.id.fmt_short(), state = %status.state, "connection state");
-        state.published = Some(status.state.clone());
+        info!(
+            remote = %self.id.fmt_short(),
+            state = %status.state,
+            generation = status.generation,
+            "connection state"
+        );
+        state.published = Some((status.state.clone(), status.generation));
         self.config.events.send((self.id, status)).ok();
     }
 
@@ -1257,6 +1369,7 @@ impl Target {
         ServerStatus {
             state: connection,
             last_connected,
+            generation: state.connections,
         }
     }
 
@@ -1546,8 +1659,7 @@ async fn watch_connection(
         let now = Instant::now();
         if heard.path != last.path || heard.datagrams != last.datagrams {
             if heard.path != last.path {
-                // A new path: whatever was due was sent on the old one.
-                lock(&kith.liveness.due).take();
+                debug!(remote = %conn.remote_id().fmt_short(), path = ?heard.path, "selected path changed");
             }
             last = heard;
             last_at = now;
@@ -1555,7 +1667,15 @@ async fn watch_connection(
         let unanswered = {
             let mut due = lock(&kith.liveness.due);
             match *due {
-                Some((sent, _)) if sent.path != heard.path || heard.datagrams > sent.datagrams => {
+                // A new path: what was due was sent on the old one, and its
+                // retransmission is due on this one. (Dropping it would let
+                // a dead server's paths changing hide it until the silence
+                // timeout.)
+                Some((sent, _)) if sent.path != heard.path => {
+                    *due = Some((heard, now + ANSWER_TIMEOUT.max(heard.rtt * 3)));
+                    false
+                }
+                Some((sent, _)) if heard.datagrams > sent.datagrams => {
                     *due = None;
                     false
                 }
@@ -1599,14 +1719,19 @@ async fn watch_connection(
 
 /// Dials an unreachable target again in the background: after 2 s, then
 /// doubling up to 30 s (the target's [`DEFAULT_REDIAL_BACKOFF`]), and at once
-/// when woken (network change). Stops once the target is no longer
-/// unreachable, or has been unused for the idle timeout; then the next
-/// CONNECT dials itself.
-async fn redial(target: Weak<Target>, wake: Arc<Notify>) {
+/// when woken (network change). After [`SHORT_LIVED`] connections it starts
+/// further up, doubling once for each beyond the second. Stops once the
+/// target is no longer unreachable, has been unused for the idle timeout
+/// (then the next CONNECT dials itself), or has been closed or removed.
+async fn redial(target: Weak<Target>, wake: Arc<Notify>, short_lived: u32) {
     let Some((first, max)) = target.upgrade().map(|t| t.config.redial_backoff) else {
         return;
     };
-    let mut backoff = first;
+    let mut backoff = first
+        .saturating_mul(1 << short_lived.saturating_sub(2).min(16))
+        .min(max);
+    let current =
+        |state: &TargetState| state.redial.as_ref().is_some_and(|w| Arc::ptr_eq(w, &wake));
     loop {
         let woken = tokio::select! {
             _ = tokio::time::sleep(backoff) => false,
@@ -1622,6 +1747,10 @@ async fn redial(target: Weak<Target>, wake: Arc<Notify>) {
             // Decided under the lock that `failed` takes, so a failure
             // never finds a dialler that is about to stop.
             let mut state = target.state();
+            if !current(&state) {
+                // Closed or removed, or another dialler took over.
+                return;
+            }
             let unused = state.last_used.elapsed() >= target.config.idle_timeout;
             match &mut state.phase {
                 Phase::Unreachable { checking, .. } if unused => {
@@ -1630,7 +1759,7 @@ async fn redial(target: Weak<Target>, wake: Arc<Notify>) {
                     state.redial = None;
                     return;
                 }
-                Phase::Unreachable { .. } => {}
+                Phase::Unreachable { checking: true, .. } => {}
                 _ => {
                     state.redial = None;
                     return;
@@ -1638,6 +1767,8 @@ async fn redial(target: Weak<Target>, wake: Arc<Notify>) {
             }
         }
         match target.lease(false).await {
+            // Closed meanwhile: don't dial from the new endpoint.
+            Ok(_) if !current(&target.state()) => return,
             Ok(lease) => {
                 let session = target.session(&lease);
                 let result = session.wait().await;
@@ -1672,7 +1803,6 @@ async fn close_when_idle(target: Weak<Target>, generation: u64, idle: Duration) 
                 wait = idle - idle_for;
                 continue;
             }
-            state.session = None;
             target.endpoint_closed(&mut state);
             state.endpoint.take().expect("checked above").1
         };
@@ -1697,6 +1827,47 @@ impl Drop for Lease {
         state.active -= 1;
         if self.touch {
             state.last_used = Instant::now();
+        }
+    }
+}
+
+/// Closes `endpoint` on the current runtime, without waiting.
+fn close_in_background(endpoint: Endpoint) {
+    if let Ok(rt) = tokio::runtime::Handle::try_current() {
+        rt.spawn(async move { endpoint.close().await });
+    }
+}
+
+/// Unregisters the target a pairing attempt registered, unless `target`
+/// is taken (pairing succeeded): when pairing fails, or its future is
+/// dropped (e.g. timed out).
+struct Unregister<'a> {
+    connector: &'a IrohConnector,
+    target: Option<Arc<Target>>,
+}
+
+impl Drop for Unregister<'_> {
+    fn drop(&mut self) {
+        if let Some(target) = self.target.take() {
+            self.connector.remove_target(&target);
+        }
+    }
+}
+
+/// The target of a probe of a server that isn't registered: its endpoint
+/// is closed once the probe ends, also when it is dropped before (e.g.
+/// timed out).
+struct Temporary(Arc<Target>);
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        let endpoint = {
+            let mut state = self.0.state();
+            self.0.disconnect(&mut state);
+            state.endpoint.take()
+        };
+        if let Some((_, endpoint)) = endpoint {
+            close_in_background(endpoint);
         }
     }
 }

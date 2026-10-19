@@ -19,7 +19,7 @@ use crate::{ClientInfo, KithListener, KithStream};
 ///     }),
 /// );
 /// axum::serve(
-///     server.listener(),
+///     server.listener().expect("taken once"),
 ///     app.into_make_service_with_connect_info::<ClientInfo>(),
 /// )
 /// .await

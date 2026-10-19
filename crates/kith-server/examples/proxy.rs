@@ -35,14 +35,15 @@ async fn main() -> anyhow::Result<()> {
         .bind()
         .await?;
     let server = KithServer::new(FileStore::open(state.join("store.json"))?);
-    tokio::spawn(proxy_to_tcp(server.listener(), upstream));
+    let listener = server.listener().expect("taken once");
+    tokio::spawn(proxy_to_tcp(listener, upstream));
     let router = server
         .register(protocol::Router::builder(endpoint.clone()))
         .spawn();
 
     // Waits until phones can reach the endpoint through its relay.
     let invite = server.invite(&endpoint, InviteOptions::default()).await?;
-    eprintln!("{}\n{invite}", invite.qr());
+    eprintln!("{}\n{invite}", invite.qr()?);
     eprintln!("forwarding to {upstream}; ctrl-c to stop");
 
     tokio::signal::ctrl_c().await?;

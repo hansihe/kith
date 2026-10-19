@@ -1,5 +1,6 @@
 //! Terminal QR codes for add links.
 
+use anyhow::Context;
 use kith_proto::AddLink;
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
@@ -19,18 +20,20 @@ pub enum QrStyle {
 
 /// Renders `link` as a QR code of Unicode half blocks (two modules per
 /// character cell), with a quiet zone, for printing to a terminal of the
-/// given style.
-pub fn render_qr(link: &AddLink, style: QrStyle) -> String {
-    let code = QrCode::new(link.to_string()).expect("an add link fits in a QR code");
+/// given style. Fails for a link too long for a QR code (a full link with
+/// very many addresses).
+pub fn render_qr(link: &AddLink, style: QrStyle) -> anyhow::Result<String> {
+    let code = QrCode::new(link.to_string()).context("the link doesn't fit in a QR code")?;
     let (dark, light) = match style {
         QrStyle::Dark => (Dense1x2::Light, Dense1x2::Dark),
         QrStyle::Light => (Dense1x2::Dark, Dense1x2::Light),
     };
-    code.render::<Dense1x2>()
+    Ok(code
+        .render::<Dense1x2>()
         .dark_color(dark)
         .light_color(light)
         .quiet_zone(true)
-        .build()
+        .build())
 }
 
 #[cfg(test)]
@@ -45,7 +48,7 @@ mod tests {
         let addr = EndpointAddr::new(SecretKey::generate().public())
             .with_ip_addr("192.0.2.1:4433".parse().unwrap());
         let link = AddLink::new(addr, Some(InviteToken::generate()));
-        let dark = render_qr(&link, QrStyle::Dark);
+        let dark = render_qr(&link, QrStyle::Dark).unwrap();
         let lines: Vec<_> = dark.lines().collect();
         assert!(lines.len() > 10);
         assert!(
@@ -56,7 +59,7 @@ mod tests {
         // The quiet zone is light: blocks on a dark terminal, spaces on a
         // light one.
         assert!(lines[0].chars().all(|c| c == '█'), "{:?}", lines[0]);
-        let light = render_qr(&link, QrStyle::Light);
+        let light = render_qr(&link, QrStyle::Light).unwrap();
         assert!(light.lines().next().unwrap().chars().all(|c| c == ' '));
         assert_eq!(light.lines().count(), lines.len());
     }

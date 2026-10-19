@@ -7,4 +7,6 @@ import android.net.Uri
 object DebugHooks {
     @Suppress("UNUSED_PARAMETER")
     fun filePromptAnswer(context: Context): Uri? = null
+
+    fun tunnelLogFilter(): String? = null
 }

@@ -49,6 +49,9 @@ pub enum PairClientError {
     Rejected(PairError),
     #[error("server unreachable: {0}")]
     Unreachable(#[source] iroh::endpoint::ConnectError),
+    /// No connection within the dial timeout given to [`pair`].
+    #[error("server unreachable: no answer within {0:?}")]
+    NoAnswer(Duration),
     #[error("connection lost: {0}")]
     Connection(#[source] ConnectionError),
     #[error("no reply from the server within {PAIR_TIMEOUT:?}")]
@@ -72,15 +75,19 @@ pub enum OpenStreamError {
 /// same key) without a token.
 ///
 /// Pairing an already paired endpoint succeeds without using up the invite.
+///
+/// Connecting may take up to `dial_timeout` (iroh itself would keep trying
+/// for about a minute), the reply up to [`PAIR_TIMEOUT`] after that.
 pub async fn pair(
     endpoint: &Endpoint,
     server: impl Into<EndpointAddr>,
     token: &InviteToken,
+    dial_timeout: Duration,
 ) -> Result<(), PairClientError> {
-    let conn = endpoint
-        .connect(server, PAIR_ALPN)
-        .await
-        .map_err(PairClientError::Unreachable)?;
+    let conn = match timeout(dial_timeout, endpoint.connect(server, PAIR_ALPN)).await {
+        Ok(conn) => conn.map_err(PairClientError::Unreachable)?,
+        Err(_) => return Err(PairClientError::NoAnswer(dial_timeout)),
+    };
     let result = match timeout(PAIR_TIMEOUT, exchange(&conn, token)).await {
         Ok(Ok(response)) => {
             // We are the last to receive data, so closing is safe and lets

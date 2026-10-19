@@ -6,19 +6,16 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::Context;
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use data_encoding::HEXLOWER_PERMISSIVE;
-use kith_server::{InviteOptions, LinkStyle, QrStyle};
+use kith_server::{DEFAULT_INVITE_EXPIRY, InviteOptions, LinkStyle, QrStyle};
 use tracing::{info, warn};
 use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
 use tunnel_core::kith_proto::AddLink;
-use tunnel_core::{
-    Connector, Credentials, DirectConnector, IrohConnector, Protocol, SocksServer, id_from_host,
-};
+use tunnel_core::{Credentials, IrohConnector, SocksServer, id_from_host};
 
 #[derive(Parser)]
 #[command(name = "kith", about = "Kith tunnel tools")]
@@ -29,9 +26,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the browser-side SOCKS5 proxy, either over iroh (--add,
-    /// --dumbpipe) or with direct TCP mappings (--map, to test the browser
-    /// side alone).
+    /// Run the browser-side SOCKS5 proxy for apps reached over iroh, as
+    /// the phone app does.
     ///
     /// Prints one JSON line with the port, credentials and hostnames on
     /// stdout once listening; logs go to stderr.
@@ -39,23 +35,12 @@ enum Command {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:0")]
         listen: SocketAddr,
-        /// Map a hostname to a local address, e.g. myapp.alt=127.0.0.1:3000.
-        /// Repeatable.
-        #[arg(long = "map", value_parser = parse_mapping,
-              required_unless_present_any = ["dumbpipe", "add"],
-              conflicts_with_all = ["dumbpipe", "add"])]
-        mappings: Vec<(String, SocketAddr)>,
-        /// Route an endpoint run by `dumbpipe listen-tcp`. Takes the ticket it
-        /// prints, an endpoint id, or a `<id>.alt` hostname (the last two
-        /// rely on address lookup). Repeatable; the hostname for each is
-        /// printed in the JSON line.
-        #[arg(long, value_parser = parse_endpoint)]
-        dumbpipe: Vec<EndpointAddr>,
         /// Add an app from a `kith://add?...` link (pairs first if it has an
-        /// invite) or a bare ticket (the server picks paired or open mode).
-        /// Repeatable; hostnames are printed in argument order, together
-        /// with those of --dumbpipe.
-        #[arg(long, value_parser = parse_link)]
+        /// invite), or a bare ticket, endpoint id or `<id>.alt` hostname
+        /// (the server picks paired or open mode, e.g. for `dumbpipe
+        /// listen-tcp`). Repeatable; hostnames are printed in argument
+        /// order.
+        #[arg(long, required = true, value_parser = parse_link)]
         add: Vec<AddLink>,
         /// File with this phone's 32-byte master secret (hex), created if
         /// missing. Per-server identities derive from it, so pairings only
@@ -68,9 +53,6 @@ enum Command {
         /// storage; without it they are only kept in memory.
         #[arg(long)]
         data_dir: Option<PathBuf>,
-        /// Accept clients without authentication. Only for manual testing.
-        #[arg(long)]
-        no_auth: bool,
     },
     /// Serve a local TCP app in paired mode: only phones that redeemed an
     /// invite get in.
@@ -94,8 +76,7 @@ struct Serve {
     state: Option<PathBuf>,
     /// Print an invite (QR code and link) on stderr once the server is
     /// reachable, and keep serving. Takes the options below, as `kith
-    /// serve invite` does; it expires after 1d unless --expires says
-    /// otherwise.
+    /// serve invite` does.
     #[arg(long)]
     invite: bool,
     #[command(flatten)]
@@ -109,10 +90,9 @@ struct InviteArgs {
     /// Shown in `kith serve clients` for phones paired with it.
     #[arg(long)]
     label: Option<String>,
-    /// Validity, e.g. 30m, 12h, 1d. Default: none for `kith serve
-    /// invite`, 1d for `kith serve --invite`.
-    #[arg(long, value_parser = serve::parse_duration)]
-    expires: Option<Duration>,
+    /// Validity, e.g. 30m, 12h, 1d, or `never`. Default: 1d.
+    #[arg(long, value_parser = serve::parse_expiry)]
+    expires: Option<serve::Expiry>,
     /// How many phones can use it. Default: 1.
     #[arg(long)]
     uses: Option<u32>,
@@ -137,11 +117,11 @@ impl InviteArgs {
             && !self.full
     }
 
-    fn into_invite(self, default_expiry: Option<Duration>, qr: bool) -> serve::Invite {
+    fn into_invite(self, qr: bool) -> serve::Invite {
         serve::Invite {
             options: InviteOptions {
                 label: self.label,
-                expires_in: self.expires.or(default_expiry),
+                expires_in: self.expires.map_or(Some(DEFAULT_INVITE_EXPIRY), |e| e.0),
                 uses: self.uses.unwrap_or(1),
                 link: if self.full {
                     LinkStyle::Full
@@ -190,16 +170,6 @@ enum ServeCommand {
     },
 }
 
-fn parse_mapping(s: &str) -> Result<(String, SocketAddr), String> {
-    let (host, addr) = s
-        .split_once('=')
-        .ok_or_else(|| format!("expected HOST=ADDR, got {s:?}"))?;
-    let addr = addr
-        .parse()
-        .map_err(|e| format!("bad address {addr:?}: {e}"))?;
-    Ok((host.to_owned(), addr))
-}
-
 fn parse_endpoint(s: &str) -> Result<EndpointAddr, String> {
     if let Ok(ticket) = EndpointTicket::from_str(s) {
         return Ok(ticket.into());
@@ -230,31 +200,14 @@ async fn main() -> anyhow::Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
-    // The raw matches give the order of --dumbpipe and --add relative to
-    // each other.
-    let matches = Cli::command().get_matches();
-    let cli = Cli::from_arg_matches(&matches)?;
+    let cli = Cli::parse();
     match cli.command {
         Command::Socks {
             listen,
-            mappings,
-            dumbpipe,
             add,
             identity,
             data_dir,
-            no_auth,
-        } => {
-            let args = matches.subcommand_matches("socks").expect("socks command");
-            let order = |id| args.indices_of(id).into_iter().flatten();
-            let mut targets: Vec<_> = order("dumbpipe")
-                .zip(dumbpipe.into_iter().map(Target::Dumbpipe))
-                .chain(order("add").zip(add.into_iter().map(Target::Link)))
-                .collect();
-            targets.sort_by_key(|(index, _)| *index);
-            let targets = targets.into_iter().map(|(_, t)| t).collect();
-            let iroh = IrohOptions { identity, data_dir };
-            socks(listen, mappings, targets, iroh, no_auth).await
-        }
+        } => socks(listen, add, IrohOptions { identity, data_dir }).await,
         Command::Serve(Serve {
             command: None,
             upstream: Some(upstream),
@@ -266,8 +219,7 @@ async fn main() -> anyhow::Result<()> {
                 invite || invite_args.is_empty(),
                 "--label, --expires, --uses, --light and --full need --invite"
             );
-            let invite =
-                invite.then(|| invite_args.into_invite(Some(serve::STARTUP_INVITE_EXPIRY), true));
+            let invite = invite.then(|| invite_args.into_invite(true));
             serve::run(upstream, &state, invite).await
         }
         Command::Serve(Serve {
@@ -276,18 +228,13 @@ async fn main() -> anyhow::Result<()> {
         }) => match command {
             ServeCommand::Invite { state, args, qr } => {
                 anyhow::ensure!(qr || !args.light, "--light needs --qr");
-                serve::invite(&state, args.into_invite(None, qr)).await
+                serve::invite(&state, args.into_invite(qr)).await
             }
             ServeCommand::Clients { state } => serve::clients(&state).await,
             ServeCommand::Remove { state, client } => serve::remove(&state, &client).await,
         },
         Command::Serve(_) => unreachable!("clap requires --upstream and --state"),
     }
-}
-
-enum Target {
-    Dumbpipe(EndpointAddr),
-    Link(AddLink),
 }
 
 /// Where `kith socks` keeps what it knows, when going over iroh.
@@ -298,59 +245,42 @@ struct IrohOptions {
 
 async fn socks(
     listen: SocketAddr,
-    mappings: Vec<(String, SocketAddr)>,
-    targets: Vec<Target>,
+    links: Vec<AddLink>,
     options: IrohOptions,
-    no_auth: bool,
 ) -> anyhow::Result<()> {
-    let (connector, hosts, iroh): (Arc<dyn Connector>, Vec<String>, _) = if targets.is_empty() {
-        let connector = DirectConnector::default();
-        for (host, addr) in &mappings {
-            connector.hosts.insert(host, *addr);
+    let pairs = links.iter().any(|l| l.invite.is_some());
+    let master = match &options.identity {
+        Some(path) => {
+            load_or_create_identity(path).with_context(|| format!("identity {}", path.display()))?
         }
-        let hosts = mappings.into_iter().map(|m| m.0).collect();
-        (Arc::new(connector), hosts, None)
-    } else {
-        let pairs = targets.iter().any(|t| matches!(t, Target::Link(_)));
-        let master = match &options.identity {
-            Some(path) => load_or_create_identity(path)
-                .with_context(|| format!("identity {}", path.display()))?,
-            None => {
-                if pairs {
-                    warn!(
-                        "no --identity: using a throwaway identity, so pairings won't survive a restart"
-                    );
-                }
-                SecretKey::generate().to_bytes()
+        None => {
+            if pairs {
+                warn!(
+                    "no --identity: using a throwaway identity, so pairings won't survive a restart"
+                );
             }
-        };
-        let mut connector = IrohConnector::with_n0(master);
-        if let Some(dir) = &options.data_dir {
-            connector = connector
-                .storage_dir(dir)
-                .with_context(|| format!("data dir {}", dir.display()))?;
+            SecretKey::generate().to_bytes()
         }
-        let connector = Arc::new(connector);
-        let mut hosts = Vec::new();
-        for target in targets {
-            let (id, host) = match target {
-                Target::Dumbpipe(addr) => (addr.id, connector.add(addr, Protocol::Dumbpipe)),
-                Target::Link(link) => {
-                    let id = link.addr().id;
-                    let host = connector
-                        .add_link(&link)
-                        .await
-                        .with_context(|| format!("adding {}", id.fmt_short()))?;
-                    (id, host)
-                }
-            };
-            info!(%host, me = %connector.client_id(id), "app added");
-            hosts.push(host);
-        }
-        (connector.clone(), hosts, Some(connector))
     };
-    let creds = (!no_auth).then(Credentials::random);
-    let server = SocksServer::bind(listen, creds.clone(), connector)
+    let mut connector = IrohConnector::with_n0(master);
+    if let Some(dir) = &options.data_dir {
+        connector = connector
+            .storage_dir(dir)
+            .with_context(|| format!("data dir {}", dir.display()))?;
+    }
+    let connector = Arc::new(connector);
+    let mut hosts = Vec::new();
+    for link in links {
+        let id = link.addr().id;
+        let host = connector
+            .add_link(&link)
+            .await
+            .with_context(|| format!("adding {}", id.fmt_short()))?;
+        info!(%host, me = %connector.client_id(id), "app added");
+        hosts.push(host);
+    }
+    let creds = Credentials::random();
+    let server = SocksServer::bind(listen, Some(creds.clone()), connector.clone())
         .await
         .with_context(|| format!("binding {listen}"))?;
     let addr = server.local_addr()?;
@@ -360,8 +290,8 @@ async fn socks(
         serde_json::json!({
             "host": addr.ip().to_string(),
             "port": addr.port(),
-            "username": creds.as_ref().map(|c| &c.username),
-            "password": creds.as_ref().map(|c| &c.password),
+            "username": creds.username,
+            "password": creds.password,
             "hosts": hosts,
         })
     );
@@ -371,9 +301,7 @@ async fn socks(
         result = server.serve() => result?,
         _ = shutdown_signal() => {}
     }
-    if let Some(connector) = iroh {
-        connector.close().await;
-    }
+    connector.close().await;
     Ok(())
 }
 
@@ -398,16 +326,25 @@ fn load_or_create_identity(path: &Path) -> anyhow::Result<[u8; 32]> {
                 fs::create_dir_all(dir)?;
             }
             let master = SecretKey::generate().to_bytes();
+            // Written in full to a temporary file first, so a crash can't
+            // leave an empty identity behind; the link fails rather than
+            // replace one created meanwhile.
+            let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
             let mut options = fs::OpenOptions::new();
-            options.write(true).create_new(true);
+            options.write(true).create(true).truncate(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let mut file = options.open(path)?;
-            file.write_all(format!("{}\n", HEXLOWER_PERMISSIVE.encode(&master)).as_bytes())?;
-            file.sync_all()?;
+            let written = (|| {
+                let mut file = options.open(&tmp)?;
+                file.write_all(format!("{}\n", HEXLOWER_PERMISSIVE.encode(&master)).as_bytes())?;
+                file.sync_all()?;
+                fs::hard_link(&tmp, path)
+            })();
+            fs::remove_file(&tmp).ok();
+            written?;
             info!(path = %path.display(), "created new identity");
             Ok(master)
         }

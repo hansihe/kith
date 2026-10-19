@@ -35,11 +35,11 @@ async fn main() -> anyhow::Result<()> {
 
     // Waits until phones can reach the endpoint through its relay.
     let invite = server.invite(&endpoint, InviteOptions::default()).await?;
-    eprintln!("{}\n{invite}", invite.qr());
+    eprintln!("{}\n{invite}", invite.qr()?);
 
     let app = axum::Router::new().route("/", get(hello));
     axum::serve(
-        server.listener(),
+        server.listener().expect("taken once"),
         app.into_make_service_with_connect_info::<ClientInfo>(),
     )
     .with_graceful_shutdown(async { tokio::signal::ctrl_c().await.unwrap_or(()) })

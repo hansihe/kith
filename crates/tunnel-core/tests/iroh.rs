@@ -28,85 +28,97 @@ fn hostname_round_trips() {
     assert_eq!(id_from_host(&host.replace(".alt", ".com")), None);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dumbpipe_round_trip_with_half_close() {
-    let server = spawn_dumbpipe_listener(spawn_upstream().await).await;
-    let connector = Arc::new(connector(rand::random()));
-    let host = connector.add(server, Protocol::Dumbpipe);
-    let proxy = spawn_proxy(connector).await;
-
-    let body: Vec<u8> = (0..1_000_000u32).map(|i| i as u8).collect();
-    round_trip(proxy, &host, &body).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn concurrent_connections_each_get_a_stream() {
-    let server = spawn_dumbpipe_listener(spawn_upstream().await).await;
-    let connector = Arc::new(connector(rand::random()));
-    let host = connector.add(server, Protocol::Dumbpipe);
-    let proxy = spawn_proxy(connector).await;
-
-    // Roughly what a browser does when loading a page.
-    let tasks: Vec<_> = (0..8u8)
-        .map(|i| {
-            let host = host.clone();
-            tokio::spawn(async move { round_trip(proxy, &host, &vec![i; 100_000]).await })
-        })
-        .collect();
-    for task in tasks {
-        task.await.unwrap();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn unregistered_endpoint_is_unreachable() {
-    let connector = Arc::new(connector(rand::random()));
-    let proxy = spawn_proxy(connector).await;
-
-    // A valid endpoint hostname, but nobody added it.
-    let host = host_for(SecretKey::generate().public());
-    let (_, reply) = socks_connect(proxy, &host).await;
-    assert_eq!(reply, 0x04);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn endpoint_without_addresses_fails_fast() {
-    for protocol in [Protocol::Dumbpipe, Protocol::Paired, Protocol::Auto] {
+#[test]
+fn dumbpipe_round_trip_with_half_close() {
+    common::run(async {
+        let server = spawn_dumbpipe_listener(spawn_upstream().await).await;
         let connector = Arc::new(connector(rand::random()));
-        // Registered, but no addresses and no address lookup to find any.
-        let host = connector.add(SecretKey::generate().public(), protocol);
+        let host = connector.add(server, Protocol::Dumbpipe);
         let proxy = spawn_proxy(connector).await;
 
-        let (_, reply) = tokio::time::timeout(Duration::from_secs(5), socks_connect(proxy, &host))
-            .await
-            .expect("should fail without waiting for the CONNECT timeout");
-        assert_eq!(reply, 0x04, "{protocol:?}");
-    }
+        let body: Vec<u8> = (0..1_000_000u32).map(|i| i as u8).collect();
+        round_trip(proxy, &host, &body).await;
+    });
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn silent_server_times_out() {
-    // A socket that never answers, so iroh would keep trying for a minute.
-    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addr = EndpointAddr::new(SecretKey::generate().public())
-        .with_ip_addr(silent.local_addr().unwrap());
-    for protocol in [Protocol::Dumbpipe, Protocol::Paired, Protocol::Auto] {
-        let connector = Arc::new(
-            IrohConnector::new(rand::random(), common::local_builder)
-                .dial_timeout(Duration::from_millis(500)),
-        );
-        let host = connector.add(addr.clone(), protocol);
-        let proxy = spawn_proxy(connector.clone()).await;
-        let (_, reply) = tokio::time::timeout(Duration::from_secs(5), socks_connect(proxy, &host))
-            .await
-            .expect("should give up after the dial timeout");
-        assert_eq!(reply, 0x04, "{protocol:?}");
-        let probe = tokio::time::timeout(Duration::from_secs(5), connector.probe(addr.id))
-            .await
-            .expect("probe should give up too");
-        assert!(
-            matches!(probe, Probe::Unreachable(ref r) if r.contains("no answer")),
-            "{probe:?}"
-        );
-    }
+#[test]
+fn concurrent_connections_each_get_a_stream() {
+    common::run(async {
+        let server = spawn_dumbpipe_listener(spawn_upstream().await).await;
+        let connector = Arc::new(connector(rand::random()));
+        let host = connector.add(server, Protocol::Dumbpipe);
+        let proxy = spawn_proxy(connector).await;
+
+        // Roughly what a browser does when loading a page.
+        let tasks: Vec<_> = (0..8u8)
+            .map(|i| {
+                let host = host.clone();
+                tokio::spawn(async move { round_trip(proxy, &host, &vec![i; 100_000]).await })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+    });
+}
+
+#[test]
+fn unregistered_endpoint_is_unreachable() {
+    common::run(async {
+        let connector = Arc::new(connector(rand::random()));
+        let proxy = spawn_proxy(connector).await;
+
+        // A valid endpoint hostname, but nobody added it.
+        let host = host_for(SecretKey::generate().public());
+        let (_, reply) = socks_connect(proxy, &host).await;
+        assert_eq!(reply, 0x04);
+    });
+}
+
+#[test]
+fn endpoint_without_addresses_fails_fast() {
+    common::run(async {
+        for protocol in [Protocol::Dumbpipe, Protocol::Paired, Protocol::Auto] {
+            let connector = Arc::new(connector(rand::random()));
+            // Registered, but no addresses and no address lookup to find any.
+            let host = connector.add(SecretKey::generate().public(), protocol);
+            let proxy = spawn_proxy(connector).await;
+
+            let (_, reply) =
+                tokio::time::timeout(Duration::from_secs(5), socks_connect(proxy, &host))
+                    .await
+                    .expect("should fail without waiting for the CONNECT timeout");
+            assert_eq!(reply, 0x04, "{protocol:?}");
+        }
+    });
+}
+
+#[test]
+fn silent_server_times_out() {
+    common::run(async {
+        // A socket that never answers, so iroh would keep trying for a minute.
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = EndpointAddr::new(SecretKey::generate().public())
+            .with_ip_addr(silent.local_addr().unwrap());
+        for protocol in [Protocol::Dumbpipe, Protocol::Paired, Protocol::Auto] {
+            let connector = Arc::new(
+                IrohConnector::new(rand::random(), common::local_builder)
+                    .dial_timeout(Duration::from_millis(500)),
+            );
+            let host = connector.add(addr.clone(), protocol);
+            let proxy = spawn_proxy(connector.clone()).await;
+            let (_, reply) =
+                tokio::time::timeout(Duration::from_secs(5), socks_connect(proxy, &host))
+                    .await
+                    .expect("should give up after the dial timeout");
+            assert_eq!(reply, 0x04, "{protocol:?}");
+            let probe = tokio::time::timeout(Duration::from_secs(5), connector.probe(addr.id))
+                .await
+                .expect("probe should give up too");
+            assert!(
+                matches!(probe, Probe::Unreachable(ref r) if r.contains("no answer")),
+                "{probe:?}"
+            );
+        }
+    });
 }

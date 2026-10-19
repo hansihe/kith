@@ -1,6 +1,6 @@
 //! The protocol handlers and the app-facing server handle.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -72,13 +72,20 @@ impl<H: Hooks + ?Sized> Hooks for Arc<H> {
 ///
 /// Cheap to clone; clones share everything.
 ///
+/// The phone's id ([`ClientInfo`](crate::ClientInfo)) comes from the
+/// transport, so it is attached to every request, like a cookie: check
+/// `Origin` or `Sec-Fetch-Site` on state-changing requests as any web
+/// app's CSRF protection would. The Kith app keeps other apps' pages from
+/// reaching yours, but `kith socks` on a desktop lets any page in that
+/// browser reach `.alt` hosts with the user's identity.
+///
 /// ```no_run
 /// # async fn run(endpoint: iroh::Endpoint) -> anyhow::Result<()> {
 /// use kith_server::{KithServer, MemoryStore};
 ///
 /// let server = KithServer::new(MemoryStore::new());
 /// let router = server.register(iroh::protocol::Router::builder(endpoint)).spawn();
-/// let mut listener = server.listener();
+/// let mut listener = server.listener().expect("taken once");
 /// while let Some((stream, client)) = listener.accept().await {
 ///     // Serve `stream` (AsyncRead + AsyncWrite); `client.id` is verified.
 /// }
@@ -156,18 +163,12 @@ impl KithServer {
 
     /// Where the streams of allowed phones arrive.
     ///
-    /// There is one listener per server. Until it is taken, streams are
-    /// refused (reset with [`UNAVAILABLE`]); the same happens after it is
-    /// dropped.
-    ///
-    /// # Panics
-    ///
-    /// If called a second time.
-    pub fn listener(&self) -> KithListener {
-        let rx = lock(&self.inner.listener)
-            .take()
-            .expect("KithServer::listener can only be taken once");
-        KithListener { rx }
+    /// There is one listener per server: `None` once it has been taken.
+    /// Until it is taken, streams are refused (reset with
+    /// [`UNAVAILABLE`]); the same happens after it is dropped.
+    pub fn listener(&self) -> Option<KithListener> {
+        let rx = lock(&self.inner.listener).take()?;
+        Some(KithListener { rx })
     }
 
     /// Removes a phone from the allowed list and closes its live
@@ -191,11 +192,28 @@ impl KithServer {
 
     /// Checks every live connection against the hooks and store again, and
     /// closes those that are no longer allowed. For when the allowed list
-    /// was changed from outside this process.
+    /// was changed from outside this process. Reads the allowed list once
+    /// ([`Store::list_clients`]), and not at all without connections.
     pub async fn revalidate(&self) -> anyhow::Result<()> {
         let conns: Vec<_> = lock(&self.inner.connections).values().cloned().collect();
+        if conns.is_empty() {
+            return Ok(());
+        }
+        let allowed: HashSet<EndpointId> = self
+            .inner
+            .store
+            .list_clients()
+            .await?
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
         for conn in conns {
-            if !self.authorize(conn.remote_id()).await? {
+            let id = conn.remote_id();
+            let allowed = match self.inner.hooks.authorize(id).await {
+                Some(allowed) => allowed,
+                None => allowed.contains(&id),
+            };
+            if !allowed {
                 info!(client = %conn.remote_id().fmt_short(), "no longer allowed, disconnecting");
                 conn.close(NOT_PAIRED, b"removed");
             }

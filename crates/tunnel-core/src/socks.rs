@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::connector::{ConnectError, Connector, normalize_host};
 
@@ -187,11 +187,11 @@ async fn handle(
     };
 
     send_reply(&mut client, Reply::Succeeded).await?;
-    info!(%host, port, "tunnel open");
+    debug!(%host, port, "tunnel open");
 
     let mut upstream = upstream;
     let (up, down) = copy_bidirectional(&mut client, &mut upstream).await?;
-    info!(%host, port, bytes_up = up, bytes_down = down, "tunnel closed");
+    debug!(%host, port, bytes_up = up, bytes_down = down, "tunnel closed");
     Ok(())
 }
 

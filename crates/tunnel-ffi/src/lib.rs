@@ -28,10 +28,11 @@ use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use tunnel_core::iroh::EndpointId;
+use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, ConnectError, Credentials, IrohConnector, PathKind, Probe, ServerStatus,
-    SocksServer, host_for, id_from_host,
+    AddLinkError, Credentials, IrohConnector, PathKind, Probe, ServerStatus, SocksServer, host_for,
+    id_from_host,
 };
 
 pub use logging::init_logging;
@@ -39,11 +40,13 @@ pub use logging::init_logging;
 uniffi::setup_scaffolding!();
 
 /// How long adding an app (pairing included) may take before it counts as
-/// unreachable.
+/// unreachable. A safety net: the dial is bounded by
+/// [`DEFAULT_DIAL_TIMEOUT`], the reply by `kith_proto::PAIR_TIMEOUT`.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long [`Tunnel::probe`] waits for an answer.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long [`Tunnel::probe`] waits for an answer. A safety net above the
+/// dial timeout, which bounds probing already.
+const PROBE_TIMEOUT: Duration = DEFAULT_DIAL_TIMEOUT.saturating_add(Duration::from_secs(5));
 
 /// How long [`Tunnel::stop`] waits for peers to be told we're going.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -149,29 +152,39 @@ pub enum ConnectionPath {
 
 /// What the phone knows about its connection to one app's server.
 ///
-/// Times are milliseconds since the Unix epoch.
+/// Times are milliseconds since the Unix epoch. The durations below are
+/// tunnel-core's defaults (`DEFAULT_IDLE_TIMEOUT`, `DEFAULT_SILENCE_TIMEOUT`,
+/// `ANSWER_TIMEOUT`, `DEFAULT_DIAL_TIMEOUT`, `DEFAULT_REDIAL_BACKOFF`,
+/// `NOT_PAIRED_RECHECK`); a test checks they still match.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ConnectionState {
     /// No connection and nothing failing: not used yet, or closed after
     /// five idle minutes.
     Idle,
-    /// Dialling, or dialling again after the connection was lost (the
-    /// server closed it, or it went silent for 8 s). Page loads wait for
-    /// the attempt (at most 15 s).
+    /// Dialling, with no verdict yet: the first time, or again after the
+    /// connection was lost (the server closed it, or it went silent).
+    /// Page loads wait for the attempt (at most 15 s).
     Connecting,
     /// Connected. `rtt_ms` is the round-trip time when the state was read
     /// (a change of it alone isn't reported).
+    ///
+    /// The state lags a server that goes silent (crashed, or the path lost
+    /// to a network change): for up to 8 s it still says connected while
+    /// the page's streams stall, and only then are they reset and the state
+    /// changes. A stream opened meanwhile gives it away sooner, within 3 s.
     Connected { path: ConnectionPath, rtt_ms: u32 },
-    /// The last dial failed. Page loads fail at once ("host unreachable")
-    /// while the tunnel dials again in the background: after 2 s, doubling
-    /// to 30 s, at once on a network change, and on [`Tunnel::retry`]. It
-    /// stops after five minutes without use; the next load dials itself.
-    /// `since_ms` is when it first failed; `error` is for logs and small
-    /// print.
+    /// The last attempt failed (no answer, or a connection that kept
+    /// closing right after it opened), and the tunnel keeps dialling in
+    /// the background: after 2 s, doubling to 30 s, at once on a network
+    /// change, and on [`Tunnel::retry`]. Page loads fail at once ("host
+    /// unreachable") meanwhile. It stops after five minutes without use;
+    /// the next load dials itself. `since_ms` is when it first failed;
+    /// `error` is for logs and small print.
     Unreachable { since_ms: i64, error: String },
-    /// The server refused this phone (never paired, or removed). Page
-    /// loads fail at once ("not allowed") for three minutes, or until
-    /// pairing again or [`Tunnel::retry`].
+    /// The server answered and refuses this phone (never paired, or
+    /// removed): retrying won't help until it is paired again with a new
+    /// invite. Page loads fail at once ("not allowed") for three minutes,
+    /// or until pairing again or [`Tunnel::retry`] asks the server again.
     NotPaired { since_ms: i64 },
 }
 
@@ -185,6 +198,18 @@ pub struct ServerState {
     /// pairing succeeded. `None` if not in this process: persist it in the
     /// app to show "last seen" across restarts.
     pub last_connected_ms: Option<i64>,
+    /// Which connection to the server this is: one more for each new
+    /// paired-mode connection in this process (0 before the first), the
+    /// same while a connection moves between direct and relay paths. A
+    /// state with a new generation is reported even if both say
+    /// `Connected` (a connection replaced quickly).
+    ///
+    /// When the state stops being `Connected`, or the generation changes,
+    /// the connection before has been closed already: every stream on it
+    /// (a page's fetches, WebSockets) has failed by the time the listener
+    /// hears of it, never later. Open-mode (dumbpipe) apps have a
+    /// connection per stream and stay at 0.
+    pub generation: u64,
 }
 
 fn epoch_ms(time: SystemTime) -> i64 {
@@ -218,6 +243,7 @@ impl From<ServerStatus> for ServerState {
         Self {
             connection,
             last_connected_ms: status.last_connected.map(epoch_ms),
+            generation: status.generation,
         }
     }
 }
@@ -240,9 +266,6 @@ pub enum TunnelError {
     /// The server answered and refused the invite.
     #[error("pairing refused: {reason:?}")]
     PairingRefused { reason: PairRefusal },
-    /// The server doesn't know this phone: pair again with a new invite.
-    #[error("not paired with this server")]
-    NotPaired,
     /// No answer from the server (offline, or no path to it).
     #[error("unreachable: {detail}")]
     Unreachable { detail: String },
@@ -266,21 +289,10 @@ impl From<AddLinkError> for TunnelError {
             },
             AddLinkError::Pair(
                 e @ (PairClientError::Unreachable(_)
+                | PairClientError::NoAnswer(_)
                 | PairClientError::Connection(_)
                 | PairClientError::Timeout),
             ) => Self::Unreachable {
-                detail: e.to_string(),
-            },
-            e => Self::other(format!("{e:#}")),
-        }
-    }
-}
-
-impl From<ConnectError> for TunnelError {
-    fn from(e: ConnectError) -> Self {
-        match e {
-            ConnectError::NotPaired => Self::NotPaired,
-            ConnectError::Unreachable(_) | ConnectError::Refused(_) => Self::Unreachable {
                 detail: e.to_string(),
             },
             e => Self::other(format!("{e:#}")),
@@ -413,8 +425,8 @@ impl Tunnel {
     /// accepts, e.g. a saved app's host) answers and lets this phone in.
     /// Reuses a registered app's endpoint and live connection; an app that
     /// isn't registered is dialled from a temporary endpoint. Any invite in
-    /// the link is ignored. Gives up after 10 s. Only fails for a link that
-    /// doesn't parse.
+    /// the link is ignored. Gives up after the dial timeout (15 s). Only
+    /// fails for a link that doesn't parse.
     ///
     /// [`add_link`]: Self::add_link
     pub async fn probe(&self, link: String) -> Result<ProbeResult, TunnelError> {
@@ -427,7 +439,7 @@ impl Tunnel {
                 match tokio::time::timeout(PROBE_TIMEOUT, connector.probe(addr)).await {
                     Ok(probe) => probe.into(),
                     Err(_) => ProbeResult::Unreachable {
-                        reason: format!("no answer within {}s", PROBE_TIMEOUT.as_secs()),
+                        reason: format!("no answer within {PROBE_TIMEOUT:?}"),
                     },
                 }
             })
@@ -716,6 +728,20 @@ mod tests {
         tunnel.stop();
         assert!(std::net::TcpStream::connect(("127.0.0.1", config.port)).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The durations [`ConnectionState`] and [`Tunnel`] document.
+    #[test]
+    fn documented_durations_match() {
+        use tunnel_core::iroh_connector::*;
+        let secs = Duration::from_secs;
+        assert_eq!(DEFAULT_IDLE_TIMEOUT, secs(5 * 60), "five idle minutes");
+        assert_eq!(DEFAULT_SILENCE_TIMEOUT, secs(8));
+        assert_eq!(ANSWER_TIMEOUT, secs(3));
+        assert_eq!(DEFAULT_DIAL_TIMEOUT, secs(15));
+        assert_eq!(DEFAULT_REDIAL_BACKOFF, (secs(2), secs(30)));
+        assert_eq!(NOT_PAIRED_RECHECK, secs(3 * 60), "three minutes");
+        assert!(PROBE_TIMEOUT > DEFAULT_DIAL_TIMEOUT);
     }
 
     struct Recorder(Mutex<std::sync::mpsc::Sender<(String, ServerState)>>);

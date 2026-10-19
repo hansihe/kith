@@ -18,13 +18,20 @@ use crate::file_store::private_file_options;
 /// storage, and no pairing, so every phone has to be invited again. Keep it
 /// with the rest of the server's state and back it up.
 ///
-/// The file holds the key in hex. It is created with `create_new`, so an
-/// existing key is never overwritten, and on unix it (and any parent
-/// directories this creates) is accessible only by its owner. An existing
-/// file that doesn't parse is an error, not a reason to make a new key.
+/// The file holds the key in hex. A new key is written to a temporary file
+/// first and then linked into place, so the file is never there without a
+/// whole key in it, and an existing key is never overwritten. On unix it
+/// (and any parent directories this creates) is accessible only by its
+/// owner. An existing file that doesn't parse is an error, not a reason to
+/// make a new key; only an empty one (from an older version that crashed
+/// while creating it) is replaced.
 pub fn load_or_create_secret_key(path: impl AsRef<Path>) -> io::Result<SecretKey> {
     let path = path.as_ref();
     match fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => {
+            warn!(path = %path.display(), "server key file is empty, creating a new key");
+            fs::remove_file(path)?;
+        }
         Ok(text) => return parse(path, &text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
@@ -34,23 +41,37 @@ pub fn load_or_create_secret_key(path: impl AsRef<Path>) -> io::Result<SecretKey
     }
 
     let key = SecretKey::generate();
-    let mut file = match private_file_options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(file) => file,
+    let hex = data_encoding::HEXLOWER.encode(&key.to_bytes());
+    match write_new(path, format!("{hex}\n").as_bytes()) {
+        Ok(()) => {}
         // Someone else created it between our read and now: use theirs.
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             return parse(path, &fs::read_to_string(path)?);
         }
         Err(e) => return Err(e),
-    };
-    let hex = data_encoding::HEXLOWER.encode(&key.to_bytes());
-    file.write_all(format!("{hex}\n").as_bytes())?;
-    file.sync_all()?;
+    }
     info!(path = %path.display(), id = %key.public(), "created new server key");
     Ok(key)
+}
+
+/// Creates `path` with `contents`, all or nothing: written to a private
+/// temporary file next to it, then hard-linked into place, which fails
+/// with `AlreadyExists` rather than replace a file that is there.
+fn write_new(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(name);
+    let result = (|| {
+        let mut file = private_file_options()
+            .write(true)
+            .truncate(true)
+            .open(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::hard_link(&tmp, path)
+    })();
+    fs::remove_file(&tmp).ok();
+    result
 }
 
 fn parse(path: &Path, text: &str) -> io::Result<SecretKey> {
@@ -116,6 +137,20 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn replaces_an_empty_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        fs::write(&path, "").unwrap();
+        let key = load_or_create_secret_key(&path).unwrap();
+        assert_eq!(
+            load_or_create_secret_key(&path).unwrap().public(),
+            key.public()
+        );
+        // No temporary file left behind.
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

@@ -20,6 +20,11 @@ use crate::store::{InviteRecord, Store, now};
 /// retry of the relay connection.
 pub const REACHABLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long an invite is valid unless [`InviteOptions::expires_in`] says
+/// otherwise: time enough to get it to a phone, and invites nobody used
+/// don't stay valid forever.
+pub const DEFAULT_INVITE_EXPIRY: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// What an add link carries besides the endpoint id.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LinkStyle {
@@ -42,6 +47,7 @@ pub enum LinkStyle {
 pub struct InviteOptions {
     /// Copied to the phones that redeem it, e.g. "Anna's phone".
     pub label: Option<String>,
+    /// How long it is valid. Default [`DEFAULT_INVITE_EXPIRY`] (a day);
     /// `None`: never expires.
     pub expires_in: Option<Duration>,
     /// How many phones can redeem it. Default 1.
@@ -55,7 +61,7 @@ impl Default for InviteOptions {
     fn default() -> Self {
         Self {
             label: None,
-            expires_in: None,
+            expires_in: Some(DEFAULT_INVITE_EXPIRY),
             uses: 1,
             link: LinkStyle::Short,
         }
@@ -83,13 +89,13 @@ impl Invite {
     /// The link as a QR code for a terminal with light text on a dark
     /// background; see [`qr_with`](Self::qr_with).
     #[cfg(feature = "qr")]
-    pub fn qr(&self) -> String {
+    pub fn qr(&self) -> anyhow::Result<String> {
         self.qr_with(QrStyle::Dark)
     }
 
     /// The link as a QR code; see [`render_qr`](crate::render_qr).
     #[cfg(feature = "qr")]
-    pub fn qr_with(&self, style: QrStyle) -> String {
+    pub fn qr_with(&self, style: QrStyle) -> anyhow::Result<String> {
         render_qr(&self.link, style)
     }
 }

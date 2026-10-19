@@ -6,7 +6,7 @@ pub mod connector;
 pub mod iroh_connector;
 pub mod socks;
 
-pub use connector::{BoxStream, ConnectError, Connector, DirectConnector, HostMap};
+pub use connector::{BoxStream, ConnectError, Connector};
 pub use iroh_connector::{
     AddLinkError, ConnectionState, IrohConnector, PathKind, Probe, Protocol, ServerStatus,
     host_for, id_from_host,

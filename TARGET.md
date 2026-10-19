@@ -105,7 +105,8 @@ phone's master secret and the server's endpoint id.
 - Client side in `tunnel-core`: paired mode in `IrohConnector` (one cached
   connection per app, reconnecting) and `pair()`.
 - `kith` CLI: `kith serve --upstream 127.0.0.1:3000 --state ./state
-  [--invite]` (`--invite` prints one at startup, valid for a day by default),
+  [--invite]` (`--invite` prints one at startup; invites are valid for a day
+  unless `--expires` says otherwise, e.g. `never`),
   `kith serve invite [--label] [--expires] [--uses] [--full] [--qr [--light]]`, `kith serve clients`, `kith serve remove`, and `kith socks --add <link> --identity <file>`.
 
 The ALPNs and the link scheme are constants in `kith-proto`, so they are a

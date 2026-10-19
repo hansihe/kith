@@ -5,17 +5,21 @@ use std::sync::Once;
 
 use tracing_subscriber::EnvFilter;
 
-/// Used unless [`init_logging`] is called first: tunnel-core's per-tunnel
-/// lines (`tunnel open`, `connect_ms=`) are at debug level.
-const DEFAULT_FILTER: &str = "info,tunnel_core=debug,tunnel_ffi=debug";
+/// Used unless [`init_logging`] is called first. tunnel-core's lines per
+/// browser connection (`tunnel open`, `connect_ms=`, `dialling`) are at
+/// debug level; debug builds of the app ask for them (e2e/check.py reads
+/// them).
+const DEFAULT_FILTER: &str = "info";
 
 static INIT: Once = Once::new();
 
 /// Sets up logging with an `EnvFilter` directive string, e.g.
-/// `"info,tunnel_core=debug"`. Only the first call (or the first
-/// `Tunnel`) takes effect.
+/// `"info,tunnel_core=debug"`, unless the `debug.kith.log` system property
+/// is set on Android (see below), which wins. Only the first call (or the
+/// first `Tunnel`) takes effect.
 #[uniffi::export]
 pub fn init_logging(filter: String) {
+    let filter = property().unwrap_or(filter);
     INIT.call_once(|| install(&filter));
 }
 
@@ -23,11 +27,15 @@ pub fn init_logging(filter: String) {
 /// if set (`adb shell setprop debug.kith.log 'info,n0_dns_resolver=trace'`,
 /// then restart the app).
 pub(crate) fn init_default() {
-    #[cfg(target_os = "android")]
-    let filter = logcat::filter_property().unwrap_or_else(|| DEFAULT_FILTER.to_owned());
-    #[cfg(not(target_os = "android"))]
-    let filter = DEFAULT_FILTER.to_owned();
+    let filter = property().unwrap_or_else(|| DEFAULT_FILTER.to_owned());
     INIT.call_once(|| install(&filter));
+}
+
+fn property() -> Option<String> {
+    #[cfg(target_os = "android")]
+    return logcat::filter_property();
+    #[cfg(not(target_os = "android"))]
+    None
 }
 
 fn install(filter: &str) {

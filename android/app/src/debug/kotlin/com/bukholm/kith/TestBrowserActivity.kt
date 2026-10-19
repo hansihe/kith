@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
-import com.bukholm.kith.LaunchConfig.ProxySource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -18,13 +17,13 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Debug builds only: the browser for e2e/check.py's page checks.
- * A plain GeckoView window on any URL, with a proxy from the intent extras
- * (see [LaunchConfig]): the in-app tunnel after adding links that are NOT
- * saved to the app list, or a proxy on the host. Logs TUNNEL_READY and
- * TUNNEL_ADD_FAILED besides the shared markers.
+ * A plain GeckoView window on any URL, through the in-app tunnel after
+ * adding the links from the intent extras (see [LaunchConfig]), which are
+ * NOT saved to the app list. Logs TUNNEL_READY and TUNNEL_ADD_FAILED
+ * besides the shared markers.
  *
- * The extension config is process-wide ([Engine]), so these switches only
- * work on the process's first activity: check.py always force-stops first.
+ * The extension config is process-wide ([Engine]), so `skip_config` only
+ * works on the process's first activity: check.py always force-stops first.
  */
 class TestBrowserActivity : Activity() {
     private lateinit var session: GeckoSession
@@ -35,10 +34,8 @@ class TestBrowserActivity : Activity() {
         Log.i(TAG, "native library: ${uniffi.tunnel_ffi.version()}")
 
         val launch = LaunchConfig.from(intent)
-        Log.i(TAG, "launch: url=${launch.url} source=${launch.source} skip_config=${launch.skipConfig}")
+        Log.i(TAG, "launch: url=${launch.url} links=${launch.links} skip_config=${launch.skipConfig}")
         Engine.configDisabled = launch.skipConfig
-        Engine.keepSubmitWarning = launch.keepSubmitWarning
-        (launch.source as? ProxySource.External)?.let { Kith.external = Kith.External(it.proxy, it.hosts) }
         Kith.start(this)
 
         session = GeckoSession().apply {
@@ -63,13 +60,9 @@ class TestBrowserActivity : Activity() {
     }
 
     private suspend fun start(launch: LaunchConfig) {
-        val hosts = when (val source = launch.source) {
-            is ProxySource.InApp -> addLinks(source.links) ?: return
-            is ProxySource.External -> source.hosts
-            ProxySource.None -> emptyList()
-        }
-        // Fail-closed test (or no proxy): load straight away.
-        if (!launch.skipConfig && launch.source != ProxySource.None) {
+        val hosts = addLinks(launch.links) ?: return
+        // Fail-closed test: load straight away.
+        if (!launch.skipConfig) {
             withTimeoutOrNull(60.seconds) { Engine.awaitHosts(hosts) }
                 ?: Log.w(TAG, "extension not configured for $hosts; loading anyway")
         }
@@ -97,7 +90,7 @@ class TestBrowserActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val launch = LaunchConfig.from(intent)
-        Log.i(TAG, "new intent: url=${launch.url} source=${launch.source}")
+        Log.i(TAG, "new intent: url=${launch.url} links=${launch.links}")
         scope.launch { start(launch.copy(skipConfig = Engine.configDisabled)) }
     }
 

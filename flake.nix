@@ -106,7 +106,7 @@
 
         # Check runner (e2e/check.py): the test app and SOCKS proxy run
         # here; the browser is desktop Firefox or the app on a USB device.
-        # dumbpipe is the iroh server for `--iroh` runs.
+        # dumbpipe is the iroh server for `--open` runs.
         desktopCheck = pkgs.writeShellApplication {
           name = "desktop-check";
           runtimeInputs = [

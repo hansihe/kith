@@ -98,12 +98,6 @@ object Kith {
     private val unsavedSeen = mutableMapOf<String, Long>()
     private var savingSeen: Job? = null
 
-    /** Test mode: a proxy outside the app (on the desktop) for these hosts. */
-    data class External(val proxy: ProxyConfig, val hosts: List<String>)
-
-    /** Set before [start] to use an outside proxy instead of the tunnel. */
-    var external: External? = null
-
     @MainThread
     fun start(context: Context) {
         if (started) return
@@ -111,12 +105,6 @@ object Kith {
         this.context = context.applicationContext
         store = AppStore(this.context)
         Engine.runtime(this.context)
-        external?.let { ext ->
-            _apps.value = emptyList()
-            tunnel.completeExceptionally(IllegalStateException("in-app tunnel off: external proxy test mode"))
-            Engine.configure(ext.proxy, ext.hosts)
-            return
-        }
         // Small, and windows need it before their first frame.
         val saved = store.load()
         _apps.value = saved
@@ -574,7 +562,6 @@ object Kith {
             PairRefusal.USED_UP -> "This invite has been used already. Ask for a new one."
             PairRefusal.DENIED -> "The server refused this phone."
         }
-        is TunnelException.NotPaired -> "This phone isn't paired with that server. Ask for an invite."
         is TunnelException.Unreachable -> "Couldn't reach the server. It may be offline; try again later."
         is TunnelException.Other -> "Something went wrong: ${e.detail}"
         else -> "Something went wrong: ${e.message ?: e::class.simpleName}"
