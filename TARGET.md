@@ -229,7 +229,7 @@ long-press menu on links and images, and full-screen video.
 1. **Phase 2, step 1: dumbpipe mode** (done, see FINDINGS): iroh connector,
    `tunnel socks --dumbpipe`, checks pass through iroh on desktop and phone.
 2. **Design discussion: the crate and its storage**, before step 2.
-3. **Phase 2, step 2: paired mode** (done on desktop; phone run pending):
+3. **Phase 2, step 2: paired mode** (done; desktop 18/18, phone 20/20):
    our protocol, invites, per-server phone identities, `tunnel serve` and
    `tunnel serve invite`.
 4. **Phase 3, first usable version**: iroh in the app, app list, add by paste

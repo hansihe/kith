@@ -174,7 +174,7 @@ each and has the proxy pair through the `kith://add` links.
 | Run | Result |
 |---|---|
 | desktop Firefox 158, `--paired` | **18/18** |
-| physical phone, `--paired` | not run yet (phone unplugged) |
+| physical phone, `--paired` | **20/20**, including fail closed; first tunnel 16 ms, the rest 0 ms |
 | desktop direct and `--iroh` (regression) | 18/18 each |
 
 - Each origin: **one pairing, one iroh connection**, all streams on it. The
@@ -211,6 +211,5 @@ or expect relay timings.
 
 ## Next
 
-- Run `--paired` on the phone.
 - Phase 3: iroh in the app (tunnel-core through tunnel-ffi), the app list
   and adding apps by link.
