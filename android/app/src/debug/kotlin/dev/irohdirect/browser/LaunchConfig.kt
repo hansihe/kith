@@ -3,20 +3,20 @@ package dev.irohdirect.browser
 import android.content.Intent
 
 /**
- * Spike configuration, passed as intent extras by spike/check.py. Two ways
- * to get a proxy:
+ * Spike configuration for [TestBrowserActivity], passed as intent extras by
+ * spike/check.py. Two ways to get a proxy:
  *
  * In-app (Phase 3): the app runs the proxy and iroh itself, and adds the
  * given links (`kith://add?...` links, tickets; whitespace-separated)
- * before loading the page:
+ * before loading the page. They are not saved to the app list:
  *
- *     am start -S -n dev.irohdirect.browser/.MainActivity \
+ *     am start -S -n dev.irohdirect.browser/.TestBrowserActivity \
  *         --es url http://<id>.alt/ --es add 'kith://add?ticket=… endpoint…'
  *
  * External: a proxy on the Mac reached through `adb reverse`, with fixed
  * hosts:
  *
- *     am start -S -n dev.irohdirect.browser/.MainActivity \
+ *     am start -S -n dev.irohdirect.browser/.TestBrowserActivity \
  *         --es url http://myapp.alt/ --ei socks_port 1080 \
  *         --es socks_user U --es socks_pass P --es hosts myapp.alt,otherapp.alt
  *
@@ -31,8 +31,6 @@ data class LaunchConfig(
     /** Keep Gecko's insecure-form-submission warning (to reproduce it). */
     val keepSubmitWarning: Boolean,
 ) {
-    data class ProxyConfig(val port: Int, val username: String, val password: String)
-
     sealed interface ProxySource {
         /** The in-app tunnel, after adding these links. */
         data class InApp(val links: List<String>) : ProxySource

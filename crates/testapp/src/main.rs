@@ -41,6 +41,10 @@ struct Args {
 struct AppState {
     beacons: Mutex<HashSet<String>>,
     latest_results: Mutex<Option<Value>>,
+    /// For pages loaded without `?other=`: the other origin to use, by
+    /// Host. Set by the runner (`POST /other-hosts`) when the browser
+    /// opens `/` itself, e.g. from the phone's app list.
+    other_hosts: Mutex<HashMap<String, String>>,
 }
 
 type Shared = Arc<AppState>;
@@ -56,7 +60,8 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
     let app = Router::new()
-        .route("/", get(|| async { Html(INDEX_HTML) }))
+        .route("/", get(index))
+        .route("/other-hosts", post(set_other_hosts))
         .route(
             "/app.js",
             get(|| async { asset("text/javascript", APP_JS) }),
@@ -88,6 +93,30 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+/// The check page. Without `?other=`, redirects to add the other origin
+/// set for this host, if any.
+async fn index(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if !query.contains_key("other")
+        && let Some(other) = state.other_hosts.lock().unwrap().get(&host_of(&headers))
+    {
+        let to = format!("/?other={other}");
+        return (StatusCode::FOUND, [(header::LOCATION, to)]).into_response();
+    }
+    Html(INDEX_HTML).into_response()
+}
+
+async fn set_other_hosts(
+    State(state): State<Shared>,
+    Json(hosts): Json<HashMap<String, String>>,
+) -> StatusCode {
+    *state.other_hosts.lock().unwrap() = hosts;
+    StatusCode::NO_CONTENT
 }
 
 /// Logs each request with its Host header (what the browser thinks it is

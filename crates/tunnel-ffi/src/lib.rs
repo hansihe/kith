@@ -23,7 +23,7 @@ use tracing::{info, warn};
 use tunnel_core::iroh::EndpointId;
 use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, ConnectError, Credentials, IrohConnector, SocksServer, id_from_host,
+    AddLinkError, ConnectError, Credentials, IrohConnector, SocksServer, host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -50,6 +50,36 @@ pub struct ProxyConfig {
     pub port: u16,
     pub username: String,
     pub password: String,
+}
+
+/// What a link says, for the confirmation screen and the app list.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct LinkInfo {
+    /// The app's host, `<endpoint id>.alt`: its origin, so the key the app
+    /// list uses.
+    pub host: String,
+    /// The endpoint id in z-base-32 (the host's label), for fingerprints.
+    pub endpoint_id: String,
+    /// Whether adding pairs first.
+    pub has_invite: bool,
+    /// The link without its invite, in canonical `kith://add` form: what to
+    /// keep for adding the app again. Invites are single-use, so they are
+    /// spent once added.
+    pub saved_link: String,
+}
+
+/// Parses a link (anything [`Tunnel::add_link`] accepts) without adding it.
+#[uniffi::export]
+pub fn inspect_link(link: String) -> Result<LinkInfo, TunnelError> {
+    let mut link = parse_link(&link)?;
+    let id = link.addr().id;
+    let has_invite = link.invite.take().is_some();
+    Ok(LinkInfo {
+        host: host_for(id),
+        endpoint_id: id.to_z32(),
+        has_invite,
+        saved_link: link.to_string(),
+    })
 }
 
 /// Why a server refused an invite.
@@ -300,7 +330,6 @@ fn parse_link(s: &str) -> Result<AddLink, TunnelError> {
 
 #[cfg(test)]
 mod tests {
-    use tunnel_core::host_for;
     use tunnel_core::iroh::{EndpointAddr, SecretKey};
     use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
     use tunnel_core::kith_proto::InviteToken;
@@ -338,6 +367,32 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn inspects_links_without_keeping_invites() {
+        let id = SecretKey::generate().public();
+        let with_invite = AddLink::new(id, Some(InviteToken::generate()));
+        let info = inspect_link(with_invite.to_string()).unwrap();
+        assert_eq!(info.host, host_for(id));
+        assert_eq!(info.endpoint_id, id.to_z32());
+        assert!(info.has_invite);
+        assert_eq!(info.saved_link, AddLink::new(id, None).to_string());
+
+        // Bare tickets and hosts come back as links too.
+        let ticket = EndpointTicket::new(EndpointAddr::new(id)).to_string();
+        for s in [ticket, host_for(id)] {
+            let info = inspect_link(s).unwrap();
+            assert!(!info.has_invite);
+            assert_eq!(info.saved_link, AddLink::new(id, None).to_string());
+            let again = inspect_link(info.saved_link).unwrap();
+            assert_eq!(again.host, host_for(id));
+        }
+
+        assert!(matches!(
+            inspect_link("nope".into()),
+            Err(TunnelError::InvalidLink { .. })
+        ));
     }
 
     #[test]

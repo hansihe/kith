@@ -245,6 +245,47 @@ test app and the servers.
 - **Size:** libtunnel_ffi.so is 14.8 MB (arm64) and 16.2 MB (x86_64)
   stripped, up from 0.4 MB; the debug APK's contents grew 30 MB.
 
+## Phase 3, step 2: app list and adding apps
+
+The app now has a launcher home screen (Compose, Material 3) listing saved
+apps, an add flow (paste, or a `kith://add` link opened from anywhere, e.g.
+a QR code scanned by the camera) with a confirmation showing the
+fingerprint, whether the link has an invite and an editable name, and one
+window per app in its own task. Saved apps live in `files/apps.json`
+without their invites and are re-added on start (one bad entry no longer
+blocks the rest). Removing an app clears its origin's data and updates the
+allowlist. The window stays on its app's origin: other sites open in the
+default browser, another saved app in its own window, an unknown `.alt`
+host in the add confirmation.
+
+A process-wide `Engine` owns the GeckoRuntime and the extension's port and
+pushes a new config whenever the proxy or app list changes; the extension
+applies configs in order, reconnects whenever its port drops, and still
+fails closed until the first one. The old test activity is debug-only.
+
+| Run | Result |
+|---|---|
+| `device-check -- --ui` (scripted: add by paste and by link, page checks, restart, reopen without invite, remove) | 15/15 steps (subagent ×2, me ×1) |
+| `--paired --in-app` | 20/20; first tunnel 24–49 ms, all direct |
+| `--iroh --in-app`, `--paired`, direct | 20/20 each |
+| desktop | 18/18 |
+
+Screenshots: `spike/out/*/device-ui/` (`list-empty`, `confirm`, `app`,
+`list`, `app-reopened`, `list-removed`).
+
+### Open points
+
+- Adding without an invite only registers the app; "not paired" or
+  "unreachable" show up as a Gecko error page on load. A probe when adding
+  would let the confirmation say so.
+- The UI check doesn't yet prove that removing an app cleared its data.
+- `apps.json` can be backed up but the master secret can't, so a restored
+  list would point at pairings that no longer exist. Exclude it or re-pair.
+- Back at an app's start page leaves its window (and GeckoSession) alive in
+  Recents.
+- Web prompts (alert/confirm, file picker) are still logged and dismissed;
+  there is no offline screen yet.
+
 ## Next
 
 - Phase 3: the app list and adding apps by link.

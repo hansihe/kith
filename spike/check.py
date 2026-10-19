@@ -30,6 +30,13 @@ Run through the flake so every tool is pinned:
 
     nix run .#desktop-check -- [--iroh | --paired] [--headed] [--pref name=value ...]
     nix run .#device-check  -- [--iroh | --paired] [--in-app] [--serial SERIAL] [--keep-submit-warning]
+    nix run .#device-check  -- --ui
+
+With --ui, the runner drives the app's own UI instead of the page-check
+browser: two `tunnel serve` servers, apps added through the paste field and
+a kith://add VIEW intent, the page checks in the app window, a restart that
+must reopen the saved app without a new invite, and removal. Screenshots go
+to the out dir. (Phase 3)
 """
 
 import argparse
@@ -45,12 +52,16 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
 DIRECT_HOSTS = ("myapp.alt", "otherapp.alt")
 PACKAGE = "dev.irohdirect.browser"
-ACTIVITY = f"{PACKAGE}/.MainActivity"
+# Debug builds only: the page checks' browser, configured by intent extras.
+ACTIVITY = f"{PACKAGE}/.TestBrowserActivity"
+# The launcher: the app list.
+HOME_ACTIVITY = f"{PACKAGE}/.HomeActivity"
 LOG_TAG = "IrohBrowser"
 # tunnel-ffi's tracing output (the in-app proxy).
 TUNNEL_LOG_TAG = "KithTunnel"
@@ -153,7 +164,8 @@ class Backend:
 
         if self.in_app:
             # The phone pairs itself, from the identity it keeps.
-            self.links = " ".join(link for link, _ in links)
+            self.link_list = [link for link, _ in links]
+            self.links = " ".join(self.link_list)
             hosts = [host for _, host in links]
             print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), {via}")
         else:
@@ -463,12 +475,12 @@ def run_device(args, out):
                 if ready:
                     info["tunnel_ready"] = ready
                     print(f"in-app tunnel ready: {ready}")
-            configured = dev.wait_for_log(r"CONFIGURED (\{.*\})", 60)
+            msg = wait_for_config(dev, backend.host_list, 60)
+            configured = msg is not None
             log = dev.log()
             if m := re.search(r"EXTENSION_INSTALL_FAILED.*", log):
                 checks.append(check("1B extension installed", False, m.group(0)))
             if configured:
-                msg = json.loads(configured.group(1))
                 applied = msg.get("prefs", {})
                 allowlist = applied.get("dom.securecontext.allowlist") or ""
                 # Order doesn't matter; the in-app tunnel sends all its hosts.
@@ -549,6 +561,29 @@ def run_device(args, out):
                       stats)
 
 
+def allowlist_of(msg):
+    """The hosts a CONFIGURED message says are on the allowlist."""
+    allowlist = (msg.get("prefs") or {}).get("dom.securecontext.allowlist") or ""
+    return set(filter(None, allowlist.split(",")))
+
+
+def wait_for_config(dev, hosts, timeout):
+    """The extension's confirmation of a config that allows exactly
+    `hosts`. The app sends a new config whenever its host list changes (the
+    in-app tunnel's first one may have no hosts yet), so this waits for the
+    right one; on timeout it returns the last one seen, or None."""
+    deadline = time.time() + timeout
+    last = None
+    while True:
+        for m in re.finditer(r"CONFIGURED (\{.*\})", dev.log()):
+            last = json.loads(m.group(1))
+            if last.get("ok") and allowlist_of(last) == set(hosts):
+                return last
+        if time.time() > deadline:
+            return last
+        time.sleep(0.5)
+
+
 def wait_for_tunnel(dev, backend, checks, timeout=90):
     """Waits for the in-app tunnel to add every link. Returns the marker
     line, or None after adding a failed check (only on failure, so a pass
@@ -564,6 +599,285 @@ def wait_for_tunnel(dev, backend, checks, timeout=90):
                             f"app reports hosts {hosts}, servers say {backend.host_list}"))
         return None
     return m.group(1)
+
+
+# --- device UI (app list) -----------------------------------------------------
+
+
+class Ui:
+    """Drives the app's native UI through uiautomator. The Compose screens
+    expose their test tags as resource ids."""
+
+    def __init__(self, dev):
+        self.dev = dev
+
+    def dump(self):
+        """The current window hierarchy as a list of node attribute dicts,
+        or None while the UI isn't idle enough to dump."""
+        out = self.dev.adb("shell", "uiautomator dump /sdcard/kith-ui.xml >/dev/null 2>&1 && "
+                           "cat /sdcard/kith-ui.xml", check=False)
+        start = out.find("<?xml")
+        if start < 0:
+            return None
+        try:
+            root = ET.fromstring(out[start:])
+        except ET.ParseError:
+            return None
+        return [n.attrib for n in root.iter("node")]
+
+    def find(self, nodes, rid=None, text=None):
+        for n in nodes or []:
+            if rid is not None and n.get("resource-id") != rid:
+                continue
+            if text is not None and text not in n.get("text", ""):
+                continue
+            return n
+        return None
+
+    def wait(self, rid=None, text=None, timeout=30, gone=False):
+        """Waits for a node (or, with gone, for it to disappear)."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            nodes = self.dump()
+            if nodes is not None:
+                node = self.find(nodes, rid, text)
+                if bool(node) != gone:
+                    return node or True
+            time.sleep(0.3)
+        raise RuntimeError(f"UI: {'still' if gone else 'no'} node rid={rid} text={text}"
+                           f" after {timeout} s")
+
+    def tap(self, node=None, rid=None, text=None, timeout=30, long=False):
+        node = node or self.wait(rid, text, timeout)
+        x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
+        x, y = (x1 + x2) // 2, (y1 + y2) // 2
+        if long:
+            self.dev.adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "800")
+        else:
+            self.dev.adb("shell", "input", "tap", str(x), str(y))
+
+    def type(self, text):
+        # `input text` takes %s for a space.
+        self.dev.adb("shell", shlex.join(["input", "text", text.replace(" ", "%s")]))
+
+    def screenshot(self, path):
+        data = subprocess.run(self.dev.prefix + ["exec-out", "screencap", "-p"],
+                              check=True, capture_output=True).stdout
+        path.write_bytes(data)
+        print(f"  screenshot {path}")
+
+
+def short_fingerprint(host):
+    return f"{host[:4]}-{host[4:8]}"
+
+
+def paired_clients(state):
+    """Phone ids on a `tunnel serve` server's allowed list."""
+    out = subprocess.run(["tunnel", "serve", "clients", "--state", str(state)],
+                         check=True, capture_output=True, text=True).stdout
+    return [line.split()[0] for line in out.splitlines()[1:] if line.strip()]
+
+
+def run_ui(args, out):
+    """The app list end to end: add one app by pasting its kith://add link
+    and one through a VIEW intent (as when the system camera scans its QR
+    code), run the page checks in the app window, restart the app and open
+    the saved app without a new invite, then remove both."""
+    dev = Device(args.serial, out)
+    ui = Ui(dev)
+    model = dev.adb("shell", "getprop", "ro.product.model").strip()
+    if not model:
+        raise RuntimeError("no device (check `adb devices`)")
+    dev.adb("shell", "pm", "clear", PACKAGE)
+    dev.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
+    dev.adb("shell", "wm", "dismiss-keyguard", check=False)
+    checks, info = [], {}
+
+    def step(name, ok, detail=""):
+        checks.append(check(name, ok, detail))
+        print(f"  {'PASS' if ok else 'FAIL'}  {name}  {detail}")
+        return ok
+
+    def store():
+        text = dev.adb("shell", "run-as", PACKAGE, "cat", "files/apps.json", check=False)
+        try:
+            return json.loads(text)["apps"]
+        except (ValueError, KeyError):
+            return None
+
+    def results_count():
+        return plain_text(backend.app_log).count("check results")
+
+    def wait_for_page(url, before, timeout):
+        """The page's results for url, once it has reported after `before`."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if results_count() > before:
+                page = backend.latest_results()
+                if page and page["url"] == url:
+                    return page
+            time.sleep(1)
+        return None
+
+    def page_checks(name, page):
+        if not page:
+            return step(name, False, "page never reported results")
+        failed = [c["name"] for c in page["checks"] if not c["ok"]]
+        return step(name, not failed, f"{len(page['checks']) - len(failed)}/{len(page['checks'])} passed"
+                    + (f"; failed: {failed}" if failed else ""))
+
+    def home(clear_log=False, stop=False):
+        if clear_log:
+            dev.adb("logcat", "-c")
+        dev.adb("shell", shlex.join(["am", "start", "-W"] + (["-S"] if stop else [])
+                                    + ["-n", HOME_ACTIVITY]))
+
+    with Backend(out, transport="paired", in_app=True) as backend:
+        app_host, other_host = backend.host_list
+        app_link, other_link = backend.link_list
+        app_url = f"http://{app_host}/?other={other_host}"
+        # The app window opens /; the test app redirects to the page with
+        # the other origin for the cross-origin checks.
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{backend.app_port}/other-hosts", method="POST",
+            data=json.dumps({app_host: other_host, other_host: app_host}).encode(),
+            headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).close()
+        print(f"device: {model}; UI check")
+        try:
+            # 1. Empty list.
+            home(clear_log=True, stop=True)
+            ui.wait(rid="empty_state")
+            ui.screenshot(out / "list-empty.png")
+            step("empty state", True)
+
+            # 2. Add the other app by pasting its link (after a typo).
+            ui.tap(rid="add_app")
+            ui.tap(rid="paste_field")
+            ui.type("kith-nonsense")
+            ui.tap(rid="paste_next")
+            error = ui.wait(rid="add_error")
+            step("invalid link explained", "isn't a Kith link" in error.get("text", ""),
+                 error.get("text", ""))
+            ui.tap(rid="paste_field")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+            dev.adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * len("kith-nonsense")))
+            ui.type(other_link)
+            ui.tap(rid="paste_next")
+            ui.wait(rid="confirm_dialog")
+            ui.tap(rid="confirm_add")
+            opened = dev.wait_for_log(rf"APP_OPEN {re.escape(other_host)}|ADD_FAILED.*", 60)
+            step("add by paste", opened and "APP_OPEN" in opened.group(0),
+                 opened.group(0) if opened else "nothing happened")
+
+            # 3. Add the app through a kith://add VIEW intent; rename it.
+            before = results_count()
+            dev.adb("shell", shlex.join(["am", "start", "-W", "-a", "android.intent.action.VIEW",
+                                         "-d", app_link]))
+            ui.wait(rid="confirm_dialog")
+            nodes = ui.dump()
+            fp = ui.find(nodes, rid="fingerprint")
+            invite = ui.find(nodes, rid="invite_info")
+            step("confirm shows fingerprint and invite",
+                 fp and fp["text"] == short_fingerprint(app_host)
+                 and invite and "Has an invite" in invite["text"],
+                 f"fingerprint {fp and fp['text']}, expected {short_fingerprint(app_host)}")
+            ui.tap(rid="name_field")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
+            dev.adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * 20))
+            ui.type("Check app")
+            ui.wait(text="Check app")
+            ui.screenshot(out / "confirm.png")
+            ui.tap(rid="confirm_add")
+            opened = dev.wait_for_log(rf"APP_OPEN {re.escape(app_host)}|ADD_FAILED.*", 60)
+            step("add by kith://add link", opened and "APP_OPEN" in opened.group(0),
+                 opened.group(0) if opened else "nothing happened")
+            page = wait_for_page(app_url, before, args.timeout)
+            ui.screenshot(out / "app.png")
+            page_checks("page checks (first open)", page)
+            dev.save_log("ui-add")
+            stats = tunnel_stats(dev.log())
+            if stats["times"]:
+                info["first_open_connect_ms"] = stats["times"]
+            clients = paired_clients(out / "serve-app")
+            info["paired_clients"] = clients
+
+            # 4. Back at the start of the app's history shows the list;
+            # opening the app again returns to its task (no new load).
+            loads = dev.log().count(f"APP_WINDOW_LOAD {app_host}")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            ui.wait(rid=f"app:{app_host}")
+            ui.tap(rid=f"app:{app_host}")
+            ui.wait(rid=f"app:{app_host}", gone=True)
+            focus = dev.adb("shell", "dumpsys window | grep mCurrentFocus")
+            step("back shows the list; reopening keeps the window",
+                 "AppActivity" in focus and dev.log().count(f"APP_WINDOW_LOAD {app_host}") == loads,
+                 focus.strip())
+
+            # Both on the list; stored without invites.
+            home()
+            ui.wait(rid=f"app:{app_host}")
+            nodes = ui.dump()
+            listed = [h for h in (app_host, other_host) if ui.find(nodes, rid=f"app:{h}")]
+            step("both apps listed", len(listed) == 2 and ui.find(nodes, text="Check app"),
+                 f"listed {len(listed)}")
+            ui.screenshot(out / "list.png")
+            saved = store() or []
+            step("store: both apps, no invites",
+                 {a["host"] for a in saved} == {app_host, other_host}
+                 and not any("invite" in a["link"] for a in saved),
+                 json.dumps([{k: a[k] for k in ("host", "name")} for a in saved]))
+
+            # 5. Restart the app; open the saved app without a new invite.
+            dev.adb("shell", "am", "force-stop", PACKAGE)
+            home(clear_log=True)
+            restored = dev.wait_for_log(r"APPS_RESTORED (\d+)/(\d+)", 30)
+            step("restored after restart", restored and restored.group(1) == restored.group(2) == "2",
+                 restored.group(0) if restored else "no APPS_RESTORED")
+            before = results_count()
+            ui.tap(rid=f"app:{app_host}")
+            page = wait_for_page(app_url, before, args.timeout)
+            page_checks("page checks (after restart, no invite)", page)
+            ui.screenshot(out / "app-reopened.png")
+            dev.save_log("ui-reopen")
+            stats = tunnel_stats(dev.log())
+            if stats["times"]:
+                info["reopen_connect_ms"] = stats["times"]
+            after = paired_clients(out / "serve-app")
+            step("server: same single paired phone", len(after) == 1 and after == clients,
+                 f"before {clients}, after {after}")
+
+            # 6. Remove both (menu and long-press).
+            home(clear_log=True)
+            ui.tap(rid=f"menu:{app_host}")
+            ui.tap(rid="remove")
+            ui.tap(rid="confirm_remove")
+            ui.wait(rid=f"app:{app_host}", gone=True)
+            ui.tap(rid=f"app:{other_host}", long=True)
+            ui.tap(rid="remove")
+            ui.tap(rid="confirm_remove")
+            ui.wait(rid="empty_state")
+            deadline = time.time() + 10
+            while dev.log().count("APP_REMOVED") < 2 and time.time() < deadline:
+                time.sleep(0.3)
+            step("both removed, list empty", dev.log().count("APP_REMOVED") == 2)
+            step("store empty", store() == [], json.dumps(store()))
+            configs = [json.loads(m) for m in re.findall(r"CONFIGURED (\{.*\})", dev.log())]
+            step("allowlist empty", configs and configs[-1].get("ok") and not allowlist_of(configs[-1]),
+                 json.dumps(configs[-1]["prefs"]) if configs else "no config")
+            ui.screenshot(out / "list-removed.png")
+            dev.save_log("ui-remove")
+        except Exception as e:
+            ui.screenshot(out / "failure.png")
+            dev.save_log("ui-failure")
+            checks.append(check("UI flow", False, str(e)))
+            print(f"  FAIL  {e}")
+
+    passed = sum(c["ok"] for c in checks)
+    print(f"\n{passed}/{len(checks)} UI steps passed. Logs and screenshots in {out}")
+    (out / "results.json").write_text(json.dumps({"mode": "device-ui", "model": model, **info,
+                                                  "checks": checks}, indent=2))
+    return 0 if passed == len(checks) else 1
 
 
 def main():
@@ -600,8 +914,14 @@ def main():
                         help="leave security.warn_submit_secure_to_insecure at its default")
     device.add_argument("--in-app", action="store_true",
                         help="the app runs the proxy and iroh itself; needs --iroh or --paired (Phase 3)")
+    device.add_argument("--ui", action="store_true",
+                        help="drive the app list instead: add, open, restart, remove (Phase 3)")
 
     args = ap.parse_args()
+    if getattr(args, "ui", False):
+        out = (args.out / "device-ui").resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        return run_ui(args, out)
     in_app = getattr(args, "in_app", False)
     if in_app and args.transport == "direct":
         ap.error("--in-app needs --iroh or --paired (the in-app proxy only speaks iroh)")
