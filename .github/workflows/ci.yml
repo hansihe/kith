@@ -100,6 +100,18 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           retention-days: 7
           if-no-files-found: error
+      # The licence notices the APK ships (assets/licenses/) must match its
+      # dependencies: regenerate them and compare with the committed ones.
+      - name: Licence notices up to date
+        run: |
+          nix develop .#licenses -c scripts/update-licenses.sh
+          notices=android/app/src/main/assets/licenses
+          if [ -n "$(git status --porcelain -- "$notices")" ]; then
+            git status --short -- "$notices"
+            git diff --stat -- "$notices"
+            echo "::error::$notices is out of date: run scripts/update-licenses.sh (docs/releasing.md) and commit the result"
+            exit 1
+          fi
 
   # Two clean builds of the APK (about twice the android job), so not on
   # every pull request: on main, where releases are tagged from.

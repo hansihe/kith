@@ -1,5 +1,12 @@
+import groovy.json.JsonOutput
 import java.io.ByteArrayOutputStream
 import javax.inject.Inject
+import javax.xml.parsers.DocumentBuilderFactory
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.result.ResolvedArtifactResult
+import org.gradle.maven.MavenModule
+import org.gradle.maven.MavenPomArtifact
+import org.w3c.dom.Element
 
 plugins {
     alias(libs.plugins.android.application)
@@ -238,5 +245,63 @@ androidComponents {
         variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdk, CargoNdkTask::outputDir)
         variant.sources.kotlin?.addGeneratedSourceDirectory(uniffiBindgen, UniffiBindgenTask::outputDir)
         variant.sources.assets?.addGeneratedSourceDirectory(extensionAssets, ExtensionAssetsTask::outputDir)
+    }
+}
+
+/**
+ * Lists the release APK's Maven dependencies for scripts/update-licenses.sh,
+ * which writes the app's licence notices (assets/licenses/) from it: each
+ * artifact's coordinates and file, and its POM's name, URL, licences
+ * (from the parent POMs if it has none of its own) and source repository.
+ * Not part of the build.
+ */
+tasks.register("licenseReport") {
+    notCompatibleWithConfigurationCache("resolves POMs as it runs")
+    val output = layout.buildDirectory.file("licenses/maven.json")
+    val classpath = configurations.named("releaseRuntimeClasspath")
+    val handler = dependencies
+    outputs.file(output)
+    outputs.upToDateWhen { false }
+    doLast {
+        fun pom(group: String, module: String, version: String): Element? {
+            val file = handler.createArtifactResolutionQuery()
+                .forModule(group, module, version)
+                .withArtifacts(MavenModule::class.java, MavenPomArtifact::class.java)
+                .execute().resolvedComponents
+                .flatMap { it.getArtifacts(MavenPomArtifact::class.java) }
+                .filterIsInstance<ResolvedArtifactResult>()
+                .firstOrNull()?.file ?: return null
+            return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file).documentElement
+        }
+        fun Element.children(name: String): List<Element> =
+            (0 until childNodes.length).map { childNodes.item(it) }.filterIsInstance<Element>().filter { it.tagName == name }
+        fun Element.text(name: String): String? =
+            children(name).firstOrNull()?.textContent?.trim()?.takeIf { it.isNotEmpty() }
+        fun licenses(project: Element): List<Map<String, String?>> {
+            val own = project.children("licenses").flatMap { it.children("license") }
+                .map { mapOf("name" to it.text("name"), "url" to it.text("url")) }
+            if (own.isNotEmpty()) return own
+            val parent = project.children("parent").firstOrNull() ?: return emptyList()
+            return pom(parent.text("groupId")!!, parent.text("artifactId")!!, parent.text("version")!!)
+                ?.let(::licenses).orEmpty()
+        }
+        val entries = classpath.get().incoming.artifacts.artifacts.mapNotNull { artifact ->
+            val id = artifact.id.componentIdentifier as? ModuleComponentIdentifier ?: return@mapNotNull null
+            val project = pom(id.group, id.module, id.version)
+            mapOf(
+                "group" to id.group,
+                "module" to id.module,
+                "version" to id.version,
+                "file" to artifact.file.path,
+                "name" to project?.text("name"),
+                "url" to project?.text("url"),
+                "scm" to project?.children("scm")?.firstOrNull()?.text("url"),
+                "licenses" to project?.let(::licenses).orEmpty(),
+            )
+        }.distinct().sortedBy { "${it["group"]}:${it["module"]}:${it["file"]}" }
+        output.get().asFile.run {
+            parentFile.mkdirs()
+            writeText(JsonOutput.prettyPrint(JsonOutput.toJson(entries)) + "\n")
+        }
     }
 }

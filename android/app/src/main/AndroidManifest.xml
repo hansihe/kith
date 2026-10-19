@@ -53,6 +53,12 @@
             android:documentLaunchMode="intoExisting"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- About Kith: version, licence, source and the open source
+             licences. -->
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false" />
     </application>
 
 </manifest>

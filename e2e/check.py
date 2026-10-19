@@ -31,18 +31,17 @@ Run through the flake so every tool is pinned:
     nix run .#device-check  -- --network
 
 With --ui, the runner drives the app's own UI instead of the page-check
-browser: two `kith serve` servers, apps added through the paste field and
-a kith://add VIEW intent, the page checks in the app window, a restart that
-must reopen the saved app without a new invite, every web dialog answered
-through the native dialogs (/dialogs on the test app; a file upload through
-the debug build's file prompt hook), the window keeping its page when its
-content process is killed (open and in the background) and when the
-process is killed in the background, site
-data persisting and cleared by
-removal (/storage), the offline screen with the server stopped and its
-auto-retry once it is back, the not-paired screen after `kith serve
-remove` and pairing again from it, and removal. Screenshots go to the out
-dir. (Phase 3)
+browser: About Kith and its licence notices, two `kith serve` servers, apps
+added through the paste field and a kith://add VIEW intent, the page checks
+in the app window, a restart that must reopen the saved app without a new
+invite, every web dialog answered through the native dialogs (/dialogs on
+the test app; a file upload through the debug build's file prompt hook), the
+window keeping its page when its content process is killed (open and in the
+background) and when the process is killed in the background, site data
+persisting and cleared by removal (/storage), the offline screen with the
+server stopped and its auto-retry once it is back, the not-paired screen
+after `kith serve remove` and pairing again from it, and removal.
+Screenshots go to the out dir. (Phase 3)
 
 The UI check also covers web app manifests (the test app serves one per
 origin, `POST /manifest`: app keeps the base minimal-ui one, other is
@@ -1660,6 +1659,29 @@ def run_ui(args, out):
             ui.wait(rid="empty_state")
             ui.screenshot(out / "list-empty.png")
             step("empty state", True)
+
+            # 1b. About Kith from the list's menu: version, Kith's licence,
+            # the open source licences and one of their texts.
+            ui.tap(rid="home_menu")
+            ui.tap(rid="menu_about")
+            version = ui.wait(rid="about_version").get("text", "")
+            installed = re.search(r"versionName=(\S+)", dev.adb("shell", "dumpsys", "package", PACKAGE))
+            ui.tap(rid="about_license")
+            mit = ui.wait(text="Permission is hereby granted")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            ui.tap(rid="about_licences")
+            nodes = ui.dump() if ui.wait(text="Android libraries") else None
+            first = next((n for n in nodes or [] if " · Apache-2.0" in n.get("text", "")), None)
+            ui.tap(first)
+            apache = ui.wait(text="Apache License Version 2.0")
+            ui.screenshot(out / "about-licence.png")
+            for _ in range(3):
+                dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+                time.sleep(0.3)
+            ui.wait(rid="empty_state")
+            step("about: version, licence, open source licences",
+                 bool(installed and version == f"Version {installed.group(1)}" and mit and first and apache),
+                 f"{version!r}, installed {installed and installed.group(1)}")
 
             # 2. Add the other app by pasting its link (after a typo).
             ui.tap(rid="add_app")

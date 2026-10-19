@@ -1,0 +1,24 @@
+# cargo-about settings for scripts/update-licenses.sh. Where a crate offers
+# a choice, the first licence of this list that it offers is the one used;
+# a crate with a licence that isn't here fails the script (review it, then
+# add it).
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+# The app's ABIs (android/app/build.gradle.kts).
+targets = ["aarch64-linux-android", "x86_64-linux-android"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# cargo-about's built-in clarifications for crates whose licence files
+# it can't sort out by itself.
+workarounds = ["ring", "rustls"]

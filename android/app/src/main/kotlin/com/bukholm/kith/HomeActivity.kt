@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -127,7 +128,7 @@ class HomeActivity : ComponentActivity() {
 private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
     Scaffold(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
-        topBar = { TopAppBar(title = { Text("Kith") }) },
+        topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu() }) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = model::startPaste,
@@ -166,6 +167,33 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
         null -> {}
     }
     AppDialogHost(model.dialog, dismiss = { model.dialog = null })
+}
+
+/** The list's own menu (⋮ in the bar): About Kith. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun HomeMenu() {
+    val context = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { menu = true }, modifier = Modifier.testTag("home_menu")) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "More")
+        }
+        DropdownMenu(
+            expanded = menu,
+            onDismissRequest = { menu = false },
+            modifier = Modifier.semantics { testTagsAsResourceId = true },
+        ) {
+            DropdownMenuItem(
+                text = { Text("About Kith") },
+                onClick = {
+                    menu = false
+                    context.startActivity(Intent(context, AboutActivity::class.java))
+                },
+                modifier = Modifier.testTag("menu_about"),
+            )
+        }
+    }
 }
 
 @Composable

@@ -20,6 +20,7 @@ over iroh. See [brief.md](brief.md) for the original design,
 | `web/kith.d.ts` | The page-facing API, `window.kith`: types and the contract (states, `change`, `online`/`offline`, what happens to streams). |
 | `e2e/check.py` | Check runner. The test app sits behind two `kith serve` endpoints (`--open`: `dumbpipe listen-tcp`, added by ticket). `desktop` mode: Firefox + real extension, with `kith socks` as the proxy (Phase 1A). `device` mode: the app on a USB phone, running the tunnel itself (Phases 1B and 3). `--ui` drives the app's own screens; `--network` checks the connection status (the app's and `window.kith`) while it breaks the device's network (and restores it). |
 | `android/` | GeckoView 158 app. Gradle builds the Rust library with cargo-ndk, generates the Kotlin bindings, and bundles `extension/` into assets. |
+| `scripts/` | `check-reproducible.sh` (docs/releasing.md); `update-licenses.sh` regenerates the APK's licence notices (`android/app/src/main/assets/licenses/`, shown under About Kith) from `scripts/licenses/`. |
 | `design/` | The logo: `logo.py` writes `kith-icon.svg`, `kith-mark.svg` and the Android launcher icon layers (run `python3 design/logo.py` after changing it). |
 
 ## Serving an app

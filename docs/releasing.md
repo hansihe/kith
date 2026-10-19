@@ -12,6 +12,8 @@ the draft.
 1. In `android/app/build.gradle.kts`, set `versionName` to the new version and
    increase `versionCode` by one (Android refuses to update to a lower or
    equal `versionCode`). Both stay plain literals there.
+   If dependencies changed since the last release, the licence notices
+   must be up to date (CI checks; see [Licence notices](#licence-notices)).
 2. Commit, and push to `main`. Wait for CI, including the reproducibility
    check.
 3. Tag that commit and push the tag:
@@ -27,6 +29,34 @@ the draft.
 If the tag doesn't match `versionName`, or a signing secret is missing, the
 workflow fails before building. Delete the tag (`git push --delete origin
 v0.2.0; git tag -d v0.2.0`), fix it and tag again.
+
+## Licence notices
+
+The APK carries the licences and notices of everything it's built from, in
+`android/app/src/main/assets/licenses/` (About Kith → Open source licences):
+the Rust crates compiled into the tunnel library for the Android targets
+and the Rust standard library, the release build's Maven dependencies (and
+the open source parts the Google Play services libraries list), JNA's
+libffi, and Kith's own licence. GeckoView's own third-party licences are
+in GeckoView itself (About Kith → Browser engine licences, `about:license`).
+
+They're generated and committed, so the build needs nothing extra. When
+dependencies change (`Cargo.lock`, `android/gradle/libs.versions.toml`, the
+Rust toolchain), regenerate them and commit the result; CI fails while
+they're out of date:
+
+```sh
+nix develop .#licenses -c scripts/update-licenses.sh
+```
+
+It uses cargo-about (`scripts/licenses/about.toml`: the accepted licences,
+in order of preference), the `licenseReport` Gradle task (POMs) and
+`scripts/licenses/generate.py`. A licence it doesn't know fails it: check
+what the new dependency requires, then add the licence there. Code a crate
+took from elsewhere is found by file name (NOTICE, third-party and nested
+licence files) or listed in `CRATE_FILES`; components built into a Maven
+artifact (libffi in JNA) are in `BUNDLED`, with their texts in
+`scripts/licenses/`: check those when the dependency's version changes.
 
 ## The release key
 

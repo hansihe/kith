@@ -1,0 +1,3912 @@
+{
+ "app": {
+  "name": "Kith",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/hansihe/kith",
+  "source": "https://github.com/hansihe/kith",
+  "texts": [
+   "Kith-MIT",
+   "Apache-2.0"
+  ]
+ },
+ "sections": [
+  {
+   "title": "Android libraries",
+   "components": [
+    {
+     "name": "Activity",
+     "version": "1.13.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.activity:activity",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Activity Compose",
+     "version": "1.13.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.activity:activity-compose",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Activity Kotlin Extensions",
+     "version": "1.13.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/activity#1.13.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.activity:activity-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android App Startup Runtime",
+     "version": "1.1.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/startup#1.1.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.startup:startup-runtime",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Arch-Common",
+     "version": "2.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/arch-core#2.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.arch.core:core-common",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Arch-Runtime",
+     "version": "2.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/arch-core#2.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.arch.core:core-runtime",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Graphics Path",
+     "version": "1.0.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/graphics#1.0.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.graphics:graphics-path",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support ExifInterface",
+     "version": "1.3.6",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/exifinterface#1.3.6",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.exifinterface:exifinterface",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support Library Custom View",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "http://developer.android.com/tools/extras/support-library.html",
+     "source": "http://source.android.com",
+     "artifact": "androidx.customview:customview",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support Library fragment",
+     "version": "1.1.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx",
+     "source": "http://source.android.com",
+     "artifact": "androidx.fragment:fragment",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support Library Interpolators",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "http://developer.android.com/tools/extras/support-library.html",
+     "source": "http://source.android.com",
+     "artifact": "androidx.interpolator:interpolator",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support Library loader",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "http://developer.android.com/tools/extras/support-library.html",
+     "source": "http://source.android.com",
+     "artifact": "androidx.loader:loader",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Support Library View Pager",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "http://developer.android.com/tools/extras/support-library.html",
+     "source": "http://source.android.com",
+     "artifact": "androidx.viewpager:viewpager",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Android Tracing",
+     "version": "1.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/tracing#1.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.tracing:tracing",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "AndroidX Autofill",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx",
+     "source": "http://source.android.com",
+     "artifact": "androidx.autofill:autofill",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "androidx.core:core-viewtree",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/core#1.0.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.core:core-viewtree",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "androidx.customview:poolingcontainer",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/customview#1.0.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.customview:customview-poolingcontainer",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Annotation",
+     "version": "1.10.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/annotation#1.10.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.annotation:annotation-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "collections",
+     "version": "1.6.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/collection#1.6.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.collection:collection-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Collections Kotlin Extensions",
+     "version": "1.6.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/collection#1.6.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.collection:collection-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Animation",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-animation#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.animation:animation-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Animation Core",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-animation#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.animation:animation-core-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Foundation",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-foundation#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.foundation:foundation-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Geometry",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-geometry-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Graphics",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-graphics-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Layouts",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-foundation#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.foundation:foundation-layout-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Material Icons Core",
+     "version": "1.7.8",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-material#1.7.8",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.material:material-icons-core-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Material Ripple",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-material#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.material:material-ripple-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Material3 Components",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-material3#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.material3:material3-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Runtime",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-runtime#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.runtime:runtime-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Runtime Annotation",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-runtime#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.runtime:runtime-annotation-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Runtime Retain",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-runtime#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.runtime:runtime-retain-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Saveable",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-runtime#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.runtime:runtime-saveable-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose UI",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose UI Text",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-text-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Unit",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-unit-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Compose Util",
+     "version": "1.12.1",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/compose-ui#1.12.1",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.compose.ui:ui-util-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Core",
+     "version": "1.19.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/core#1.19.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.core:core",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Core Kotlin Extensions",
+     "version": "1.19.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/core#1.19.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.core:core-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Emoji2",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/emoji2#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.emoji2:emoji2",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Experimental annotation",
+     "version": "1.6.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/annotation#1.6.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.annotation:annotation-experimental",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Futures",
+     "version": "1.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/concurrent#1.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.concurrent:concurrent-futures",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "GeckoView",
+     "version": "158.0.20261007201254",
+     "license": "MPL-2.0",
+     "url": "https://geckoview.dev",
+     "source": "https://hg.mozilla.org/releases/mozilla-release/rev/eb9a6e3a736802c8e080a76c44dc81f409d99d54",
+     "artifact": "org.mozilla.geckoview:geckoview",
+     "note": "The browser engine: Firefox's, as a library. It includes many third-party libraries under their own licences, some of them under the LGPL; their notices are in the engine itself, under About Kith → Browser engine licences (about:license). The source code of this version, those libraries included, is at the source link.",
+     "texts": [
+      "MPL-2.0"
+     ]
+    },
+    {
+     "name": "Guava InternalFutureFailureAccess and InternalFutures",
+     "version": "1.0.2",
+     "license": "Apache-2.0",
+     "artifact": "com.google.guava:failureaccess",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Guava ListenableFuture only",
+     "version": "9999.0-empty-to-avoid-conflict-with-guava",
+     "license": "Apache-2.0",
+     "artifact": "com.google.guava:listenablefuture",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Guava: Google Core Libraries for Java",
+     "version": "33.3.1-android",
+     "license": "Apache-2.0",
+     "url": "https://github.com/google/guava",
+     "source": "https://github.com/google/guava",
+     "artifact": "com.google.guava:guava",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Java Native Access",
+     "version": "5.19.1",
+     "license": "LGPL-2.1-or-later OR Apache-2.0",
+     "url": "https://github.com/java-native-access/jna",
+     "source": "https://github.com/java-native-access/jna",
+     "artifact": "net.java.dev.jna:jna",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "JetBrains Java Annotations",
+     "version": "23.0.0",
+     "license": "Apache-2.0",
+     "url": "https://github.com/JetBrains/java-annotations",
+     "source": "https://github.com/JetBrains/java-annotations",
+     "artifact": "org.jetbrains:annotations",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "JSpecify annotations",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "http://jspecify.org/",
+     "source": "https://github.com/jspecify/jspecify/",
+     "artifact": "org.jspecify:jspecify",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Kotlin Stdlib",
+     "version": "2.4.21",
+     "license": "Apache-2.0",
+     "url": "https://kotlinlang.org/",
+     "source": "https://github.com/JetBrains/kotlin",
+     "artifact": "org.jetbrains.kotlin:kotlin-stdlib",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Kotlin Stdlib Jdk7",
+     "version": "1.9.0",
+     "license": "Apache-2.0",
+     "url": "https://kotlinlang.org/",
+     "source": "https://github.com/JetBrains/kotlin",
+     "artifact": "org.jetbrains.kotlin:kotlin-stdlib-jdk7",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "kotlinx-coroutines-android",
+     "version": "1.11.0",
+     "license": "Apache-2.0",
+     "url": "https://github.com/Kotlin/kotlinx.coroutines",
+     "source": "https://github.com/Kotlin/kotlinx.coroutines",
+     "artifact": "org.jetbrains.kotlinx:kotlinx-coroutines-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "kotlinx-coroutines-core",
+     "version": "1.11.0",
+     "license": "Apache-2.0",
+     "url": "https://github.com/Kotlin/kotlinx.coroutines",
+     "source": "https://github.com/Kotlin/kotlinx.coroutines",
+     "artifact": "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "kotlinx-serialization-core",
+     "version": "1.7.3",
+     "license": "Apache-2.0",
+     "url": "https://github.com/Kotlin/kotlinx.serialization",
+     "source": "https://github.com/Kotlin/kotlinx.serialization",
+     "artifact": "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "libffi (in JNA's native library)",
+     "license": "MIT",
+     "url": "https://sourceware.org/libffi/",
+     "source": "https://github.com/java-native-access/jna/tree/5.19.1/native/libffi",
+     "note": "Built into Java Native Access 5.19.1.",
+     "texts": [
+      "MIT-libffi"
+     ]
+    },
+    {
+     "name": "Lifecycle Kotlin Extensions",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-runtime-ktx-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle LiveData",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-livedata",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle LiveData Core",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-livedata-core",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle Process",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-process",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle Runtime",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-runtime-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle Runtime Compose",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-runtime-compose-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle ViewModel",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-viewmodel-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle ViewModel",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-viewmodel",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle ViewModel Compose",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-viewmodel-compose-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle ViewModel Kotlin Extensions",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-viewmodel-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle ViewModel with SavedState",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-viewmodel-savedstate-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle-Common",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-common-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle-Common for Java 8",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-common-java8",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "LiveData Core Kotlin Extensions",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-livedata-core-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 common module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-common",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 Container module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-container",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 database module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-database",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 DataSource module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-datasource",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 decoder module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-decoder",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 ExoPlayer HLS module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-exoplayer-hls",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 ExoPlayer module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-exoplayer",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Media3 Extractor module",
+     "version": "1.11.1",
+     "license": "Apache-2.0",
+     "source": "https://github.com/androidx/media",
+     "artifact": "androidx.media3:media3-extractor",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Navigation Event",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/navigationevent#1.0.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.navigationevent:navigationevent-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "NavigationEvent Compose",
+     "version": "1.0.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/navigationevent#1.0.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.navigationevent:navigationevent-compose-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "play-services-base",
+     "version": "18.7.2",
+     "license": "Android Software Development Kit License",
+     "url": "https://developer.android.com/studio/terms.html",
+     "artifact": "com.google.android.gms:play-services-base",
+     "note": "Google's client library for Google Play services, which GeckoView uses for Web Authentication. Not open source; the open source code it includes is listed under \"In Google Play services\"."
+    },
+    {
+     "name": "play-services-basement",
+     "version": "18.9.0",
+     "license": "Android Software Development Kit License",
+     "url": "https://developer.android.com/studio/terms.html",
+     "artifact": "com.google.android.gms:play-services-basement",
+     "note": "Google's client library for Google Play services, which GeckoView uses for Web Authentication. Not open source; the open source code it includes is listed under \"In Google Play services\"."
+    },
+    {
+     "name": "play-services-fido",
+     "version": "21.3.1",
+     "license": "Android Software Development Kit License",
+     "url": "https://developer.android.com/studio/terms.html",
+     "artifact": "com.google.android.gms:play-services-fido",
+     "note": "Google's client library for Google Play services, which GeckoView uses for Web Authentication. Not open source; the open source code it includes is listed under \"In Google Play services\"."
+    },
+    {
+     "name": "play-services-tasks",
+     "version": "18.3.2",
+     "license": "Android Software Development Kit License",
+     "url": "https://developer.android.com/studio/terms.html",
+     "artifact": "com.google.android.gms:play-services-tasks",
+     "note": "Google's client library for Google Play services, which GeckoView uses for Web Authentication. Not open source; the open source code it includes is listed under \"In Google Play services\"."
+    },
+    {
+     "name": "Profile Installer",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/profileinstaller#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.profileinstaller:profileinstaller",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Saved State",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/savedstate#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.savedstate:savedstate-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Saved State Compose",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/savedstate#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.savedstate:savedstate-compose-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "SavedState Kotlin Extensions",
+     "version": "1.4.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/savedstate#1.4.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.savedstate:savedstate-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "SnakeYAML",
+     "version": "2.2",
+     "license": "Apache-2.0",
+     "url": "https://bitbucket.org/snakeyaml/snakeyaml",
+     "source": "https://bitbucket.org/snakeyaml/snakeyaml/src",
+     "artifact": "org.yaml:snakeyaml",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "VersionedParcelable",
+     "version": "1.1.1",
+     "license": "Apache-2.0",
+     "url": "http://developer.android.com/tools/extras/support-library.html",
+     "source": "http://source.android.com",
+     "artifact": "androidx.versionedparcelable:versionedparcelable",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "WindowManager",
+     "version": "1.5.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/window#1.5.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.window:window",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "WindowManager Core",
+     "version": "1.5.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/window#1.5.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.window:window-core-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    }
+   ]
+  },
+  {
+   "title": "Rust crates (the tunnel)",
+   "components": [
+    {
+     "name": "addr2line",
+     "version": "0.27.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/gimli-rs/addr2line",
+     "source": "https://crates.io/crates/addr2line/0.27.1",
+     "texts": [
+      "MIT-addr2line"
+     ]
+    },
+    {
+     "name": "adler2",
+     "version": "2.0.1",
+     "license": "0BSD OR MIT OR Apache-2.0",
+     "url": "https://github.com/oyvindln/adler2",
+     "source": "https://crates.io/crates/adler2/2.0.1",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "aead",
+     "version": "0.5.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/aead/0.5.2",
+     "texts": [
+      "MIT-aead"
+     ]
+    },
+    {
+     "name": "aes",
+     "version": "0.8.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/block-ciphers",
+     "source": "https://crates.io/crates/aes/0.8.4",
+     "texts": [
+      "MIT-aes"
+     ]
+    },
+    {
+     "name": "aes-gcm",
+     "version": "0.10.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/AEADs",
+     "source": "https://crates.io/crates/aes-gcm/0.10.3",
+     "texts": [
+      "MIT-aes-gcm"
+     ]
+    },
+    {
+     "name": "anyhow",
+     "version": "1.0.104",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/dtolnay/anyhow",
+     "source": "https://crates.io/crates/anyhow/1.0.104",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "arc-swap",
+     "version": "1.9.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/vorner/arc-swap",
+     "source": "https://crates.io/crates/arc-swap/1.9.3",
+     "texts": [
+      "MIT-arc-swap"
+     ]
+    },
+    {
+     "name": "arrayvec",
+     "version": "0.7.8",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/bluss/arrayvec",
+     "source": "https://crates.io/crates/arrayvec/0.7.8",
+     "texts": [
+      "MIT-arrayvec"
+     ]
+    },
+    {
+     "name": "atomic-waker",
+     "version": "1.1.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/smol-rs/atomic-waker",
+     "source": "https://crates.io/crates/atomic-waker/1.1.2",
+     "texts": [
+      "MIT-adler2",
+      "atomic-waker-LICENSE-THIRD-PARTY"
+     ]
+    },
+    {
+     "name": "attohttpc",
+     "version": "0.30.1",
+     "license": "MPL-2.0",
+     "url": "https://github.com/sbstp/attohttpc",
+     "source": "https://crates.io/crates/attohttpc/0.30.1",
+     "texts": [
+      "MPL-2.0-attohttpc"
+     ]
+    },
+    {
+     "name": "backon",
+     "version": "1.6.0",
+     "license": "Apache-2.0",
+     "url": "https://github.com/Xuanwo/backon",
+     "source": "https://crates.io/crates/backon/1.6.0",
+     "texts": [
+      "Apache-2.0-backon"
+     ]
+    },
+    {
+     "name": "base16ct",
+     "version": "1.0.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/base16ct/1.0.0",
+     "texts": [
+      "MIT-base16ct"
+     ]
+    },
+    {
+     "name": "base64",
+     "version": "0.22.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/marshallpierce/rust-base64",
+     "source": "https://crates.io/crates/base64/0.22.1",
+     "texts": [
+      "MIT-base64"
+     ]
+    },
+    {
+     "name": "base64",
+     "version": "0.23.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/marshallpierce/rust-base64",
+     "source": "https://crates.io/crates/base64/0.23.1",
+     "texts": [
+      "MIT-base64-2"
+     ]
+    },
+    {
+     "name": "base64ct",
+     "version": "1.8.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/base64ct/1.8.3",
+     "texts": [
+      "MIT-base64ct"
+     ]
+    },
+    {
+     "name": "bitflags",
+     "version": "2.13.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/bitflags/bitflags",
+     "source": "https://crates.io/crates/bitflags/2.13.2",
+     "texts": [
+      "MIT-bitflags"
+     ]
+    },
+    {
+     "name": "blake3",
+     "version": "1.8.7",
+     "license": "CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception",
+     "url": "https://github.com/BLAKE3-team/BLAKE3",
+     "source": "https://crates.io/crates/blake3/1.8.7",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "block-buffer",
+     "version": "0.12.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/block-buffer/0.12.1",
+     "texts": [
+      "MIT-block-buffer"
+     ]
+    },
+    {
+     "name": "byteorder",
+     "version": "1.5.0",
+     "license": "Unlicense OR MIT",
+     "url": "https://github.com/BurntSushi/byteorder",
+     "source": "https://crates.io/crates/byteorder/1.5.0",
+     "texts": [
+      "MIT-byteorder"
+     ]
+    },
+    {
+     "name": "bytes",
+     "version": "1.12.1",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/bytes",
+     "source": "https://crates.io/crates/bytes/1.12.1",
+     "texts": [
+      "MIT-bytes"
+     ]
+    },
+    {
+     "name": "camino",
+     "version": "1.2.6",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/camino-rs/camino",
+     "source": "https://crates.io/crates/camino/1.2.6",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "cargo-platform",
+     "version": "0.3.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/cargo",
+     "source": "https://crates.io/crates/cargo-platform/0.3.3",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "cargo_metadata",
+     "version": "0.23.1",
+     "license": "MIT",
+     "url": "https://github.com/oli-obk/cargo_metadata",
+     "source": "https://crates.io/crates/cargo_metadata/0.23.1",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "cesu8",
+     "version": "1.1.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/emk/cesu8-rs",
+     "source": "https://crates.io/crates/cesu8/1.1.0",
+     "texts": [
+      "MIT",
+      "cesu8-COPYRIGHT-RUST"
+     ]
+    },
+    {
+     "name": "cfg-if",
+     "version": "1.0.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/cfg-if",
+     "source": "https://crates.io/crates/cfg-if/1.0.4",
+     "texts": [
+      "MIT-cfg-if"
+     ]
+    },
+    {
+     "name": "cfg-if",
+     "version": "1.0.5",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/cfg-if",
+     "source": "https://crates.io/crates/cfg-if/1.0.5",
+     "texts": [
+      "MIT-cfg-if"
+     ]
+    },
+    {
+     "name": "chacha20",
+     "version": "0.10.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/stream-ciphers",
+     "source": "https://crates.io/crates/chacha20/0.10.2",
+     "texts": [
+      "MIT-chacha20"
+     ]
+    },
+    {
+     "name": "cipher",
+     "version": "0.4.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/cipher/0.4.4",
+     "texts": [
+      "MIT-cipher"
+     ]
+    },
+    {
+     "name": "cmov",
+     "version": "0.5.4",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/cmov/0.5.4",
+     "texts": [
+      "MIT-cmov"
+     ]
+    },
+    {
+     "name": "cobs",
+     "version": "0.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jamesmunns/cobs.rs",
+     "source": "https://crates.io/crates/cobs/0.3.0",
+     "texts": [
+      "MIT-cobs"
+     ]
+    },
+    {
+     "name": "combine",
+     "version": "4.6.9",
+     "license": "MIT",
+     "url": "https://github.com/Marwes/combine",
+     "source": "https://crates.io/crates/combine/4.6.9",
+     "texts": [
+      "MIT-combine"
+     ]
+    },
+    {
+     "name": "const-oid",
+     "version": "0.10.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/const-oid/0.10.2",
+     "texts": [
+      "MIT-const-oid"
+     ]
+    },
+    {
+     "name": "constant_time_eq",
+     "version": "0.4.2",
+     "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+     "url": "https://github.com/cesarb/constant_time_eq",
+     "source": "https://crates.io/crates/constant_time_eq/0.4.2",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "cordyceps",
+     "version": "0.3.5",
+     "license": "MIT",
+     "url": "https://github.com/hawkw/mycelium",
+     "source": "https://crates.io/crates/cordyceps/0.3.5",
+     "texts": [
+      "MIT-cordyceps"
+     ]
+    },
+    {
+     "name": "cpufeatures",
+     "version": "0.2.17",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/cpufeatures/0.2.17",
+     "texts": [
+      "MIT-cpufeatures"
+     ]
+    },
+    {
+     "name": "cpufeatures",
+     "version": "0.3.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/cpufeatures/0.3.1",
+     "texts": [
+      "MIT-const-oid"
+     ]
+    },
+    {
+     "name": "crypto-common",
+     "version": "0.1.7",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/crypto-common/0.1.7",
+     "texts": [
+      "MIT-crypto-common"
+     ]
+    },
+    {
+     "name": "crypto-common",
+     "version": "0.2.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/crypto-common/0.2.2",
+     "texts": [
+      "MIT-crypto-common-2"
+     ]
+    },
+    {
+     "name": "ctr",
+     "version": "0.9.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/block-modes",
+     "source": "https://crates.io/crates/ctr/0.9.2",
+     "texts": [
+      "MIT-ctr"
+     ]
+    },
+    {
+     "name": "ctutils",
+     "version": "0.4.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/ctutils/0.4.3",
+     "texts": [
+      "MIT-ctutils"
+     ]
+    },
+    {
+     "name": "curve25519-dalek",
+     "version": "5.0.0",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/curve25519-dalek",
+     "source": "https://crates.io/crates/curve25519-dalek/5.0.0",
+     "texts": [
+      "BSD-3-Clause-curve25519-dalek"
+     ]
+    },
+    {
+     "name": "data-encoding",
+     "version": "2.11.1",
+     "license": "MIT",
+     "url": "https://github.com/ia0/data-encoding",
+     "source": "https://crates.io/crates/data-encoding/2.11.1",
+     "texts": [
+      "MIT-data-encoding"
+     ]
+    },
+    {
+     "name": "data-encoding-macro",
+     "version": "0.1.21",
+     "license": "MIT",
+     "url": "https://github.com/ia0/data-encoding",
+     "source": "https://crates.io/crates/data-encoding-macro/0.1.21",
+     "texts": [
+      "MIT-data-encoding"
+     ]
+    },
+    {
+     "name": "der",
+     "version": "0.8.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/der/0.8.2",
+     "texts": [
+      "MIT-const-oid"
+     ]
+    },
+    {
+     "name": "deranged",
+     "version": "0.5.9",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jhpratt/deranged",
+     "source": "https://crates.io/crates/deranged/0.5.9",
+     "texts": [
+      "MIT-deranged"
+     ]
+    },
+    {
+     "name": "derive_more",
+     "version": "2.1.1",
+     "license": "MIT",
+     "url": "https://github.com/JelteF/derive_more",
+     "source": "https://crates.io/crates/derive_more/2.1.1",
+     "texts": [
+      "MIT-derive_more"
+     ]
+    },
+    {
+     "name": "diatomic-waker",
+     "version": "0.2.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/asynchronics/diatomic-waker",
+     "source": "https://crates.io/crates/diatomic-waker/0.2.3",
+     "texts": [
+      "MIT-diatomic-waker"
+     ]
+    },
+    {
+     "name": "digest",
+     "version": "0.11.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/digest/0.11.3",
+     "texts": [
+      "MIT-digest"
+     ]
+    },
+    {
+     "name": "dlopen2",
+     "version": "0.8.2",
+     "license": "MIT",
+     "url": "https://github.com/OpenByteDev/dlopen2",
+     "source": "https://crates.io/crates/dlopen2/0.8.2",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "ed25519",
+     "version": "3.0.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/signatures",
+     "source": "https://crates.io/crates/ed25519/3.0.0",
+     "texts": [
+      "MIT-ed25519"
+     ]
+    },
+    {
+     "name": "ed25519-dalek",
+     "version": "3.0.0",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/dalek-cryptography/curve25519-dalek/tree/main/ed25519-dalek",
+     "source": "https://crates.io/crates/ed25519-dalek/3.0.0",
+     "texts": [
+      "BSD-3-Clause-ed25519-dalek"
+     ]
+    },
+    {
+     "name": "equivalent",
+     "version": "1.0.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/indexmap-rs/equivalent",
+     "source": "https://crates.io/crates/equivalent/1.0.3",
+     "texts": [
+      "MIT-equivalent"
+     ]
+    },
+    {
+     "name": "errno",
+     "version": "0.3.14",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/lambda-fairy/rust-errno",
+     "source": "https://crates.io/crates/errno/0.3.14",
+     "texts": [
+      "MIT-errno"
+     ]
+    },
+    {
+     "name": "fastrand",
+     "version": "2.5.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/smol-rs/fastrand",
+     "source": "https://crates.io/crates/fastrand/2.5.0",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "fnv",
+     "version": "1.0.7",
+     "license": "Apache-2.0  OR  MIT",
+     "url": "https://github.com/servo/rust-fnv",
+     "source": "https://crates.io/crates/fnv/1.0.7",
+     "texts": [
+      "MIT-fnv"
+     ]
+    },
+    {
+     "name": "foldhash",
+     "version": "0.2.0",
+     "license": "Zlib",
+     "url": "https://github.com/orlp/foldhash",
+     "source": "https://crates.io/crates/foldhash/0.2.0",
+     "texts": [
+      "Zlib-foldhash"
+     ]
+    },
+    {
+     "name": "form_urlencoded",
+     "version": "1.2.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-url",
+     "source": "https://crates.io/crates/form_urlencoded/1.2.2",
+     "texts": [
+      "MIT-form_urlencoded"
+     ]
+    },
+    {
+     "name": "futures",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-buffered",
+     "version": "0.2.13",
+     "license": "MIT",
+     "url": "https://github.com/conradludgate/futures-buffered",
+     "source": "https://crates.io/crates/futures-buffered/0.2.13",
+     "texts": [
+      "MIT-futures-buffered"
+     ]
+    },
+    {
+     "name": "futures-channel",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-channel/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-core",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-core/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-executor",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-executor/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-io",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-io/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-lite",
+     "version": "2.6.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/smol-rs/futures-lite",
+     "source": "https://crates.io/crates/futures-lite/2.6.1",
+     "texts": [
+      "MIT-adler2",
+      "atomic-waker-LICENSE-THIRD-PARTY"
+     ]
+    },
+    {
+     "name": "futures-sink",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-sink/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-task",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-task/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "futures-util",
+     "version": "0.3.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/futures-rs",
+     "source": "https://crates.io/crates/futures-util/0.3.34",
+     "texts": [
+      "MIT-futures"
+     ]
+    },
+    {
+     "name": "generic-array",
+     "version": "0.14.7",
+     "license": "MIT",
+     "url": "https://github.com/fizyk20/generic-array.git",
+     "source": "https://crates.io/crates/generic-array/0.14.7",
+     "texts": [
+      "MIT-generic-array"
+     ]
+    },
+    {
+     "name": "getrandom",
+     "version": "0.2.17",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-random/getrandom",
+     "source": "https://crates.io/crates/getrandom/0.2.17",
+     "texts": [
+      "MIT-getrandom"
+     ]
+    },
+    {
+     "name": "getrandom",
+     "version": "0.4.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-random/getrandom",
+     "source": "https://crates.io/crates/getrandom/0.4.3",
+     "texts": [
+      "MIT-getrandom-2"
+     ]
+    },
+    {
+     "name": "ghash",
+     "version": "0.5.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/universal-hashes",
+     "source": "https://crates.io/crates/ghash/0.5.1",
+     "texts": [
+      "MIT-ghash"
+     ]
+    },
+    {
+     "name": "gimli",
+     "version": "0.34.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/gimli-rs/gimli",
+     "source": "https://crates.io/crates/gimli/0.34.0",
+     "texts": [
+      "MIT-gimli"
+     ]
+    },
+    {
+     "name": "h2",
+     "version": "0.4.19",
+     "license": "MIT",
+     "url": "https://github.com/hyperium/h2",
+     "source": "https://crates.io/crates/h2/0.4.19",
+     "texts": [
+      "MIT-h2"
+     ]
+    },
+    {
+     "name": "hash32",
+     "version": "0.2.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/japaric/hash32",
+     "source": "https://crates.io/crates/hash32/0.2.1",
+     "texts": [
+      "MIT-hash32"
+     ]
+    },
+    {
+     "name": "hashbrown",
+     "version": "0.17.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/hashbrown",
+     "source": "https://crates.io/crates/hashbrown/0.17.1",
+     "texts": [
+      "MIT-hashbrown"
+     ]
+    },
+    {
+     "name": "heapless",
+     "version": "0.7.17",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/japaric/heapless",
+     "source": "https://crates.io/crates/heapless/0.7.17",
+     "texts": [
+      "MIT-heapless"
+     ]
+    },
+    {
+     "name": "heck",
+     "version": "0.5.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/withoutboats/heck",
+     "source": "https://crates.io/crates/heck/0.5.0",
+     "texts": [
+      "MIT-gimli"
+     ]
+    },
+    {
+     "name": "http",
+     "version": "1.5.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/hyperium/http",
+     "source": "https://crates.io/crates/http/1.5.0",
+     "texts": [
+      "MIT-http"
+     ]
+    },
+    {
+     "name": "http-body",
+     "version": "1.1.0",
+     "license": "MIT",
+     "url": "https://github.com/hyperium/http-body",
+     "source": "https://crates.io/crates/http-body/1.1.0",
+     "texts": [
+      "MIT-http-body"
+     ]
+    },
+    {
+     "name": "http-body-util",
+     "version": "0.1.5",
+     "license": "MIT",
+     "url": "https://github.com/hyperium/http-body",
+     "source": "https://crates.io/crates/http-body-util/0.1.5",
+     "texts": [
+      "MIT-http-body"
+     ]
+    },
+    {
+     "name": "httparse",
+     "version": "1.10.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/seanmonstar/httparse",
+     "source": "https://crates.io/crates/httparse/1.10.1",
+     "texts": [
+      "MIT-httparse"
+     ]
+    },
+    {
+     "name": "httpdate",
+     "version": "1.0.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/pyfisch/httpdate",
+     "source": "https://crates.io/crates/httpdate/1.0.3",
+     "texts": [
+      "MIT-httpdate"
+     ]
+    },
+    {
+     "name": "hybrid-array",
+     "version": "0.4.15",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/hybrid-array",
+     "source": "https://crates.io/crates/hybrid-array/0.4.15",
+     "texts": [
+      "MIT-cmov"
+     ]
+    },
+    {
+     "name": "hyper",
+     "version": "1.12.0",
+     "license": "MIT",
+     "url": "https://github.com/hyperium/hyper",
+     "source": "https://crates.io/crates/hyper/1.12.0",
+     "texts": [
+      "MIT-hyper"
+     ]
+    },
+    {
+     "name": "hyper-rustls",
+     "version": "0.27.10",
+     "license": "Apache-2.0 OR ISC OR MIT",
+     "url": "https://github.com/rustls/hyper-rustls",
+     "source": "https://crates.io/crates/hyper-rustls/0.27.10",
+     "texts": [
+      "MIT-hyper-rustls"
+     ]
+    },
+    {
+     "name": "hyper-util",
+     "version": "0.1.21",
+     "license": "MIT",
+     "url": "https://github.com/hyperium/hyper-util",
+     "source": "https://crates.io/crates/hyper-util/0.1.21",
+     "texts": [
+      "MIT-hyper-util"
+     ]
+    },
+    {
+     "name": "icu_collections",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_collections/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_locale_core",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_locale_core/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_normalizer",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_normalizer/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_normalizer_data",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_normalizer_data/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_properties",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_properties/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_properties_data",
+     "version": "2.3.0",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_properties_data/2.3.0",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "icu_provider",
+     "version": "2.3.1",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/icu_provider/2.3.1",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "identity-hash",
+     "version": "0.1.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/offsetting/identity-hash",
+     "source": "https://crates.io/crates/identity-hash/0.1.0",
+     "texts": [
+      "MIT-identity-hash"
+     ]
+    },
+    {
+     "name": "idna",
+     "version": "1.1.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-url/",
+     "source": "https://crates.io/crates/idna/1.1.0",
+     "texts": [
+      "MIT-idna"
+     ]
+    },
+    {
+     "name": "idna_adapter",
+     "version": "1.2.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/hsivonen/idna_adapter",
+     "source": "https://crates.io/crates/idna_adapter/1.2.2",
+     "texts": [
+      "MIT-idna_adapter"
+     ]
+    },
+    {
+     "name": "igd-next",
+     "version": "0.17.1",
+     "license": "MIT",
+     "url": "https://github.com/dariusc93/rust-igd",
+     "source": "https://crates.io/crates/igd-next/0.17.1",
+     "texts": [
+      "MIT-igd-next"
+     ]
+    },
+    {
+     "name": "indexmap",
+     "version": "2.14.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/indexmap-rs/indexmap",
+     "source": "https://crates.io/crates/indexmap/2.14.2",
+     "texts": [
+      "MIT-indexmap"
+     ]
+    },
+    {
+     "name": "inout",
+     "version": "0.1.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/inout/0.1.4",
+     "texts": [
+      "MIT-inout"
+     ]
+    },
+    {
+     "name": "ipnet",
+     "version": "2.12.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/krisprice/ipnet",
+     "source": "https://crates.io/crates/ipnet/2.12.2",
+     "texts": [
+      "MIT-ipnet"
+     ]
+    },
+    {
+     "name": "iroh",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/iroh/1.3.0",
+     "texts": [
+      "MIT",
+      "iroh-LICENSE-BSD3"
+     ]
+    },
+    {
+     "name": "iroh-base",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/iroh-base/1.3.0",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "iroh-dns",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/iroh-dns/1.3.0",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "iroh-metrics",
+     "version": "1.0.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh-metrics",
+     "source": "https://crates.io/crates/iroh-metrics/1.0.2",
+     "texts": [
+      "MIT-iroh-metrics"
+     ]
+    },
+    {
+     "name": "iroh-relay",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/iroh-relay/1.3.0",
+     "texts": [
+      "MIT",
+      "iroh-relay-LICENSE-BSD3"
+     ]
+    },
+    {
+     "name": "iroh-tickets",
+     "version": "1.0.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh-tickets",
+     "source": "https://crates.io/crates/iroh-tickets/1.0.0",
+     "texts": [
+      "MIT-iroh-metrics"
+     ]
+    },
+    {
+     "name": "itoa",
+     "version": "1.0.18",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/dtolnay/itoa",
+     "source": "https://crates.io/crates/itoa/1.0.18",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "jni",
+     "version": "0.21.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jni-rs/jni-rs",
+     "source": "https://crates.io/crates/jni/0.21.1",
+     "texts": [
+      "MIT-jni"
+     ]
+    },
+    {
+     "name": "jni",
+     "version": "0.22.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jni-rs/jni-rs",
+     "source": "https://crates.io/crates/jni/0.22.4",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "jni-sys",
+     "version": "0.3.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jni-rs/jni-sys",
+     "source": "https://crates.io/crates/jni-sys/0.3.1",
+     "texts": [
+      "MIT-jni-sys"
+     ]
+    },
+    {
+     "name": "jni-sys",
+     "version": "0.4.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jni-rs/jni-sys",
+     "source": "https://crates.io/crates/jni-sys/0.4.1",
+     "texts": [
+      "MIT-jni-sys"
+     ]
+    },
+    {
+     "name": "lazy_static",
+     "version": "1.5.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang-nursery/lazy-static.rs",
+     "source": "https://crates.io/crates/lazy_static/1.5.1",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "libc",
+     "version": "0.2.189",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/libc",
+     "source": "https://crates.io/crates/libc/0.2.189",
+     "texts": [
+      "MIT-libc"
+     ]
+    },
+    {
+     "name": "libc",
+     "version": "0.2.191",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/libc",
+     "source": "https://crates.io/crates/libc/0.2.191",
+     "texts": [
+      "MIT-libc"
+     ]
+    },
+    {
+     "name": "linux-raw-sys",
+     "version": "0.12.1",
+     "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+     "url": "https://github.com/sunfishcode/linux-raw-sys",
+     "source": "https://crates.io/crates/linux-raw-sys/0.12.1",
+     "texts": [
+      "MIT-adler2",
+      "linux-raw-sys-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "litemap",
+     "version": "0.8.3",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/litemap/0.8.3",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "lock_api",
+     "version": "0.4.14",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/Amanieu/parking_lot",
+     "source": "https://crates.io/crates/lock_api/0.4.14",
+     "texts": [
+      "MIT-lock_api"
+     ]
+    },
+    {
+     "name": "log",
+     "version": "0.4.34",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/log",
+     "source": "https://crates.io/crates/log/0.4.34",
+     "texts": [
+      "MIT-bitflags"
+     ]
+    },
+    {
+     "name": "lru",
+     "version": "0.18.5",
+     "license": "MIT",
+     "url": "https://github.com/jeromefroe/lru-rs.git",
+     "source": "https://crates.io/crates/lru/0.18.5",
+     "texts": [
+      "MIT-lru"
+     ]
+    },
+    {
+     "name": "lru-slab",
+     "version": "0.1.3",
+     "license": "MIT OR Apache-2.0 OR Zlib",
+     "url": "https://github.com/Ralith/lru-slab",
+     "source": "https://crates.io/crates/lru-slab/0.1.3",
+     "texts": [
+      "MIT-lru-slab"
+     ]
+    },
+    {
+     "name": "mac-addr",
+     "version": "0.3.0",
+     "license": "MIT",
+     "url": "https://github.com/shellrow/mac-addr",
+     "source": "https://crates.io/crates/mac-addr/0.3.0",
+     "texts": [
+      "MIT-mac-addr"
+     ]
+    },
+    {
+     "name": "matchers",
+     "version": "0.2.0",
+     "license": "MIT",
+     "url": "https://github.com/hawkw/matchers",
+     "source": "https://crates.io/crates/matchers/0.2.0",
+     "texts": [
+      "MIT-matchers"
+     ]
+    },
+    {
+     "name": "memchr",
+     "version": "2.8.3",
+     "license": "Unlicense OR MIT",
+     "url": "https://github.com/BurntSushi/memchr",
+     "source": "https://crates.io/crates/memchr/2.8.3",
+     "texts": [
+      "MIT-byteorder"
+     ]
+    },
+    {
+     "name": "miniz_oxide",
+     "version": "0.9.1",
+     "license": "MIT OR Zlib OR Apache-2.0",
+     "url": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
+     "source": "https://crates.io/crates/miniz_oxide/0.9.1",
+     "texts": [
+      "MIT-miniz_oxide"
+     ]
+    },
+    {
+     "name": "mio",
+     "version": "1.2.4",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/mio",
+     "source": "https://crates.io/crates/mio/1.2.4",
+     "texts": [
+      "MIT-mio"
+     ]
+    },
+    {
+     "name": "n0-dns-resolver",
+     "version": "0.1.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/n0-dns-resolver/0.1.0",
+     "texts": [
+      "MIT-n0-dns-resolver"
+     ]
+    },
+    {
+     "name": "n0-error",
+     "version": "1.0.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/n0-error",
+     "source": "https://crates.io/crates/n0-error/1.0.1",
+     "texts": [
+      "MIT-iroh-metrics"
+     ]
+    },
+    {
+     "name": "n0-future",
+     "version": "0.3.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/n0-future",
+     "source": "https://crates.io/crates/n0-future/0.3.2",
+     "texts": [
+      "MIT-n0-future"
+     ]
+    },
+    {
+     "name": "n0-watcher",
+     "version": "1.0.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/n0-watcher",
+     "source": "https://crates.io/crates/n0-watcher/1.0.0",
+     "texts": [
+      "MIT-iroh-metrics"
+     ]
+    },
+    {
+     "name": "ndk-context",
+     "version": "0.1.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-windowing/android-ndk-rs",
+     "source": "https://crates.io/crates/ndk-context/0.1.1",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netdev",
+     "version": "0.46.3",
+     "license": "MIT",
+     "url": "https://github.com/shellrow/netdev",
+     "source": "https://crates.io/crates/netdev/0.46.3",
+     "texts": [
+      "MIT-netdev"
+     ]
+    },
+    {
+     "name": "netlink-packet-core",
+     "version": "0.8.2",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-packet-core",
+     "source": "https://crates.io/crates/netlink-packet-core/0.8.2",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netlink-packet-core",
+     "version": "0.9.0",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-packet-core",
+     "source": "https://crates.io/crates/netlink-packet-core/0.9.0",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netlink-packet-route",
+     "version": "0.31.0",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-packet-route",
+     "source": "https://crates.io/crates/netlink-packet-route/0.31.0",
+     "texts": [
+      "MIT-netlink-packet-route"
+     ]
+    },
+    {
+     "name": "netlink-packet-route",
+     "version": "0.33.0",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-packet-route",
+     "source": "https://crates.io/crates/netlink-packet-route/0.33.0",
+     "texts": [
+      "MIT-netlink-packet-route"
+     ]
+    },
+    {
+     "name": "netlink-proto",
+     "version": "0.12.2",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-proto",
+     "source": "https://crates.io/crates/netlink-proto/0.12.2",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netlink-sys",
+     "version": "0.8.8",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-sys",
+     "source": "https://crates.io/crates/netlink-sys/0.8.8",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netlink-sys",
+     "version": "0.9.0",
+     "license": "MIT",
+     "url": "https://github.com/rust-netlink/netlink-sys",
+     "source": "https://crates.io/crates/netlink-sys/0.9.0",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "netwatch",
+     "version": "0.19.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/net-tools",
+     "source": "https://crates.io/crates/netwatch/0.19.3",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "noq",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/noq",
+     "source": "https://crates.io/crates/noq/1.3.0",
+     "texts": [
+      "MIT-noq"
+     ]
+    },
+    {
+     "name": "noq-proto",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/noq",
+     "source": "https://crates.io/crates/noq-proto/1.3.0",
+     "texts": [
+      "MIT-noq"
+     ]
+    },
+    {
+     "name": "noq-udp",
+     "version": "1.3.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/noq",
+     "source": "https://crates.io/crates/noq-udp/1.3.0",
+     "texts": [
+      "MIT-noq"
+     ]
+    },
+    {
+     "name": "nu-ansi-term",
+     "version": "0.50.3",
+     "license": "MIT",
+     "url": "https://github.com/nushell/nu-ansi-term",
+     "source": "https://crates.io/crates/nu-ansi-term/0.50.3",
+     "texts": [
+      "MIT-nu-ansi-term"
+     ]
+    },
+    {
+     "name": "num-conv",
+     "version": "0.2.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jhpratt/num-conv",
+     "source": "https://crates.io/crates/num-conv/0.2.2",
+     "texts": [
+      "MIT-num-conv"
+     ]
+    },
+    {
+     "name": "num_enum",
+     "version": "0.7.6",
+     "license": "BSD-3-Clause OR MIT OR Apache-2.0",
+     "url": "https://github.com/illicitonion/num_enum",
+     "source": "https://crates.io/crates/num_enum/0.7.6",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "object",
+     "version": "0.39.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/gimli-rs/object",
+     "source": "https://crates.io/crates/object/0.39.1",
+     "texts": [
+      "MIT-object"
+     ]
+    },
+    {
+     "name": "once_cell",
+     "version": "1.21.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/matklad/once_cell",
+     "source": "https://crates.io/crates/once_cell/1.21.4",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "opaque-debug",
+     "version": "0.3.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/opaque-debug/0.3.1",
+     "texts": [
+      "MIT-opaque-debug"
+     ]
+    },
+    {
+     "name": "papaya",
+     "version": "0.2.5",
+     "license": "MIT",
+     "url": "https://github.com/ibraheemdev/papaya",
+     "source": "https://crates.io/crates/papaya/0.2.5",
+     "texts": [
+      "MIT-papaya"
+     ]
+    },
+    {
+     "name": "parking",
+     "version": "2.2.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/smol-rs/parking",
+     "source": "https://crates.io/crates/parking/2.2.1",
+     "texts": [
+      "MIT-adler2",
+      "parking-LICENSE-THIRD-PARTY"
+     ]
+    },
+    {
+     "name": "pem-rfc7468",
+     "version": "1.0.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/pem-rfc7468/1.0.0",
+     "texts": [
+      "MIT-pem-rfc7468"
+     ]
+    },
+    {
+     "name": "percent-encoding",
+     "version": "2.3.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-url/",
+     "source": "https://crates.io/crates/percent-encoding/2.3.2",
+     "texts": [
+      "MIT-idna"
+     ]
+    },
+    {
+     "name": "pin-project",
+     "version": "1.1.13",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/taiki-e/pin-project",
+     "source": "https://crates.io/crates/pin-project/1.1.13",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "pin-project-lite",
+     "version": "0.2.17",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/taiki-e/pin-project-lite",
+     "source": "https://crates.io/crates/pin-project-lite/0.2.17",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "pkcs8",
+     "version": "0.11.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/pkcs8/0.11.0",
+     "texts": [
+      "MIT-const-oid"
+     ]
+    },
+    {
+     "name": "polyval",
+     "version": "0.6.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/universal-hashes",
+     "source": "https://crates.io/crates/polyval/0.6.2",
+     "texts": [
+      "MIT-polyval"
+     ]
+    },
+    {
+     "name": "portable-atomic",
+     "version": "1.15.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/taiki-e/portable-atomic",
+     "source": "https://crates.io/crates/portable-atomic/1.15.0",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "portmapper",
+     "version": "0.19.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/net-tools",
+     "source": "https://crates.io/crates/portmapper/0.19.3",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "postcard",
+     "version": "1.1.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jamesmunns/postcard",
+     "source": "https://crates.io/crates/postcard/1.1.3",
+     "texts": [
+      "MIT-postcard"
+     ]
+    },
+    {
+     "name": "potential_utf",
+     "version": "0.1.6",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/potential_utf/0.1.6",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "powerfmt",
+     "version": "0.2.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jhpratt/powerfmt",
+     "source": "https://crates.io/crates/powerfmt/0.2.1",
+     "texts": [
+      "MIT-powerfmt"
+     ]
+    },
+    {
+     "name": "rand",
+     "version": "0.10.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-random/rand",
+     "source": "https://crates.io/crates/rand/0.10.3",
+     "texts": [
+      "MIT-rand",
+      "rand-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "rand_core",
+     "version": "0.10.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-random/rand_core",
+     "source": "https://crates.io/crates/rand_core/0.10.1",
+     "texts": [
+      "MIT-rand_core",
+      "rand_core-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "rand_pcg",
+     "version": "0.10.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-random/rngs",
+     "source": "https://crates.io/crates/rand_pcg/0.10.2",
+     "texts": [
+      "MIT-rand_pcg",
+      "rand-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "regex-automata",
+     "version": "0.4.18",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/regex",
+     "source": "https://crates.io/crates/regex-automata/0.4.18",
+     "texts": [
+      "MIT-bitflags"
+     ]
+    },
+    {
+     "name": "regex-syntax",
+     "version": "0.8.11",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/regex",
+     "source": "https://crates.io/crates/regex-syntax/0.8.11",
+     "texts": [
+      "MIT-bitflags",
+      "regex-syntax-src-unicode_tables-LICENSE-UNICODE"
+     ]
+    },
+    {
+     "name": "reqwest",
+     "version": "0.13.5",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/seanmonstar/reqwest",
+     "source": "https://crates.io/crates/reqwest/0.13.5",
+     "texts": [
+      "MIT-reqwest"
+     ]
+    },
+    {
+     "name": "ring",
+     "version": "0.17.14",
+     "license": "Apache-2.0 AND ISC",
+     "url": "https://github.com/briansmith/ring",
+     "source": "https://crates.io/crates/ring/0.17.14",
+     "texts": [
+      "Apache-2.0",
+      "ISC-ring",
+      "ring-LICENSE",
+      "ring-LICENSE-BoringSSL",
+      "ring-src-polyfill-once_cell-LICENSE-APACHE",
+      "ring-src-polyfill-once_cell-LICENSE-MIT",
+      "ring-third_party-fiat-LICENSE"
+     ]
+    },
+    {
+     "name": "Rust standard library",
+     "version": "1.99.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://www.rust-lang.org",
+     "source": "https://github.com/rust-lang/rust/tree/1.99.1/library",
+     "note": "The crates alloc, compiler_builtins, core, panic_abort, panic_unwind, rustc-std-workspace-alloc, rustc-std-workspace-core, std, std_detect, unwind of the Rust project; compiler_builtins (MIT AND Apache-2.0 WITH LLVM-exception AND (MIT OR Apache-2.0)).",
+     "texts": [
+      "MIT",
+      "Apache-2.0",
+      "compiler-builtins"
+     ]
+    },
+    {
+     "name": "rustc-demangle",
+     "version": "0.1.28",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/rustc-demangle",
+     "source": "https://crates.io/crates/rustc-demangle/0.1.28",
+     "texts": [
+      "MIT-cfg-if"
+     ]
+    },
+    {
+     "name": "rustc-hash",
+     "version": "2.1.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/rust-lang/rustc-hash",
+     "source": "https://crates.io/crates/rustc-hash/2.1.3",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "rustix",
+     "version": "1.1.5",
+     "license": "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT",
+     "url": "https://github.com/bytecodealliance/rustix",
+     "source": "https://crates.io/crates/rustix/1.1.5",
+     "texts": [
+      "MIT-adler2",
+      "rustix-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "rustls",
+     "version": "0.23.46",
+     "license": "Apache-2.0 OR ISC OR MIT",
+     "url": "https://github.com/rustls/rustls",
+     "source": "https://crates.io/crates/rustls/0.23.46",
+     "texts": [
+      "MIT-hyper-rustls"
+     ]
+    },
+    {
+     "name": "rustls-pki-types",
+     "version": "1.15.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rustls/pki-types",
+     "source": "https://crates.io/crates/rustls-pki-types/1.15.1",
+     "texts": [
+      "MIT-rustls-pki-types"
+     ]
+    },
+    {
+     "name": "rustls-platform-verifier",
+     "version": "0.7.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rustls/rustls-platform-verifier",
+     "source": "https://crates.io/crates/rustls-platform-verifier/0.7.1",
+     "texts": [
+      "MIT-rustls-platform-verifier"
+     ]
+    },
+    {
+     "name": "rustls-platform-verifier-android",
+     "version": "0.2.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rustls/rustls-platform-verifier",
+     "source": "https://crates.io/crates/rustls-platform-verifier-android/0.2.0",
+     "texts": [
+      "MIT"
+     ]
+    },
+    {
+     "name": "rustls-webpki",
+     "version": "0.103.15",
+     "license": "ISC",
+     "url": "https://github.com/rustls/webpki",
+     "source": "https://crates.io/crates/rustls-webpki/0.103.15",
+     "texts": [
+      "ISC-rustls-webpki"
+     ]
+    },
+    {
+     "name": "ryu",
+     "version": "1.0.23",
+     "license": "Apache-2.0 OR BSL-1.0",
+     "url": "https://github.com/dtolnay/ryu",
+     "source": "https://crates.io/crates/ryu/1.0.23",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "scopeguard",
+     "version": "1.2.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/bluss/scopeguard",
+     "source": "https://crates.io/crates/scopeguard/1.2.0",
+     "texts": [
+      "MIT-scopeguard"
+     ]
+    },
+    {
+     "name": "seize",
+     "version": "0.5.1",
+     "license": "MIT",
+     "url": "https://github.com/ibraheemdev/seize",
+     "source": "https://crates.io/crates/seize/0.5.1",
+     "texts": [
+      "MIT-seize"
+     ]
+    },
+    {
+     "name": "semver",
+     "version": "1.0.28",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/dtolnay/semver",
+     "source": "https://crates.io/crates/semver/1.0.28",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "serde",
+     "version": "1.0.229",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/serde-rs/serde",
+     "source": "https://crates.io/crates/serde/1.0.229",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "serde_bytes",
+     "version": "0.11.19",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/serde-rs/bytes",
+     "source": "https://crates.io/crates/serde_bytes/0.11.19",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "serde_core",
+     "version": "1.0.229",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/serde-rs/serde",
+     "source": "https://crates.io/crates/serde_core/1.0.229",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "serde_json",
+     "version": "1.0.154",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/serde-rs/json",
+     "source": "https://crates.io/crates/serde_json/1.0.154",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "serdect",
+     "version": "0.4.3",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/serdect/0.4.3",
+     "texts": [
+      "MIT-serdect"
+     ]
+    },
+    {
+     "name": "sha1_smol",
+     "version": "1.0.1",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/mitsuhiko/sha1-smol",
+     "source": "https://crates.io/crates/sha1_smol/1.0.1",
+     "texts": [
+      "BSD-3-Clause"
+     ]
+    },
+    {
+     "name": "sha2",
+     "version": "0.11.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/hashes",
+     "source": "https://crates.io/crates/sha2/0.11.1",
+     "texts": [
+      "MIT-sha2"
+     ]
+    },
+    {
+     "name": "sharded-slab",
+     "version": "0.1.7",
+     "license": "MIT",
+     "url": "https://github.com/hawkw/sharded-slab",
+     "source": "https://crates.io/crates/sharded-slab/0.1.7",
+     "texts": [
+      "MIT-sharded-slab"
+     ]
+    },
+    {
+     "name": "signal-hook-registry",
+     "version": "1.4.8",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/vorner/signal-hook",
+     "source": "https://crates.io/crates/signal-hook-registry/1.4.8",
+     "texts": [
+      "MIT-signal-hook-registry"
+     ]
+    },
+    {
+     "name": "signature",
+     "version": "3.0.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/signature/3.0.0",
+     "texts": [
+      "MIT-ed25519"
+     ]
+    },
+    {
+     "name": "simd_cesu8",
+     "version": "1.2.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/seancroach/simd_cesu8",
+     "source": "https://crates.io/crates/simd_cesu8/1.2.0",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "simdutf8",
+     "version": "0.1.5",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rusticstuff/simdutf8",
+     "source": "https://crates.io/crates/simdutf8/0.1.5",
+     "texts": [
+      "MIT-papaya"
+     ]
+    },
+    {
+     "name": "simple-dns",
+     "version": "0.12.0",
+     "license": "MIT",
+     "url": "https://github.com/balliegojr/simple-dns",
+     "source": "https://crates.io/crates/simple-dns/0.12.0",
+     "texts": [
+      "MIT-simple-dns"
+     ]
+    },
+    {
+     "name": "slab",
+     "version": "0.4.12",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/slab",
+     "source": "https://crates.io/crates/slab/0.4.12",
+     "texts": [
+      "MIT-slab"
+     ]
+    },
+    {
+     "name": "smallvec",
+     "version": "1.16.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-smallvec",
+     "source": "https://crates.io/crates/smallvec/1.16.3",
+     "texts": [
+      "MIT-smallvec"
+     ]
+    },
+    {
+     "name": "socket2",
+     "version": "0.6.5",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/socket2",
+     "source": "https://crates.io/crates/socket2/0.6.5",
+     "texts": [
+      "MIT-cfg-if"
+     ]
+    },
+    {
+     "name": "sorted-index-buffer",
+     "version": "0.2.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/n0-computer/iroh",
+     "source": "https://crates.io/crates/sorted-index-buffer/0.2.1",
+     "texts": [
+      "MIT-n0-dns-resolver"
+     ]
+    },
+    {
+     "name": "spin",
+     "version": "0.10.1",
+     "license": "MIT",
+     "url": "https://github.com/mvdnes/spin-rs.git",
+     "source": "https://crates.io/crates/spin/0.10.1",
+     "texts": [
+      "MIT-spin"
+     ]
+    },
+    {
+     "name": "spin",
+     "version": "0.9.9",
+     "license": "MIT",
+     "url": "https://github.com/mvdnes/spin-rs.git",
+     "source": "https://crates.io/crates/spin/0.9.9",
+     "texts": [
+      "MIT-spin"
+     ]
+    },
+    {
+     "name": "spki",
+     "version": "0.8.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/formats",
+     "source": "https://crates.io/crates/spki/0.8.1",
+     "texts": [
+      "MIT-spki"
+     ]
+    },
+    {
+     "name": "stable_deref_trait",
+     "version": "1.2.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/storyyeller/stable_deref_trait",
+     "source": "https://crates.io/crates/stable_deref_trait/1.2.1",
+     "texts": [
+      "MIT-stable_deref_trait"
+     ]
+    },
+    {
+     "name": "static_assertions",
+     "version": "1.1.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/nvzqz/static-assertions-rs",
+     "source": "https://crates.io/crates/static_assertions/1.1.0",
+     "texts": [
+      "MIT-static_assertions"
+     ]
+    },
+    {
+     "name": "strum",
+     "version": "0.28.0",
+     "license": "MIT",
+     "url": "https://github.com/Peternator7/strum",
+     "source": "https://crates.io/crates/strum/0.28.0",
+     "texts": [
+      "MIT-strum"
+     ]
+    },
+    {
+     "name": "subtle",
+     "version": "2.6.1",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/dalek-cryptography/subtle",
+     "source": "https://crates.io/crates/subtle/2.6.1",
+     "texts": [
+      "BSD-3-Clause-subtle"
+     ]
+    },
+    {
+     "name": "sync_wrapper",
+     "version": "1.0.2",
+     "license": "Apache-2.0",
+     "url": "https://github.com/Actyx/sync_wrapper",
+     "source": "https://crates.io/crates/sync_wrapper/1.0.2",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "tempfile",
+     "version": "3.27.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/Stebalien/tempfile",
+     "source": "https://crates.io/crates/tempfile/3.27.0",
+     "texts": [
+      "MIT-tempfile"
+     ]
+    },
+    {
+     "name": "thiserror",
+     "version": "1.0.69",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/dtolnay/thiserror",
+     "source": "https://crates.io/crates/thiserror/1.0.69",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "thiserror",
+     "version": "2.0.21",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/dtolnay/thiserror",
+     "source": "https://crates.io/crates/thiserror/2.0.21",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
+     "name": "thread_local",
+     "version": "1.1.10",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/Amanieu/thread_local-rs",
+     "source": "https://crates.io/crates/thread_local/1.1.10",
+     "texts": [
+      "MIT-lock_api"
+     ]
+    },
+    {
+     "name": "time",
+     "version": "0.3.55",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/time-rs/time",
+     "source": "https://crates.io/crates/time/0.3.55",
+     "texts": [
+      "MIT-time"
+     ]
+    },
+    {
+     "name": "time-core",
+     "version": "0.1.9",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/time-rs/time",
+     "source": "https://crates.io/crates/time-core/0.1.9",
+     "texts": [
+      "MIT-time"
+     ]
+    },
+    {
+     "name": "tinystr",
+     "version": "0.8.4",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/tinystr/0.8.4",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "tinyvec",
+     "version": "1.13.3",
+     "license": "Zlib OR Apache-2.0 OR MIT",
+     "url": "https://github.com/Lokathor/tinyvec",
+     "source": "https://crates.io/crates/tinyvec/1.13.3",
+     "texts": [
+      "MIT-tinyvec"
+     ]
+    },
+    {
+     "name": "tokio",
+     "version": "1.53.3",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tokio",
+     "source": "https://crates.io/crates/tokio/1.53.3",
+     "texts": [
+      "MIT-tokio"
+     ]
+    },
+    {
+     "name": "tokio-rustls",
+     "version": "0.26.6",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rustls/tokio-rustls",
+     "source": "https://crates.io/crates/tokio-rustls/0.26.6",
+     "texts": [
+      "MIT-tokio-rustls"
+     ]
+    },
+    {
+     "name": "tokio-stream",
+     "version": "0.1.19",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tokio",
+     "source": "https://crates.io/crates/tokio-stream/0.1.19",
+     "texts": [
+      "MIT-tokio"
+     ]
+    },
+    {
+     "name": "tokio-util",
+     "version": "0.7.20",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tokio",
+     "source": "https://crates.io/crates/tokio-util/0.7.20",
+     "texts": [
+      "MIT-tokio"
+     ]
+    },
+    {
+     "name": "tokio-websockets",
+     "version": "0.13.3",
+     "license": "MIT",
+     "url": "https://github.com/Gelbpunkt/tokio-websockets/",
+     "source": "https://crates.io/crates/tokio-websockets/0.13.3",
+     "texts": [
+      "MIT-tokio-websockets"
+     ]
+    },
+    {
+     "name": "tower",
+     "version": "0.5.3",
+     "license": "MIT",
+     "url": "https://github.com/tower-rs/tower",
+     "source": "https://crates.io/crates/tower/0.5.3",
+     "texts": [
+      "MIT-tower"
+     ]
+    },
+    {
+     "name": "tower-http",
+     "version": "0.6.11",
+     "license": "MIT",
+     "url": "https://github.com/tower-rs/tower-http",
+     "source": "https://crates.io/crates/tower-http/0.6.11",
+     "texts": [
+      "MIT-tower-http"
+     ]
+    },
+    {
+     "name": "tower-layer",
+     "version": "0.3.3",
+     "license": "MIT",
+     "url": "https://github.com/tower-rs/tower",
+     "source": "https://crates.io/crates/tower-layer/0.3.3",
+     "texts": [
+      "MIT-tower"
+     ]
+    },
+    {
+     "name": "tower-service",
+     "version": "0.3.3",
+     "license": "MIT",
+     "url": "https://github.com/tower-rs/tower",
+     "source": "https://crates.io/crates/tower-service/0.3.3",
+     "texts": [
+      "MIT-tower"
+     ]
+    },
+    {
+     "name": "tracing",
+     "version": "0.1.44",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tracing",
+     "source": "https://crates.io/crates/tracing/0.1.44",
+     "texts": [
+      "MIT-tracing"
+     ]
+    },
+    {
+     "name": "tracing-core",
+     "version": "0.1.36",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tracing",
+     "source": "https://crates.io/crates/tracing-core/0.1.36",
+     "texts": [
+      "MIT-tracing",
+      "MIT-spin"
+     ]
+    },
+    {
+     "name": "tracing-log",
+     "version": "0.2.0",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tracing",
+     "source": "https://crates.io/crates/tracing-log/0.2.0",
+     "texts": [
+      "MIT-tracing"
+     ]
+    },
+    {
+     "name": "tracing-subscriber",
+     "version": "0.3.23",
+     "license": "MIT",
+     "url": "https://github.com/tokio-rs/tracing",
+     "source": "https://crates.io/crates/tracing-subscriber/0.3.23",
+     "texts": [
+      "MIT-tracing"
+     ]
+    },
+    {
+     "name": "try-lock",
+     "version": "0.2.5",
+     "license": "MIT",
+     "url": "https://github.com/seanmonstar/try-lock",
+     "source": "https://crates.io/crates/try-lock/0.2.5",
+     "texts": [
+      "MIT-try-lock"
+     ]
+    },
+    {
+     "name": "typenum",
+     "version": "1.20.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/paholg/typenum",
+     "source": "https://crates.io/crates/typenum/1.20.1",
+     "texts": [
+      "MIT-typenum"
+     ]
+    },
+    {
+     "name": "uniffi",
+     "version": "0.32.2",
+     "license": "MPL-2.0",
+     "url": "https://github.com/mozilla/uniffi-rs",
+     "source": "https://crates.io/crates/uniffi/0.32.2",
+     "texts": [
+      "MPL-2.0"
+     ]
+    },
+    {
+     "name": "uniffi_bindgen (generated Kotlin bindings)",
+     "version": "0.32.2",
+     "license": "MPL-2.0",
+     "url": "https://github.com/mozilla/uniffi-rs",
+     "source": "https://crates.io/crates/uniffi_bindgen/0.32.2",
+     "note": "The app's Kotlin bindings to the tunnel library are generated from uniffi_bindgen's templates.",
+     "texts": [
+      "MPL-2.0"
+     ]
+    },
+    {
+     "name": "uniffi_core",
+     "version": "0.32.2",
+     "license": "MPL-2.0",
+     "url": "https://github.com/mozilla/uniffi-rs",
+     "source": "https://crates.io/crates/uniffi_core/0.32.2",
+     "texts": [
+      "MPL-2.0"
+     ]
+    },
+    {
+     "name": "uniffi_pipeline",
+     "version": "0.32.2",
+     "license": "MPL-2.0",
+     "url": "https://github.com/mozilla/uniffi-rs",
+     "source": "https://crates.io/crates/uniffi_pipeline/0.32.2",
+     "texts": [
+      "MPL-2.0"
+     ]
+    },
+    {
+     "name": "universal-hash",
+     "version": "0.5.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RustCrypto/traits",
+     "source": "https://crates.io/crates/universal-hash/0.5.1",
+     "texts": [
+      "MIT-universal-hash"
+     ]
+    },
+    {
+     "name": "untrusted",
+     "version": "0.9.0",
+     "license": "ISC",
+     "url": "https://github.com/briansmith/untrusted",
+     "source": "https://crates.io/crates/untrusted/0.9.0",
+     "texts": [
+      "ISC-untrusted"
+     ]
+    },
+    {
+     "name": "url",
+     "version": "2.5.8",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-url",
+     "source": "https://crates.io/crates/url/2.5.8",
+     "texts": [
+      "MIT-idna"
+     ]
+    },
+    {
+     "name": "utf8_iter",
+     "version": "1.0.4",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/hsivonen/utf8_iter",
+     "source": "https://crates.io/crates/utf8_iter/1.0.4",
+     "texts": [
+      "MIT-utf8_iter",
+      "utf8_iter-COPYRIGHT"
+     ]
+    },
+    {
+     "name": "want",
+     "version": "0.3.2",
+     "license": "MIT",
+     "url": "https://github.com/seanmonstar/want",
+     "source": "https://crates.io/crates/want/0.3.2",
+     "texts": [
+      "MIT-want"
+     ]
+    },
+    {
+     "name": "webpki-roots",
+     "version": "1.0.9",
+     "license": "CDLA-Permissive-2.0",
+     "url": "https://github.com/rustls/webpki-roots",
+     "source": "https://crates.io/crates/webpki-roots/1.0.9",
+     "texts": [
+      "CDLA-Permissive-2.0-webpki-roots"
+     ]
+    },
+    {
+     "name": "writeable",
+     "version": "0.6.4",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/writeable/0.6.4",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "xml-rs",
+     "version": "0.8.29",
+     "license": "MIT",
+     "url": "https://github.com/kornelski/xml-rs",
+     "source": "https://crates.io/crates/xml-rs/0.8.29",
+     "texts": [
+      "MIT-xml-rs"
+     ]
+    },
+    {
+     "name": "xmltree",
+     "version": "0.10.3",
+     "license": "MIT",
+     "url": "https://github.com/eminence/xmltree-rs",
+     "source": "https://crates.io/crates/xmltree/0.10.3",
+     "texts": [
+      "MIT-xmltree"
+     ]
+    },
+    {
+     "name": "yoke",
+     "version": "0.8.3",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/yoke/0.8.3",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "zerocopy",
+     "version": "0.8.63",
+     "license": "BSD-2-Clause OR Apache-2.0 OR MIT",
+     "url": "https://github.com/google/zerocopy",
+     "source": "https://crates.io/crates/zerocopy/0.8.63",
+     "texts": [
+      "MIT-zerocopy"
+     ]
+    },
+    {
+     "name": "zerofrom",
+     "version": "0.1.8",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/zerofrom/0.1.8",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "zeroize",
+     "version": "1.9.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/RustCrypto/utils",
+     "source": "https://crates.io/crates/zeroize/1.9.1",
+     "texts": [
+      "MIT-zeroize"
+     ]
+    },
+    {
+     "name": "zerotrie",
+     "version": "0.2.5",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/zerotrie/0.2.5",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "zerovec",
+     "version": "0.11.8",
+     "license": "Unicode-3.0",
+     "url": "https://github.com/unicode-org/icu4x",
+     "source": "https://crates.io/crates/zerovec/0.11.8",
+     "texts": [
+      "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "zmij",
+     "version": "1.0.23",
+     "license": "MIT",
+     "url": "https://github.com/dtolnay/zmij",
+     "source": "https://crates.io/crates/zmij/1.0.23",
+     "texts": [
+      "MIT-adler2"
+     ]
+    }
+   ]
+  },
+  {
+   "title": "In Google Play services",
+   "components": [
+    {
+     "name": "Animal Sniffer",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Animal-Sniffer"
+     ]
+    },
+    {
+     "name": "apksig",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-apksig"
+     ]
+    },
+    {
+     "name": "Checker Framework Annotations",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Checker-Framework-Annotations"
+     ]
+    },
+    {
+     "name": "checker_framework_util",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-checker_framework_util"
+     ]
+    },
+    {
+     "name": "chrome_sync",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-chrome_sync"
+     ]
+    },
+    {
+     "name": "Dagger",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "Error Prone",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "Google Auto",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "gsfclient",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "Guava JDK5",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "Guava JDK7",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "HighwayHash",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "J2ObjC",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-J2ObjC",
+      "gms-J2ObjC-2"
+     ]
+    },
+    {
+     "name": "Jakarta Inject",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "java_annotations",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-java_annotations"
+     ]
+    },
+    {
+     "name": "JsInterop Annotations",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-JsInterop-Annotations"
+     ]
+    },
+    {
+     "name": "JSpecify",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "JSR 250",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "JSR 305",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-JSR-305"
+     ]
+    },
+    {
+     "name": "JSR 330",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-JSR-330"
+     ]
+    },
+    {
+     "name": "Kotlin",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Kotlin",
+      "gms-Kotlin-2"
+     ]
+    },
+    {
+     "name": "kotlin",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Protocol-Buffers-for-Java"
+     ]
+    },
+    {
+     "name": "Kotlin coroutines",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "kotlinx_atomicfu",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "kotlinx_serialization",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-kotlinx_serialization"
+     ]
+    },
+    {
+     "name": "mobiledatadownload",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    },
+    {
+     "name": "Protocol Buffers",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Protocol-Buffers"
+     ]
+    },
+    {
+     "name": "Protocol Buffers for Go v2",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Protocol-Buffers-for-Go-v2"
+     ]
+    },
+    {
+     "name": "Protocol Buffers for Java",
+     "note": "In play-services-fido 21.3.1.",
+     "texts": [
+      "gms-Protocol-Buffers-for-Java"
+     ]
+    },
+    {
+     "name": "SafeParcelable library",
+     "note": "In play-services-base 18.7.2, play-services-basement 18.9.0, play-services-fido 21.3.1, play-services-tasks 18.3.2.",
+     "texts": [
+      "gms-Error-Prone"
+     ]
+    }
+   ]
+  }
+ ],
+ "texts": {
+  "Apache-2.0": "Apache-2.0",
+  "Apache-2.0-backon": "Apache-2.0",
+  "BSD-3-Clause": "BSD-3-Clause",
+  "BSD-3-Clause-curve25519-dalek": "BSD-3-Clause",
+  "BSD-3-Clause-ed25519-dalek": "BSD-3-Clause",
+  "BSD-3-Clause-subtle": "BSD-3-Clause",
+  "CDLA-Permissive-2.0-webpki-roots": "CDLA-Permissive-2.0",
+  "ISC-ring": "ISC",
+  "ISC-rustls-webpki": "ISC",
+  "ISC-untrusted": "ISC",
+  "Kith-MIT": "MIT",
+  "MIT": "MIT",
+  "MIT-addr2line": "MIT",
+  "MIT-adler2": "MIT",
+  "MIT-aead": "MIT",
+  "MIT-aes": "MIT",
+  "MIT-aes-gcm": "MIT",
+  "MIT-arc-swap": "MIT",
+  "MIT-arrayvec": "MIT",
+  "MIT-base16ct": "MIT",
+  "MIT-base64": "MIT",
+  "MIT-base64-2": "MIT",
+  "MIT-base64ct": "MIT",
+  "MIT-bitflags": "MIT",
+  "MIT-block-buffer": "MIT",
+  "MIT-byteorder": "MIT",
+  "MIT-bytes": "MIT",
+  "MIT-cfg-if": "MIT",
+  "MIT-chacha20": "MIT",
+  "MIT-cipher": "MIT",
+  "MIT-cmov": "MIT",
+  "MIT-cobs": "MIT",
+  "MIT-combine": "MIT",
+  "MIT-const-oid": "MIT",
+  "MIT-cordyceps": "MIT",
+  "MIT-cpufeatures": "MIT",
+  "MIT-crypto-common": "MIT",
+  "MIT-crypto-common-2": "MIT",
+  "MIT-ctr": "MIT",
+  "MIT-ctutils": "MIT",
+  "MIT-data-encoding": "MIT",
+  "MIT-deranged": "MIT",
+  "MIT-derive_more": "MIT",
+  "MIT-diatomic-waker": "MIT",
+  "MIT-digest": "MIT",
+  "MIT-ed25519": "MIT",
+  "MIT-equivalent": "MIT",
+  "MIT-errno": "MIT",
+  "MIT-fnv": "MIT",
+  "MIT-form_urlencoded": "MIT",
+  "MIT-futures": "MIT",
+  "MIT-futures-buffered": "MIT",
+  "MIT-generic-array": "MIT",
+  "MIT-getrandom": "MIT",
+  "MIT-getrandom-2": "MIT",
+  "MIT-ghash": "MIT",
+  "MIT-gimli": "MIT",
+  "MIT-h2": "MIT",
+  "MIT-hash32": "MIT",
+  "MIT-hashbrown": "MIT",
+  "MIT-heapless": "MIT",
+  "MIT-http": "MIT",
+  "MIT-http-body": "MIT",
+  "MIT-httparse": "MIT",
+  "MIT-httpdate": "MIT",
+  "MIT-hyper": "MIT",
+  "MIT-hyper-rustls": "MIT",
+  "MIT-hyper-util": "MIT",
+  "MIT-identity-hash": "MIT",
+  "MIT-idna": "MIT",
+  "MIT-idna_adapter": "MIT",
+  "MIT-igd-next": "MIT",
+  "MIT-indexmap": "MIT",
+  "MIT-inout": "MIT",
+  "MIT-ipnet": "MIT",
+  "MIT-iroh-metrics": "MIT",
+  "MIT-jni": "MIT",
+  "MIT-jni-sys": "MIT",
+  "MIT-libc": "MIT",
+  "MIT-libffi": "MIT",
+  "MIT-lock_api": "MIT",
+  "MIT-lru": "MIT",
+  "MIT-lru-slab": "MIT",
+  "MIT-mac-addr": "MIT",
+  "MIT-matchers": "MIT",
+  "MIT-miniz_oxide": "MIT",
+  "MIT-mio": "MIT",
+  "MIT-n0-dns-resolver": "MIT",
+  "MIT-n0-future": "MIT",
+  "MIT-netdev": "MIT",
+  "MIT-netlink-packet-route": "MIT",
+  "MIT-noq": "MIT",
+  "MIT-nu-ansi-term": "MIT",
+  "MIT-num-conv": "MIT",
+  "MIT-object": "MIT",
+  "MIT-opaque-debug": "MIT",
+  "MIT-papaya": "MIT",
+  "MIT-pem-rfc7468": "MIT",
+  "MIT-polyval": "MIT",
+  "MIT-postcard": "MIT",
+  "MIT-powerfmt": "MIT",
+  "MIT-rand": "MIT",
+  "MIT-rand_core": "MIT",
+  "MIT-rand_pcg": "MIT",
+  "MIT-reqwest": "MIT",
+  "MIT-rustls-pki-types": "MIT",
+  "MIT-rustls-platform-verifier": "MIT",
+  "MIT-scopeguard": "MIT",
+  "MIT-seize": "MIT",
+  "MIT-serdect": "MIT",
+  "MIT-sha2": "MIT",
+  "MIT-sharded-slab": "MIT",
+  "MIT-signal-hook-registry": "MIT",
+  "MIT-simple-dns": "MIT",
+  "MIT-slab": "MIT",
+  "MIT-smallvec": "MIT",
+  "MIT-spin": "MIT",
+  "MIT-spki": "MIT",
+  "MIT-stable_deref_trait": "MIT",
+  "MIT-static_assertions": "MIT",
+  "MIT-strum": "MIT",
+  "MIT-tempfile": "MIT",
+  "MIT-time": "MIT",
+  "MIT-tinyvec": "MIT",
+  "MIT-tokio": "MIT",
+  "MIT-tokio-rustls": "MIT",
+  "MIT-tokio-websockets": "MIT",
+  "MIT-tower": "MIT",
+  "MIT-tower-http": "MIT",
+  "MIT-tracing": "MIT",
+  "MIT-try-lock": "MIT",
+  "MIT-typenum": "MIT",
+  "MIT-universal-hash": "MIT",
+  "MIT-utf8_iter": "MIT",
+  "MIT-want": "MIT",
+  "MIT-xml-rs": "MIT",
+  "MIT-xmltree": "MIT",
+  "MIT-zerocopy": "MIT",
+  "MIT-zeroize": "MIT",
+  "MPL-2.0": "MPL-2.0",
+  "MPL-2.0-attohttpc": "MPL-2.0",
+  "Unicode-3.0-icu_collections": "Unicode-3.0",
+  "Zlib-foldhash": "Zlib",
+  "atomic-waker-LICENSE-THIRD-PARTY": "LICENSE-THIRD-PARTY",
+  "cesu8-COPYRIGHT-RUST": "COPYRIGHT-RUST.txt",
+  "compiler-builtins": "compiler-builtins/LICENSE.txt",
+  "gms-Animal-Sniffer": "Animal Sniffer",
+  "gms-Checker-Framework-Annotations": "Checker Framework Annotations",
+  "gms-Error-Prone": "Error Prone",
+  "gms-J2ObjC": "J2ObjC",
+  "gms-J2ObjC-2": "J2ObjC",
+  "gms-JSR-305": "JSR 305",
+  "gms-JSR-330": "JSR 330",
+  "gms-JsInterop-Annotations": "JsInterop Annotations",
+  "gms-Kotlin": "Kotlin",
+  "gms-Kotlin-2": "Kotlin",
+  "gms-Protocol-Buffers": "Protocol Buffers",
+  "gms-Protocol-Buffers-for-Go-v2": "Protocol Buffers for Go v2",
+  "gms-Protocol-Buffers-for-Java": "Protocol Buffers for Java",
+  "gms-apksig": "apksig",
+  "gms-checker_framework_util": "checker_framework_util",
+  "gms-chrome_sync": "chrome_sync",
+  "gms-java_annotations": "java_annotations",
+  "gms-kotlinx_serialization": "kotlinx_serialization",
+  "iroh-LICENSE-BSD3": "LICENSE-BSD3",
+  "iroh-relay-LICENSE-BSD3": "LICENSE-BSD3",
+  "linux-raw-sys-COPYRIGHT": "COPYRIGHT",
+  "parking-LICENSE-THIRD-PARTY": "LICENSE-THIRD-PARTY",
+  "rand-COPYRIGHT": "COPYRIGHT",
+  "rand_core-COPYRIGHT": "COPYRIGHT",
+  "regex-syntax-src-unicode_tables-LICENSE-UNICODE": "src/unicode_tables/LICENSE-UNICODE",
+  "ring-LICENSE": "LICENSE",
+  "ring-LICENSE-BoringSSL": "LICENSE-BoringSSL",
+  "ring-src-polyfill-once_cell-LICENSE-APACHE": "src/polyfill/once_cell/LICENSE-APACHE",
+  "ring-src-polyfill-once_cell-LICENSE-MIT": "src/polyfill/once_cell/LICENSE-MIT",
+  "ring-third_party-fiat-LICENSE": "third_party/fiat/LICENSE",
+  "rustix-COPYRIGHT": "COPYRIGHT",
+  "utf8_iter-COPYRIGHT": "COPYRIGHT"
+ }
+}

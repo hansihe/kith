@@ -118,6 +118,16 @@
           JAVA_HOME = pkgs.jdk21.home;
         };
 
+        # scripts/update-licenses.sh, besides the app's build: cargo-about
+        # for the Rust crates' licence files, and the SPDX licence texts.
+        licensePackages = [
+          pkgs.cargo-about
+          pkgs.python3
+        ];
+        licenseEnv = {
+          SPDX_LICENSE_TEXTS = "${pkgs.spdx-license-list-data.text}/text";
+        };
+
         checkPython = pkgs.python3.withPackages (ps: [ ps.selenium ]);
 
         # Check runner (e2e/check.py): the test app and SOCKS proxy run
@@ -198,8 +208,10 @@
         devShells = {
           default = pkgs.mkShell (
             androidEnv
+            // licenseEnv
             // {
               packages = androidPackages ++ [
+                pkgs.cargo-about
                 pkgs.geckodriver
                 pkgs.dumbpipe
                 checkPython
@@ -218,6 +230,11 @@
 
           # Just what the app's build needs (CI, scripts/check-reproducible.sh).
           android = pkgs.mkShell (androidEnv // { packages = androidPackages; });
+
+          # The app's build plus what scripts/update-licenses.sh needs (CI).
+          licenses = pkgs.mkShell (
+            androidEnv // licenseEnv // { packages = androidPackages ++ licensePackages; }
+          );
         };
       }
     );
