@@ -1,3 +1,4 @@
+| `design/` | The logo: `logo.py` writes `kith-icon.svg`, `kith-mark.svg` and the Android launcher icon layers (run `python3 design/logo.py` after changing it). |
 # iroh-direct-browser
 
 Load web apps in GeckoView at `http://<name>.alt`, with all traffic carried
