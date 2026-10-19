@@ -14,6 +14,12 @@
 //!
 //! Every page links a web app manifest (`/manifest.webmanifest`), which
 //! the runner can change per Host (`POST /manifest`).
+//!
+//! Cross-app requests (check 10): `/xapp.js` makes a page send the same
+//! request every way a page can (fetch, forms, frames, WebSockets, workers,
+//! redirects, ...) to `/xapp` on a given host, which notes what arrives
+//! with its Host; `/xapp-hits?id=` lists that. `/xapp-page` runs them from
+//! a page outside `.alt` (the runner opens it on the loopback address).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -45,6 +51,8 @@ const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
 const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
 const STORAGE_HTML: &str = include_str!("../static/storage.html");
 const POLL_HTML: &str = include_str!("../static/poll.html");
+const XAPP_JS: &str = include_str!("../static/xapp.js");
+const XAPP_PAGE_HTML: &str = include_str!("../static/xapp-page.html");
 // Plain discs on distinct colours, so a screenshot shows which one is in
 // use: the 192 px "any" icon green, the 512 px one blue, the maskable one
 // orange (its disc inside the safe zone).
@@ -75,6 +83,8 @@ struct AppState {
     manifests: Mutex<HashMap<String, serde_json::Map<String, Value>>>,
     /// When each `/tick` arrived (ms since the Unix epoch), by Host.
     ticks: Mutex<HashMap<String, Vec<u64>>>,
+    /// Requests that reached `/xapp` (and `/xapp-ws`): id, Host, vector.
+    xapp_hits: Mutex<Vec<Value>>,
 }
 
 type Shared = Arc<AppState>;
@@ -99,6 +109,20 @@ async fn main() -> anyhow::Result<()> {
         .route("/poll", get(|| async { Html(POLL_HTML) }))
         .route("/tick", get(tick))
         .route("/ticks", get(get_ticks).delete(clear_ticks))
+        .route("/xapp", get(xapp).post(xapp))
+        .route("/xapp-ws", get(xapp_ws))
+        .route("/xapp-hits", get(xapp_hits))
+        .route("/xapp-redirect", get(xapp_redirect))
+        .route("/xapp-frame", get(xapp_frame))
+        .route(
+            "/xapp-worker.js",
+            get(|| async { asset("text/javascript", XAPP_WORKER_JS) }),
+        )
+        .route(
+            "/xapp.js",
+            get(|| async { asset("text/javascript", XAPP_JS) }),
+        )
+        .route("/xapp-page", get(|| async { Html(XAPP_PAGE_HTML) }))
         .route("/manifest.webmanifest", get(manifest))
         .route("/manifest", post(set_manifest))
         .route("/icon-192.png", get(|| async { png(ICON_192_PNG) }))
@@ -480,12 +504,118 @@ async fn echo_socket(mut socket: WebSocket) {
     }
 }
 
-async fn sse() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let events = stream::iter(1..=3).then(|i| async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        Ok(Event::default().data(format!("tick {i}")))
-    });
+#[derive(Deserialize)]
+struct SseQuery {
+    /// Seconds to keep the stream open after its first event, instead of
+    /// three ticks and done (check 12's long-lived streams).
+    hold: Option<u64>,
+}
+
+async fn sse(Query(q): Query<SseQuery>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let events = match q.hold {
+        Some(hold) => stream::iter(0..2)
+            .then(move |i| async move {
+                if i == 1 {
+                    tokio::time::sleep(Duration::from_secs(hold)).await;
+                }
+                Ok(Event::default().data(if i == 0 { "open" } else { "done" }))
+            })
+            .boxed(),
+        None => stream::iter(1..=3)
+            .then(|i| async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                Ok(Event::default().data(format!("tick {i}")))
+            })
+            .boxed(),
+    };
     Sse::new(events)
+}
+
+/// A dedicated worker that fetches the URL it is sent (check 10).
+const XAPP_WORKER_JS: &str =
+    "onmessage = (e) => fetch(e.data, { mode: \"no-cors\" }).catch(() => {});\n";
+
+#[derive(Deserialize)]
+struct XappQuery {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    v: String,
+    /// What to answer with: `img`, `script`, `css`, `sse`, `html`; else text.
+    #[serde(default, rename = "as")]
+    kind: String,
+}
+
+/// A cross-app check request got here: noted, then answered with what the
+/// vector expects, so nothing on the page errors because of the answer.
+async fn xapp(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    Query(q): Query<XappQuery>,
+) -> Response {
+    note_xapp(&state, &headers, &q.id, &q.v, method.as_str());
+    match q.kind.as_str() {
+        "img" => png(IMG_PNG).into_response(),
+        "script" => asset("text/javascript", "// xapp\n").into_response(),
+        "css" => asset("text/css", "/* xapp */\n").into_response(),
+        "sse" => Sse::new(stream::iter([Ok::<_, Infallible>(
+            Event::default().data("xapp"),
+        )]))
+        .into_response(),
+        "html" => Html("<!doctype html><title>xapp</title>").into_response(),
+        _ => "xapp".into_response(),
+    }
+}
+
+async fn xapp_ws(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Query(q): Query<XappQuery>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    note_xapp(&state, &headers, &q.id, &q.v, "GET");
+    upgrade.on_upgrade(echo_socket)
+}
+
+fn note_xapp(state: &AppState, headers: &HeaderMap, id: &str, v: &str, method: &str) {
+    let host = host_of(headers);
+    info!(%host, id, v, method, "xapp request arrived");
+    state
+        .xapp_hits
+        .lock()
+        .unwrap()
+        .push(json!({ "id": id, "host": host, "v": v, "method": method }));
+}
+
+async fn xapp_hits(State(state): State<Shared>, Query(q): Query<IdQuery>) -> Json<Vec<Value>> {
+    let hits = state.xapp_hits.lock().unwrap();
+    Json(hits.iter().filter(|h| h["id"] == q.id).cloned().collect())
+}
+
+#[derive(Deserialize)]
+struct ToQuery {
+    to: String,
+}
+
+/// A redirect to anywhere: an app's own server sending a subresource on to
+/// another app.
+async fn xapp_redirect(Query(q): Query<ToQuery>) -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, q.to)]).into_response()
+}
+
+#[derive(Deserialize)]
+struct UrlQuery {
+    url: String,
+}
+
+/// A frame of the page's own origin that fetches `url`.
+async fn xapp_frame(Query(q): Query<UrlQuery>) -> Html<String> {
+    let url = serde_json::to_string(&q.url).unwrap_or_default();
+    Html(format!(
+        "<!doctype html><title>xapp frame</title>\
+         <script>fetch({url}, {{ mode: \"no-cors\" }}).catch(() => {{}});</script>"
+    ))
 }
 
 #[derive(Deserialize)]

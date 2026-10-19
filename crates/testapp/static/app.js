@@ -1,6 +1,9 @@
 // Runs the checks against whatever origin served this page and
 // reports them to /results. Check 9 (non-.alt sites bypass the proxy) is a
-// navigation, so the runner does it, not this page.
+// navigation, so the runner does it, not this page; so is 10c (requests to
+// apps from a page outside .alt, /xapp-page).
+
+import { attempt, hits } from "/xapp.js";
 
 const params = new URLSearchParams(location.search);
 const OTHER_HOST = params.get("other") ?? "otherapp.alt";
@@ -210,15 +213,10 @@ const checks = {
     return ok();
   },
 
-  // 8. Images load (mixed-content upgrade bug 1918915).
+  // 8. Images load (mixed-content upgrade bug 1918915). Images from the
+  // other app are refused, like all its requests (10a).
   "8a image relative": () => checkImage(`/img.png?r=${randomToken()}`),
   "8b image absolute": () => checkImage(`http://${location.host}/img.png?r=${randomToken()}`),
-  "8c image cross-origin": () => checkImage(`http://${OTHER_HOST}/img.png?r=${randomToken()}`),
-  "8d fetch cross-origin": async () => {
-    const res = await fetch(`http://${OTHER_HOST}/whoami`);
-    const { host } = await res.json();
-    return host === OTHER_HOST ? ok(`Host: ${host}`) : fail(`Host: ${host}`);
-  },
 
   // Extras: other request types that bypass fetch/XHR.
   "x EventSource": async () => {
@@ -245,7 +243,86 @@ const checks = {
     }
     return fail("beacon never arrived");
   },
+
+  // 10. No request of this page reaches the other app: its server would
+  // take it as this phone's (the tunnel attaches the phone's identity).
+  // The same requests to this app's own server go through.
+  "10a cross-app requests blocked": async () => {
+    const { cross } = await crossApp();
+    const arrived = cross.hits.map((h) => h.v);
+    return arrived.length === 0
+      ? ok(`${cross.sent.length} ways, none arrived`)
+      : fail(`got through: ${arrived.join(", ")}`);
+  },
+
+  "10b same-app requests work": async () => {
+    const { same } = await crossApp();
+    const arrived = new Set(same.hits.filter((h) => h.host === location.host).map((h) => h.v));
+    const missing = same.sent.filter((v) => !arrived.has(v));
+    return missing.length === 0 ? ok(same.sent.join(", ")) : fail(`missing: ${missing.join(", ")}`);
+  },
+
+  // 11. The app's connection state (web/kith.d.ts): in Kith's windows on
+  // Android, never in desktop Firefox.
+  "11 window.kith": async () => {
+    if (!/Android/.test(navigator.userAgent)) {
+      return window.kith === undefined ? ok("absent (desktop)") : fail("window.kith is defined");
+    }
+    const c = window.kith?.connection;
+    if (!c) return fail("window.kith.connection missing");
+    if (!(c instanceof EventTarget)) return fail("not an EventTarget");
+    c.addEventListener("change", () => {});
+    const shown = `${c.state} ${c.path} ${c.rttMs} ms, generation ${c.generation}`;
+    const right = c.state === "connected" && ["direct", "relay"].includes(c.path)
+      && Number.isInteger(c.rttMs) && Number.isInteger(c.generation);
+    return right ? ok(shown) : fail(shown);
+  },
+
+  // 12. Long-lived streams don't hold up other requests: Gecko's default of
+  // 6 connections per host would queue the fetch behind them.
+  "12 fetch beside 10 open streams": async () => {
+    const streams = Array.from({ length: 10 }, () => new EventSource(`/sse?hold=20&r=${randomToken()}`));
+    try {
+      let open = 0;
+      await new Promise((resolve) => {
+        for (const es of streams) es.addEventListener("message", () => ++open === streams.length && resolve(), { once: true });
+        setTimeout(resolve, 3000);
+      });
+      const started = performance.now();
+      try {
+        await (await fetch("/whoami", { signal: AbortSignal.timeout(4000) })).text();
+      } catch (e) {
+        return fail(`${open}/10 streams open; fetch: ${e.message}`);
+      }
+      const ms = Math.round(performance.now() - started);
+      return open === streams.length ? ok(`10 streams open, fetch took ${ms} ms`) : fail(`${open}/10 streams open`);
+    } finally {
+      for (const es of streams) es.close();
+    }
+  },
 };
+
+// Check 10's requests, at the other app and at this one, sent once for 10a
+// and 10b. Done when everything sent to this app arrived (or 8 s), plus a
+// moment for stragglers to the other.
+let crossAppRun = null;
+function crossApp() {
+  crossAppRun ??= (async () => {
+    const cross = { id: randomToken() };
+    const same = { id: randomToken() };
+    cross.sent = attempt(OTHER_HOST, cross.id);
+    same.sent = attempt(location.host, same.id);
+    const deadline = Date.now() + 8000;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      same.hits = await hits(same.id);
+    } while (new Set(same.hits.map((h) => h.v)).size < same.sent.length && Date.now() < deadline);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    cross.hits = await hits(cross.id);
+    return { cross, same };
+  })();
+  return crossAppRun;
+}
 
 function verifyUpload(result, bytes, note) {
   const file = result.files?.[0];

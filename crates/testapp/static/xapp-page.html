@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cross-app checks from outside .alt</title>
+</head>
+<body>
+  <h1>Requests to apps from a page outside .alt</h1>
+  <p id="summary">Running…</p>
+  <script type="module">
+    // Check 10c, opened by the runner on the test app's loopback address:
+    // a page that isn't an app sends every vector at each app in
+    // ?targets=; none may arrive. Reports like the check page.
+    import { attempt, hits } from "/xapp.js";
+
+    const targets = new URLSearchParams(location.search).get("targets").split(",");
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const sent = targets.flatMap((target) => attempt(target, id));
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const arrived = await hits(id);
+    const checks = [
+      {
+        name: "10c from a non-.alt page: blocked",
+        ok: arrived.length === 0,
+        detail: arrived.length
+          ? `got through: ${arrived.map((h) => `${h.v}@${h.host.slice(0, 8)}`).join(", ")}`
+          : `${sent.length} requests to ${targets.length} apps, none arrived`,
+      },
+      {
+        name: "11 window.kith absent outside .alt",
+        ok: window.kith === undefined,
+        detail: window.kith === undefined ? "" : "window.kith is defined",
+      },
+    ];
+    const report = { url: location.href, userAgent: navigator.userAgent, checks };
+    window.__results = report;
+    document.getElementById("summary").textContent = JSON.stringify(checks);
+    await fetch("/results", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(report),
+    });
+  </script>
+</body>
+</html>

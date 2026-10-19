@@ -25,6 +25,33 @@
         .then((res) => res.text())
         .catch(() => {});
     }, 500);
+
+    // What window.kith (web/kith.d.ts) said at load, and each change,
+    // offline and online event since, for the runner (/reports/kith). Its
+    // server may be down when they happen, so the whole log is sent again
+    // until a send gets through.
+    const log = [];
+    const load = Math.random().toString(36).slice(2);
+    let unsent = false;
+    function note(event) {
+      const c = window.kith?.connection;
+      log.push({ event, t: Date.now(), kith: !!c, state: c?.state, path: c?.path,
+                 rttMs: c?.rttMs, generation: c?.generation });
+      unsent = true;
+      send();
+    }
+    function send() {
+      fetch("/reports/kith", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ host: location.host, load, log }),
+      }).then((res) => { if (res.ok) unsent = false; }, () => {});
+    }
+    setInterval(() => unsent && send(), 2000);
+    note("load");
+    window.kith?.connection.addEventListener("change", () => note("change"));
+    addEventListener("offline", () => note("offline"));
+    addEventListener("online", () => note("online"));
   </script>
 </body>
 </html>

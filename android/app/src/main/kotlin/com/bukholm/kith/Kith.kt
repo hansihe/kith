@@ -133,6 +133,7 @@ object Kith {
     private fun stateChanged(host: String, state: ServerState) {
         val before = _states.value[host]
         _states.value += host to state
+        Engine.setStates(_states.value)
         if (before == null || before.connection.label() != state.connection.label()) {
             Log.i(TAG, "STATE host=$host ${state.connection.label()}")
         }
@@ -202,8 +203,11 @@ object Kith {
         Log.i(TAG, "APPS_RESTORED ${saved.size - failed.size}/${saved.size}")
     }
 
-    /** Sends the extension the proxy and every host the tunnel serves. */
-    private suspend fun pushConfig() {
+    /**
+     * Sends the extension the proxy and every host the tunnel serves (also
+     * after the debug build's test browser adds links of its own).
+     */
+    internal suspend fun pushConfig() {
         val tunnel = tunnel.await()
         val proxy = tunnel.proxyConfig()
         Engine.configure(ProxyConfig(proxy.port.toInt(), proxy.username, proxy.password), tunnel.hosts())
@@ -320,6 +324,7 @@ object Kith {
         fetching.remove(host)?.cancel()
         refreshed.remove(host)
         _states.value -= host
+        Engine.setStates(_states.value)
         unsavedSeen.remove(host)
         try {
             withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }
@@ -338,30 +343,6 @@ object Kith {
         // An icon download in progress deletes its file itself once it finds the app gone.
         withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
         Log.i(TAG, "APP_REMOVED host=$host")
-    }
-
-    /**
-     * Test path: adds links without saving them, each on its own. Returns
-     * the hosts of those that worked, in order, and logs the others.
-     */
-    suspend fun addUnsaved(links: List<String>): List<String> {
-        val tunnel = tunnel()
-        val hosts = coroutineScope {
-            links.map { link ->
-                async {
-                    try {
-                        tunnel.addLink(link)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e(TAG, "TUNNEL_ADD_FAILED ${e::class.simpleName}: ${e.message}")
-                        null
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
-        pushConfig()
-        return hosts
     }
 
     /**

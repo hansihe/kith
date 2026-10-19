@@ -1116,6 +1116,79 @@ the emulator.
   most 5 minutes of it.
 - Run `--network` on the phone: real Wi-Fi to cellular, relay paths.
 
+## Hardening: cross-app requests, window.kith, lifecycle
+
+### Cross-app requests
+
+The tunnel attaches the phone's identity for an app to every stream to it,
+so any page could send another app requests that its server takes as this
+phone's. The extension now refuses a request to `<X>.alt` unless its
+top-level document (`frameAncestors`' last entry, else `documentUrl`; for a
+worker or service worker its own URL) is `<X>.alt`; top-level loads are
+allowed unless another page started them (`originUrl`), and document-less
+loads only without a tab (GeckoWebExecutor). Twice, failing closed both
+times: `webRequest.onBeforeRequest` cancels (with `<all_urls>`, so it sees
+requests from pages outside `.alt` too), and the proxy filter sends refused
+requests to the dead proxy (it also sees Gecko's own and restricted pages'
+requests; an exception in it would otherwise send the request direct).
+
+- The proxy filter alone wasn't enough: on the emulator, a page's fetch
+  that its service worker passed on, redirected by the app's server to the
+  other app, reached the other app in 2 of 3 runs with no call to the
+  filter for the new URL (in the third the redirect wasn't followed at
+  all). With webRequest in front, it was refused in every run since.
+- The proxy phase gets `frameAncestors` (ProxyChannelFilter's request data),
+  and `documentUrl`/`originUrl` only for content principals (opaque and
+  system principals give none).
+- Check 10 sends 17 kinds of request (fetch, POST, XHR, img, script, CSS,
+  preload, iframe, form, WebSocket, EventSource, beacon, a redirect from
+  the page's own server, dedicated worker, service worker, same-origin
+  frame, sandboxed frame): none reach the other app, all reach the page's
+  own; 10c sends them from a page outside `.alt` (the test app's loopback
+  address): none arrive. Negative control (refusal off, desktop): all 17
+  got through, and from outside too.
+- App windows also deny other apps' subframes (`onSubframeLoadRequest`).
+
+### Connection limit
+
+Gecko's per-proxy limit (`max-persistent-connections-per-proxy`) only
+applies to HTTP(S) proxies (`nsHttpConnectionMgr::MaxPersistConnections`);
+through SOCKS the per-host one does, 6 by default. Raised to 32. Check 12
+(10 open EventSources, then a fetch): passes with 32; with
+`--pref network.http.max-persistent-connections-per-server=6`, 6/10
+streams open and the fetch times out.
+
+### window.kith
+
+`web/kith.d.ts` is the contract. The app pushes every app's state to the
+extension; per host, a `contentScripts.register` entry carries the current
+state into a document_start content script that builds the objects in the
+page's compartment (page constructors, `exportFunction` getters), and live
+updates come over a port. On the emulator (`--network`): connected/direct
+with generation 1 at load; server killed and restarted: `change`
+(connecting), `change` (unreachable), `offline`, `change` (connected),
+`online`, generation 2.
+
+### Window lifecycle
+
+- `onKill`: the session is closed; reopening it isn't enough, the
+  GeckoView has to be given the session again (`releaseSession` +
+  `setSession`), or it stays blank behind the connecting screen.
+- `onSessionStateChange` comes at most every 10 s
+  (`browser.sessionstore.interval` in GeckoView), so a revived or
+  restored window can come back up to 10 s behind.
+- `settings put global always_finish_activities 1` has no effect on the
+  emulator (the developer options screen also tells the activity
+  manager), so `--ui` covers process death with `am kill` instead.
+
+| Run | Result |
+|---|---|
+| desktop (`nix run .#desktop-check`, default and `--open`) | **22/22** each |
+| emulator default, `--open` | **24/24** each |
+| emulator `--ui` | **59/59** |
+| emulator `--network` | **18/18** |
+| `cargo test --workspace`, clippy `-D warnings`, `cargo fmt --check`, `assembleDebug`, `assembleRelease` | pass |
+
 ## Next
 
 - In-app scanner, identity header (TARGET.md sequence, step 7).

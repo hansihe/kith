@@ -10,6 +10,19 @@ import java.io.File
  * hooks for e2e/check.py.
  */
 object DebugHooks {
+    /**
+     * Test switch, set by [TestBrowserActivity] (`skip_config`): never
+     * configure the extension, so `*.alt` loads fail closed.
+     */
+    var skipConfig = false
+
+    /**
+     * Page URLs and titles (PAGE_STOP, TITLE), whole manifests and
+     * outside links in logcat: check.py reads them. Release builds leave
+     * them out.
+     */
+    const val VERBOSE_LOGS = true
+
     /** Names a file in the app's cache that answers file prompts. */
     private const val FILE_PROMPT_PROP = "debug.kith.file_prompt"
 

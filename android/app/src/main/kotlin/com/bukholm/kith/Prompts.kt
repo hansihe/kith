@@ -291,8 +291,16 @@ class WebPrompts(
 
     // --- files ---------------------------------------------------------------
 
+    /**
+     * The picker's answer. None is waiting for it when the window was
+     * recreated meanwhile (after process death: the page and its prompt
+     * are gone, so the file has nowhere to go).
+     */
     private fun onPicked(result: ActivityResult) {
-        val pending = filePending ?: return
+        val pending = filePending ?: run {
+            Log.w(TAG, "PROMPT file picked, but no prompt is waiting (window recreated); dropped")
+            return
+        }
         filePending = null
         val data = result.data
         val uris = if (result.resultCode == Activity.RESULT_OK && data != null) {

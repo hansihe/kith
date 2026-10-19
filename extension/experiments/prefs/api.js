@@ -12,6 +12,7 @@ const ALLOWED_PREFS = new Set([
   "dom.securecontext.allowlist",
   "security.warn_submit_secure_to_insecure",
   "browser.fixup.fallback-to-https",
+  "network.http.max-persistent-connections-per-server",
 ]);
 
 const ExtensionError = globalThis.ExtensionUtils?.ExtensionError ?? Error;

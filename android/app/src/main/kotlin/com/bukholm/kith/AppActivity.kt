@@ -33,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,7 +58,9 @@ import uniffi.tunnel_ffi.ConnectionState
  *
  * The window never leaves the app's origin: links to other sites open in
  * the default browser, links to another saved app open that app, and an
- * unknown `.alt` host offers to add it.
+ * unknown `.alt` host offers to add it. Frames can't show another app
+ * (the extension also refuses every request from this app's pages to
+ * another app, see extension/background.js).
  *
  * Its chrome ([Chrome], [AppWindowFrame]) follows the app's entry on the
  * list as it changes: the manifest Gecko reports (passed on to
@@ -84,6 +87,12 @@ import uniffi.tunnel_ffi.ConnectionState
  * instead; removing the app while its window is open closes the window.
  *
  * Web dialogs come from [WebPrompts]; the app's menu from [AppMenuItems].
+ *
+ * The window outlives what would otherwise recreate it: configuration
+ * changes are handled in place (the manifest's `configChanges`), and when
+ * Android kills the page's content process (it does in the background), or
+ * it crashes, the session is reopened on its last state. After process
+ * death the window comes back with that state too ([onSaveInstanceState]).
  */
 class AppActivity : ComponentActivity() {
     private lateinit var host: String
@@ -96,6 +105,7 @@ class AppActivity : ComponentActivity() {
         private set
 
     private lateinit var session: GeckoSession
+    private lateinit var view: GeckoView
     private lateinit var prompts: WebPrompts
     private var chrome by mutableStateOf(Chrome.PLAIN)
     private var canGoBack by mutableStateOf(false)
@@ -109,6 +119,11 @@ class AppActivity : ComponentActivity() {
 
     private lateinit var recovery: OfflineRecovery
     private var startedOnce = false
+
+    /** The session's latest state (history, form data, scroll positions). */
+    private var sessionState: GeckoSession.SessionState? = null
+    /** The content process went away in the background: revive the session on [onStart]. */
+    private var reviveOnStart = false
 
     /** What the task description shows now (label, icons, colour), and the job setting it. */
     private var taskShown: Any? = null
@@ -141,8 +156,21 @@ class AppActivity : ComponentActivity() {
         recovery = OfflineRecovery(host, lifecycleScope) { session.loadUri(it) }
         prompts = WebPrompts(this, appName = { name }, isSameOrigin = { isSameOrigin(Uri.parse(it)) })
 
+        // After process death: the page as it was, if this is still the same app.
+        val restored = savedInstanceState?.takeIf { it.getString(SAVED_HOST) == host }
+            ?.getString(SAVED_SESSION)
+            ?.let { GeckoSession.SessionState.fromString(it) }
+
         session = GeckoSession().apply {
-            progressDelegate = LoggingProgressDelegate { success -> if (success) recovery.loaded() }
+            progressDelegate = object : LoggingProgressDelegate({ success -> if (success) recovery.loaded() }) {
+                /** Gecko collects it at most every 10 s (`browser.sessionstore.interval`). */
+                override fun onSessionStateChange(session: GeckoSession, state: GeckoSession.SessionState) {
+                    sessionState = state
+                    if (DebugHooks.VERBOSE_LOGS) {
+                        Log.i(TAG, "SESSION_STATE host=$host entry=${state.currentIndex + 1}/${state.size}")
+                    }
+                }
+            }
             contentDelegate = object : LoggingContentDelegate(onTitle = { pageTitle = it }) {
                 override fun onFirstContentfulPaint(session: GeckoSession) {
                     painted = true
@@ -151,12 +179,16 @@ class AppActivity : ComponentActivity() {
                 override fun onWebAppManifest(session: GeckoSession, manifest: JSONObject) {
                     manifestSeen(manifest)
                 }
+
+                override fun onKill(session: GeckoSession) = contentGone("killed")
+
+                override fun onCrash(session: GeckoSession) = contentGone("crashed")
             }
             navigationDelegate = Navigation()
             promptDelegate = prompts
             open(Engine.runtime(this@AppActivity))
         }
-        val view = GeckoView(this).apply { setSession(this@AppActivity.session) }
+        view = GeckoView(this).apply { setSession(this@AppActivity.session) }
 
         setContent {
             KithTheme {
@@ -241,9 +273,59 @@ class AppActivity : ComponentActivity() {
         val start = app.startUrl
         lifecycleScope.launch {
             if (!Kith.awaitReady(host)) Log.w(TAG, "$host not ready; loading anyway (fails closed)")
-            Log.i(TAG, "APP_WINDOW_LOAD $host $start")
-            session.loadUri(start)
+            if (restored != null) {
+                Log.i(TAG, "SESSION_RESTORED host=$host entries=${restored.size}")
+                sessionState = restored
+                session.restoreState(restored)
+            } else {
+                Log.i(TAG, "APP_WINDOW_LOAD $host $start")
+                session.loadUri(start)
+            }
         }
+    }
+
+    /**
+     * The page as it is, for the window Android recreates after killing the
+     * process in the background. Not if it's too big for the bundle (its
+     * transaction is limited to about 1 MB, shared with other state):
+     * then the window starts over at the start URL.
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!::host.isInitialized) return
+        val state = sessionState?.toString() ?: return
+        if (state.length > MAX_SAVED_SESSION) {
+            Log.w(TAG, "SESSION_NOT_SAVED host=$host ${state.length} chars")
+            return
+        }
+        outState.putString(SAVED_HOST, host)
+        outState.putString(SAVED_SESSION, state)
+    }
+
+    /**
+     * The content process died (Android kills it in the background, or it
+     * crashed). The session is closed then, and the window would stay
+     * blank: reopen it on its last state, now if the window is visible,
+     * else when it comes back (reviving in the background would only get
+     * the process killed again). The page's dialogs went with it.
+     */
+    private fun contentGone(how: String) {
+        Log.w(TAG, "CONTENT_GONE host=$host $how")
+        prompts.dismissAll()
+        painted = false
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) revive() else reviveOnStart = true
+    }
+
+    private fun revive() {
+        reviveOnStart = false
+        if (session.isOpen) return
+        session.open(Engine.runtime(this))
+        // The view drew the closed session's compositor: attach it again.
+        view.releaseSession()
+        view.setSession(session)
+        val state = sessionState
+        Log.i(TAG, "SESSION_REVIVED host=$host restored=${state != null}")
+        if (state != null) session.restoreState(state) else session.loadUri(app?.startUrl ?: "http://$host/")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -339,7 +421,7 @@ class AppActivity : ComponentActivity() {
      * app's own manifest counts (its start_url on this origin).
      */
     private fun manifestSeen(json: JSONObject) {
-        Log.i(TAG, "GECKO_MANIFEST host=$host ${json.toString().take(1500)}")
+        if (DebugHooks.VERBOSE_LOGS) Log.i(TAG, "GECKO_MANIFEST host=$host ${json.toString().take(1500)}")
         val manifest = AppManifest.fromGecko(json, host)
         if (manifest == null) {
             Log.w(TAG, "MANIFEST_IGNORED host=$host start_url=${json.optString("start_url").take(200)}")
@@ -356,6 +438,7 @@ class AppActivity : ComponentActivity() {
         super.onStart()
         if (!::recovery.isInitialized) return
         recovery.foreground = true
+        if (reviveOnStart) revive()
         if (startedOnce) {
             if (recovery.offline != null) {
                 recovery.retryNow("foreground")
@@ -455,6 +538,20 @@ class AppActivity : ComponentActivity() {
             return null
         }
 
+        /**
+         * Frames: never another app's pages. Its server would take this
+         * window's requests for this phone's own (and the extension refuses
+         * them anyway). Other sites' frames are the page's business.
+         */
+        override fun onSubframeLoadRequest(session: GeckoSession, request: LoadRequest): GeckoResult<AllowOrDeny> {
+            val other = Uri.parse(request.uri).host?.lowercase()?.removeSuffix(".")
+            if (other != null && other.endsWith(".alt") && other != host) {
+                Log.w(TAG, "SUBFRAME_BLOCKED host=$host frame=$other")
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+            return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        }
+
         /** Top-level loads only (frames have their own callback). */
         override fun onLoadRequest(session: GeckoSession, request: LoadRequest): GeckoResult<AllowOrDeny> {
             val uri = Uri.parse(request.uri)
@@ -498,16 +595,44 @@ class AppActivity : ComponentActivity() {
             }
             return
         }
-        Log.i(TAG, "LEAVE_ORIGIN $uri")
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == null || scheme in LOCAL_SCHEMES) {
+            Log.w(TAG, "LEAVE_BLOCKED scheme=$scheme")
+            return
+        }
+        // Where people go is their business: the whole URL in debug builds only.
+        Log.i(TAG, "LEAVE_ORIGIN " + if (DebugHooks.VERBOSE_LOGS) uri.toString() else "scheme=$scheme")
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "No app can open this link.", Toast.LENGTH_SHORT).show()
+        } catch (e: RuntimeException) {
+            // E.g. a SecurityException from an app that won't take it: a page
+            // mustn't be able to crash the window.
+            Log.w(TAG, "LEAVE_FAILED scheme=$scheme: $e")
+            Toast.makeText(this, "Couldn't open this link.", Toast.LENGTH_SHORT).show()
         }
     }
 
     companion object {
         private const val CONNECTING_DELAY_MS = 500L
+
+        /**
+         * Schemes never handed to other apps: they name this app's own
+         * files and content (`file:`, `content:`), would let a page pick
+         * the receiving component (`intent:`, `android-app:`), or only mean
+         * something inside a browser.
+         */
+        private val LOCAL_SCHEMES = setOf(
+            "file", "content", "intent", "android-app", "android.resource",
+            "javascript", "vbscript", "data", "blob", "about", "view-source",
+            "jar", "resource", "chrome", "moz-extension",
+        )
+
+        private const val SAVED_HOST = "kith.host"
+        private const val SAVED_SESSION = "kith.session"
+        /** Characters of session state saved for process death, at most (UTF-16: twice the bytes). */
+        private const val MAX_SAVED_SESSION = 100_000
 
         /** Boolean extra: open with the connection sheet showing. */
         const val EXTRA_STATUS = "status"

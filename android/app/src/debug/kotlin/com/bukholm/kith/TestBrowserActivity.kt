@@ -6,6 +6,9 @@ import android.os.Bundle
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -35,7 +38,7 @@ class TestBrowserActivity : Activity() {
 
         val launch = LaunchConfig.from(intent)
         Log.i(TAG, "launch: url=${launch.url} links=${launch.links} skip_config=${launch.skipConfig}")
-        Engine.configDisabled = launch.skipConfig
+        DebugHooks.skipConfig = launch.skipConfig
         Kith.start(this)
 
         session = GeckoSession().apply {
@@ -71,7 +74,7 @@ class TestBrowserActivity : Activity() {
 
     /** Adds [links] to the in-app tunnel; null if it isn't running. */
     private suspend fun addLinks(links: List<String>): List<String>? = try {
-        val added = Kith.addUnsaved(links)
+        val added = addUnsaved(links)
         val proxy = Kith.tunnel().proxyConfig()
         Log.i(TAG, "TUNNEL_READY port=${proxy.port} hosts=[${added.joinToString(",")}]")
         added
@@ -83,6 +86,30 @@ class TestBrowserActivity : Activity() {
     }
 
     /**
+     * Adds [links] to the tunnel without saving them, each on its own.
+     * Returns the hosts of those that worked, in order, and logs the others.
+     */
+    private suspend fun addUnsaved(links: List<String>): List<String> {
+        val tunnel = Kith.tunnel()
+        val hosts = coroutineScope {
+            links.map { link ->
+                async {
+                    try {
+                        tunnel.addLink(link)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.e(TAG, "TUNNEL_ADD_FAILED ${e::class.simpleName}: ${e.message}")
+                        null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        Kith.pushConfig()
+        return hosts
+    }
+
+    /**
      * A launch while this activity is on top (`am start --activity-single-top`):
      * add any new links (the extension gets the new host list) and load the
      * URL in this session.
@@ -91,7 +118,7 @@ class TestBrowserActivity : Activity() {
         super.onNewIntent(intent)
         val launch = LaunchConfig.from(intent)
         Log.i(TAG, "new intent: url=${launch.url} links=${launch.links}")
-        scope.launch { start(launch.copy(skipConfig = Engine.configDisabled)) }
+        scope.launch { start(launch.copy(skipConfig = DebugHooks.skipConfig)) }
     }
 
     override fun onDestroy() {

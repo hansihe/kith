@@ -2,12 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
-        <!-- e2e/check.py's page checks: takes a proxy config from intent
-             extras, so debug builds only. -->
+        <!-- e2e/check.py's page checks: takes links to add and a URL from
+             intent extras, so debug builds only. Exported for adb, and
+             only for it: android.permission.DUMP is held by the shell
+             and system apps, and other apps can't get it (short of adb
+             granting it), so they can't start these two. -->
         <activity
             android:name=".TestBrowserActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
             android:exported="true"
+            android:permission="android.permission.DUMP"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
         <!-- e2e/check.py: opens an app window by its data URI from adb
@@ -17,6 +21,7 @@
         <activity-alias
             android:name=".DebugAppWindow"
             android:exported="true"
+            android:permission="android.permission.DUMP"
             android:targetActivity=".AppActivity" />
     </application>
 

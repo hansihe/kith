@@ -35,7 +35,10 @@ browser: two `kith serve` servers, apps added through the paste field and
 a kith://add VIEW intent, the page checks in the app window, a restart that
 must reopen the saved app without a new invite, every web dialog answered
 through the native dialogs (/dialogs on the test app; a file upload through
-the debug build's file prompt hook), site data persisting and cleared by
+the debug build's file prompt hook), the window keeping its page when its
+content process is killed (open and in the background) and when the
+process is killed in the background, site
+data persisting and cleared by
 removal (/storage), the offline screen with the server stopped and its
 auto-retry once it is back, the not-paired screen after `kith serve
 remove` and pairing again from it, and removal. Screenshots go to the out
@@ -58,7 +61,8 @@ With --network, the runner checks the app windows' connection status
 (pill, sheet, bar dot, offline screen, list) while it breaks things: a
 `kith serve` killed and restarted, airplane mode, Wi-Fi off with mobile
 data on, Kith force-stopped (the first connection must be direct, from
-remembered addresses) and the phone removed from a server. Both apps poll
+remembered addresses), a server killed and restarted under a page that
+records what `window.kith` tells it, and the phone removed from a server. Both apps poll
 the test app (`/poll`), whose arrival times show stalls. It is a mode of
 its own rather than steps under --ui: it changes the device's network
 (restored at the end, also on failure) and spends most of its time waiting
@@ -224,6 +228,9 @@ class Backend:
         self.host_list = hosts
         self.hosts = ",".join(hosts)
         self.page_url = f"http://{self.app_host}/?other={self.other_host}"
+        # Check 10c: a page outside .alt (the test app's loopback address)
+        # sending requests to both apps.
+        self.xapp_page_url = f"http://127.0.0.1:{self.app_port}/xapp-page?targets={self.hosts}"
         print(f"app host: {self.app_host}")
         return self
 
@@ -412,6 +419,7 @@ def run_desktop(args, out):
             "dom.securecontext.allowlist": backend.hosts,
             "browser.fixup.fallback-to-https": False,
             "security.warn_submit_secure_to_insecure": False,
+            "network.http.max-persistent-connections-per-server": 32,
         }
         prefs.update(dict(args.pref))
         for name, value in prefs.items():
@@ -435,6 +443,10 @@ def run_desktop(args, out):
                 driver.save_screenshot(str(out / "checks.png"))
             print(f"page: {page['url']}\nUA: {page['userAgent']}\n")
             checks = list(page["checks"])
+
+            # 10c. A page outside .alt can't reach the apps.
+            driver.get(backend.xapp_page_url)
+            checks += wait_for_results(driver, prompts)["checks"]
 
             # 9. Hosts outside *.alt go direct.
             driver.get(f"http://127.0.0.1:{backend.app_port}/whoami")
@@ -568,6 +580,18 @@ def run_device(args, out):
                 checks += page["checks"]
             else:
                 checks.append(check("page checks", False, "page never reported results"))
+
+            # 10c. A page outside .alt can't reach the apps.
+            dev.launch(url=backend.xapp_page_url, add=backend.links)
+            deadline = time.time() + 90
+            xapp = None
+            while time.time() < deadline and not xapp:
+                latest = backend.latest_results()
+                xapp = latest if latest and latest["url"] == backend.xapp_page_url else None
+                time.sleep(1)
+            checks += xapp["checks"] if xapp else [check("10c from a non-.alt page: blocked", False,
+                                                         "page never reported results")]
+            dev.save_log("xapp-page")
 
             # 9. Hosts outside *.alt go direct.
             whoami = f"http://127.0.0.1:{backend.app_port}/whoami"
@@ -881,8 +905,8 @@ def run_ui(args, out):
     and one through a VIEW intent (as when the system camera scans its QR
     code), run the page checks in the app window, restart the app and open
     the saved app without a new invite, check the manifests' chrome and
-    shortcuts, dialogs, storage, offline and not paired, then remove
-    both."""
+    shortcuts, dialogs, the window keeping its page when processes are
+    killed, storage, offline and not paired, then remove both."""
     dev = Device(args.serial, out)
     ui = Ui(dev)
     model = dev.adb("shell", "getprop", "ro.product.model").strip()
@@ -1268,6 +1292,84 @@ def run_ui(args, out):
              and len(paired_clients(state)) == 1,
              "recovered" if recovered else "window didn't recover")
         dev.save_log("ui-not-paired")
+
+    def kill_content():
+        """Kills Kith's content processes (GeckoView's `:tab…`), as Android
+        does in the background; run-as can, being the app's uid (debug
+        builds). Returns how many."""
+        out = dev.adb("shell", "ps", "-A", "-o", "PID,NAME")
+        pids = [line.split()[0] for line in out.splitlines() if f"{PACKAGE}:tab" in line]
+        if pids:
+            dev.adb("shell", "run-as", PACKAGE, "kill", "-9", *pids, check=False)
+        return len(pids)
+
+    def lifecycle_checks(host):
+        """The window keeps its page through what Android does to it: the
+        content process killed while the window is open and while it is in
+        the background (the session is reopened on its last state), and the
+        whole process killed in the background (the window comes back from
+        its saved state). Each time the page is the one it was, and still
+        follows links. ("Don't keep activities" would be the cheap way to
+        recreate just the activity, but `settings put global
+        always_finish_activities 1` doesn't take effect without the
+        developer options screen.)"""
+        landing(host, "/nav?n=1")
+        open_fresh(host)
+        wait_title("nav:1")
+
+        def follow(page):
+            """Taps the page's link to nav:<page>; True once it shows and
+            Gecko has collected the session state with it (every 10 s at
+            most), which is what a revived window comes back to."""
+            dev.adb("logcat", "-c")
+            ui.tap_center()
+            return bool(dev.wait_for_log(rf"(?m)TITLE nav:{page}\s*$", 20)
+                        and dev.wait_for_log(rf"SESSION_STATE host={re.escape(host)} entry={page}/", 20))
+
+        def back_and_working(name, page, how, detail=""):
+            """After the window came back (`how`: SESSION_REVIVED or
+            SESSION_RESTORED): it shows nav:<page> and follows a link."""
+            back = dev.wait_for_log(rf"{how} host={re.escape(host)}(.*)", 30)
+            shown = back and dev.wait_for_log(rf"(?m)TITLE nav:{page}\s*$", 30)
+            reloaded = f"APP_WINDOW_LOAD {host}" in dev.log()
+            ui.screenshot(out / f"lifecycle-{page}.png")
+            works = shown and follow(page + 1)
+            return step(name, back and shown and works and not reloaded,
+                        f"{back.group(0) if back else f'no {how}'}; nav:{page} {'shown' if shown else 'not shown'},"
+                        f" link {'works' if works else 'broken'}" + ("; started over" if reloaded else "") + detail)
+
+        if not follow(2):
+            raise RuntimeError("nav:2 never showed, or its session state never came")
+
+        # Killed while open: revived at once.
+        dev.adb("logcat", "-c")
+        killed = kill_content()
+        back_and_working("content process killed (window open): page back, working", 2, "SESSION_REVIVED",
+                         f"; {killed} content process(es) killed")
+
+        # Killed in the background: revived once the window is back.
+        home(clear_log=True)
+        time.sleep(1)
+        killed = kill_content()
+        gone = dev.wait_for_log(rf"CONTENT_GONE host={re.escape(host)}", 10)
+        early = "SESSION_REVIVED" in dev.log()
+        ui.tap(rid=f"app:{host}", fx=0.2)
+        back_and_working("content process killed (in the background): page back on return", 3, "SESSION_REVIVED",
+                         f"; {killed} killed, {'gone noticed' if gone else 'never noticed'}"
+                         + ("; revived in the background" if early else ""))
+
+        # The process killed in the background (the launcher in front).
+        dev.adb("shell", "input", "keyevent", "KEYCODE_HOME")
+        time.sleep(2)
+        dev.adb("shell", "am", "kill", PACKAGE)
+        time.sleep(1)
+        dead = not dev.adb("shell", "pidof", PACKAGE, check=False).strip()
+        home(clear_log=True)
+        ui.tap(rid=f"app:{host}", fx=0.2)
+        back_and_working("process killed in the background: restored from its saved state", 4,
+                         "SESSION_RESTORED", "" if dead else "; but the process was still alive")
+        landing(host, "")
+        dev.save_log("ui-lifecycle")
 
     def set_manifest(host, members):
         """Members the test app merges over its base manifest for `host`
@@ -1695,17 +1797,21 @@ def run_ui(args, out):
             # 8. Web dialogs, answered through the native UI.
             dialog_checks(app_host)
 
-            # 9. Site data: it persists, and removing the app clears it.
+            # 9. The window keeps its page when its content process, the
+            # activity or the whole process is killed.
+            lifecycle_checks(app_host)
+
+            # 10. Site data: it persists, and removing the app clears it.
             storage_checks(other_host, other_link)
 
-            # 10. Offline: the server stops, then comes back.
+            # 11. Offline: the server stops, then comes back.
             offline_checks(app_host)
 
-            # 11. Not paired: the server removed this phone; pair again from
+            # 12. Not paired: the server removed this phone; pair again from
             # the screen's action.
             not_paired_checks(app_host)
 
-            # 12. Remove both (menu and long-press); app's shortcuts, icons
+            # 13. Remove both (menu and long-press); app's shortcuts, icons
             # and window after removal.
             home(clear_log=True)
             ui.tap(rid=f"menu:{app_host}")
@@ -1851,6 +1957,17 @@ def run_network(args, out):
         started = time.time()
         m = dev.wait_for_log(pattern, timeout)
         return m, time.time() - started
+
+    def kith_report(host, done, timeout):
+        """The newest /poll report from `host` (its window.kith log) once
+        `done(log)` holds, or None."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            got = [r for r in testapp(backend, "/reports/kith") if r.get("host") == host]
+            if got and done(got[-1]["log"]):
+                return got[-1]
+            time.sleep(1)
+        return None
 
     def pill(host, problem, timeout):
         """Waits for the window's pill to show `problem` (a regex:
@@ -2028,7 +2145,42 @@ def run_network(args, out):
             step("last seen saved on the list", all(seen.values()), json.dumps(seen))
             dev.save_log("net-restart-kith")
 
-            # 6. Not paired: app's server removes this phone.
+            # 6. What the page sees (window.kith, web/kith.d.ts), recorded by
+            # /poll: connected at load; app's server killed and restarted
+            # gives `offline`, then `online` on a new connection, with a
+            # `change` for each state.
+            testapp(backend, "/reports/kith", method="DELETE")
+            ui.tap(rid="bar_reload")
+            loaded = kith_report(app_host, lambda log: log, timeout=30)
+            first = loaded["log"][0] if loaded else {}
+            step("window.kith at load: connected, with a path",
+                 first.get("kith") and first.get("state") == "connected" and first.get("path") in ("direct", "relay")
+                 and isinstance(first.get("generation"), int) and first["generation"] >= 1, json.dumps(first))
+            dev.adb("logcat", "-c")
+            killed = time.time()
+            backend.kill_kith_server("app")
+            down = pill(app_host, "offline", 40)
+            backend.run_kith_server("app")
+            up = pill(app_host, "none", 60)
+            timings["kith_api_down_s"] = down and round(time.time() - killed, 1)
+            back = kith_report(app_host, lambda log: any(e["event"] == "online" for e in log)
+                               and loaded and log[0] == first, timeout=30)
+            log = back["log"] if back else []
+            events = [e["event"] for e in log]
+            changes = [e["state"] for e in log if e["event"] == "change"]
+            offline_at = events.index("offline") if "offline" in events else None
+            online_at = events.index("online") if "online" in events else None
+            final = log[-1] if log else {}
+            detail = (f"events {' '.join(events)}; states at change: {' '.join(changes)};"
+                      f" generation {first.get('generation')} -> {final.get('generation')}")
+            step("window.kith: offline, then online on a new connection, change for each",
+                 down is not None and up is not None and offline_at is not None and online_at is not None
+                 and offline_at < online_at and log[online_at]["state"] == "connected"
+                 and "unreachable" in changes and changes[-1] == "connected"
+                 and final.get("generation", 0) > first.get("generation", 0), detail)
+            dev.save_log("net-kith-api")
+
+            # 7. Not paired: app's server removes this phone.
             wait_ticks(app_host, time.time(), 30)
             dev.adb("logcat", "-c")
             removed = time.time()

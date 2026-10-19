@@ -195,6 +195,10 @@ Apps choose with the manifest's standard `display` member (and
   safe. Links to normal sites open in the default browser; links to another
   installed `.alt` app open that app; an unknown `.alt` host offers to add
   it. This holds in every mode.
+- **Nor do its requests.** The tunnel attaches the phone's identity for an
+  app to every request to it, so only that app's own pages (and its
+  workers) may send it any: requests from another app's page, its frames
+  or workers, or a page outside `.alt`, are refused, redirects included.
 - Status bar colour from `theme_color`; handle edge-to-edge insets.
 - System back goes back in the page's history; at the start page it returns
   to the list.

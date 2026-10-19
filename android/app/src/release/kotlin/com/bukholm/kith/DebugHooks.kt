@@ -5,6 +5,10 @@ import android.net.Uri
 
 /** Release builds: no test hooks (see the debug source set's version). */
 object DebugHooks {
+    val skipConfig: Boolean get() = false
+
+    const val VERBOSE_LOGS = false
+
     @Suppress("UNUSED_PARAMETER")
     fun filePromptAnswer(context: Context): Uri? = null
 

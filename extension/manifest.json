@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Kith",
   "version": "0.1.0",
-  "description": "Routes *.alt through the app's local SOCKS5 proxy.",
+  "description": "Routes *.alt through the app's local SOCKS5 proxy, refusing cross-app requests, and gives app pages window.kith.",
   "browser_specific_settings": {
     "gecko": {
       "id": "kith@bukholm.com",
@@ -11,7 +11,9 @@
   },
   "permissions": [
     "proxy",
-    "*://*.alt/*",
+    "webRequest",
+    "webRequestBlocking",
+    "<all_urls>",
     "nativeMessaging",
     "geckoViewAddons"
   ],

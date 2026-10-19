@@ -44,10 +44,12 @@
 
         <!-- One app's window, in a task of its own keyed by the intent's
              data URI (kith-app://<host>), so opening an app again returns
-             to its task. Not exported: only our own screens open apps. -->
+             to its task. Not exported: only our own screens open apps.
+             It handles every configuration change itself: recreating it
+             would throw away the page (its GeckoSession). -->
         <activity
             android:name=".AppActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|density|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
             android:documentLaunchMode="intoExisting"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />

@@ -13,6 +13,9 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
+import uniffi.tunnel_ffi.ConnectionPath
+import uniffi.tunnel_ffi.ConnectionState
+import uniffi.tunnel_ffi.ServerState
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -33,7 +36,9 @@ data class ProxyConfig(val port: Int, val username: String, val password: String
  * [configure] replaces the config (proxy plus the full host list) and sends
  * it at once if the extension is connected, else as soon as it says
  * `ready`. Every window shares this, so a change made from one (adding or
- * removing an app) reaches all of them.
+ * removing an app) reaches all of them. Likewise [setStates] passes on
+ * every app's connection state, which the extension shows the app's pages
+ * as `window.kith` (web/kith.d.ts).
  *
  * Main thread only (GeckoView calls the delegates there).
  */
@@ -41,6 +46,7 @@ object Engine {
     private var runtime: GeckoRuntime? = null
     private var port: WebExtension.Port? = null
     private var current: JSONObject? = null
+    private var states: JSONObject? = null
     private var nextId = 1
     /** Hosts of each config sent and not yet confirmed, by id. */
     private val pending = mutableMapOf<Int, Set<String>>()
@@ -52,9 +58,6 @@ object Engine {
     val applied: StateFlow<Applied?> = _applied.asStateFlow()
     private val proxies = mutableMapOf<Int, ProxyConfig>()
 
-    /** Test switch: never send a config, so `*.alt` loads fail closed. */
-    var configDisabled = false
-
     /** The runtime, created (and the extension installed) on first use. */
     fun runtime(context: Context): GeckoRuntime = runtime ?: createRuntime(context.applicationContext)
 
@@ -63,7 +66,8 @@ object Engine {
         val runtime = GeckoRuntime.create(
             context,
             GeckoRuntimeSettings.Builder()
-                .consoleOutput(true)
+                // Page console output in logcat: debug builds only.
+                .consoleOutput(debuggable)
                 .remoteDebuggingEnabled(debuggable)
                 .aboutConfigEnabled(debuggable)
                 .allowInsecureConnections(GeckoRuntimeSettings.ALLOW_ALL)
@@ -91,7 +95,7 @@ object Engine {
      * profile, so [hosts] must be every app's host, not just new ones.
      */
     fun configure(proxy: ProxyConfig, hosts: Collection<String>) {
-        if (configDisabled) {
+        if (DebugHooks.skipConfig) {
             Log.i(TAG, "not configuring the extension (skip_config)")
             return
         }
@@ -112,8 +116,20 @@ object Engine {
         applied.first { it != null && it.hosts.containsAll(hosts) }
     }
 
+    /**
+     * Every app's connection state, by host, for the pages' `window.kith`.
+     * The full map each time: hosts that are missing are gone.
+     */
+    fun setStates(states: Map<String, ServerState>) {
+        val json = JSONObject()
+        for ((host, state) in states) json.put(host, pageState(state))
+        this.states = JSONObject().put("type", "states").put("states", json)
+        port?.let { port -> this.states?.let { port.postMessage(it) } }
+    }
+
     private fun send(port: WebExtension.Port) {
         current?.let { port.postMessage(it) }
+        states?.let { port.postMessage(it) }
     }
 
     private object Messages : WebExtension.MessageDelegate {
@@ -162,6 +178,12 @@ object Engine {
         // Gecko's insecure-form warning ignores the allowlist, so it would
         // show for every form an app posts to its own http origin.
         put("security.warn_submit_secure_to_insecure", false)
+        // HTTP/1.1's 6 connections per host would let a few long-lived
+        // streams (EventSource, long polls) hold up an app's other
+        // requests. Here each is a stream on one iroh connection, and the
+        // runtime only shows .alt apps. Through a SOCKS proxy this is the
+        // limit that applies (the per-proxy one is for HTTP proxies).
+        put("network.http.max-persistent-connections-per-server", 32)
     }
 
     private fun configMessage(id: Int, proxy: ProxyConfig, hosts: List<String>) = JSONObject()
@@ -175,6 +197,33 @@ object Engine {
                 .put("password", proxy.password),
         )
         .put("prefs", JSONObject(prefs(hosts)))
+}
+
+/**
+ * What `window.kith.connection` says for [state] (see web/kith.d.ts):
+ * Idle (no connection open, none failing: the next request dials) counts
+ * as connecting.
+ */
+private fun pageState(state: ServerState): JSONObject {
+    val connection = state.connection
+    val json = JSONObject()
+        .put(
+            "state",
+            when (connection) {
+                ConnectionState.Idle, ConnectionState.Connecting -> "connecting"
+                is ConnectionState.Connected -> "connected"
+                is ConnectionState.Unreachable -> "unreachable"
+                is ConnectionState.NotPaired -> "not-paired"
+            },
+        )
+        .put("generation", state.generation.toLong())
+    if (connection is ConnectionState.Connected) {
+        json.put("path", if (connection.path == ConnectionPath.DIRECT) "direct" else "relay")
+        json.put("rttMs", connection.rttMs.toLong())
+    } else {
+        json.put("path", JSONObject.NULL).put("rttMs", JSONObject.NULL)
+    }
+    return json
 }
 
 /** Awaits a [GeckoResult] from a coroutine. */
