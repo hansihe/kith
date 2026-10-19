@@ -10,11 +10,11 @@ over iroh. See [brief.md](brief.md) for the original design,
 
 | Path | What |
 |---|---|
-| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). `IrohConnector` speaks Kith paired mode, dumbpipe, or picks automatically, with a separate phone identity per server. |
+| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). `IrohConnector` speaks Kith paired mode, dumbpipe, or picks automatically, with a separate phone identity per server; it tracks each server's connection state, fails fast for unreachable ones and remembers their direct addresses. |
 | `crates/kith-proto` | Kith paired mode wire format, invite tokens, `kith://add` links, phone-side `pair`/`connect`. |
 | `crates/kith-server` | Server SDK for paired mode: allowed phones and invites (memory or JSON file), iroh protocol handlers, an axum listener exposing the phone's id, forwarding to a TCP port, invite links and QR codes. Examples in `examples/`: `axum.rs` (an axum app that greets the phone by id) and `proxy.rs` (a local web app behind Kith). |
 | `crates/tunnel-cli` | `tunnel` binary: `tunnel socks` (browser-side proxy: `--add <kith link>`, `--dumbpipe <ticket>` or `--map host=addr`) and `tunnel serve` (paired-mode server in front of a local port, `--invite` to print one at startup, plus `invite`, `clients`, `remove`). |
-| `crates/tunnel-ffi` | uniffi bindings for Android: `Tunnel` runs the SOCKS proxy and iroh in the app (`addLink`, `proxyConfig`, `networkChanged`), logs to logcat. |
+| `crates/tunnel-ffi` | uniffi bindings for Android: `Tunnel` runs the SOCKS proxy and iroh in the app (`addLink`, `proxyConfig`, `networkChanged`, per-app connection `state` with a listener, `retry`), logs to logcat. |
 | `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
 | `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
 | `extension/` | Built-in WebExtension: routes `*.alt` to the SOCKS proxy (fails closed until configured) and sets Gecko prefs through a privileged experiment API. |
@@ -84,7 +84,7 @@ nix run .#emulator -- stop           # or: status; start --wipe resets the data
 # Serve a local web app in paired mode and pair a proxy with it by hand.
 cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state --invite
 cargo run -p tunnel-cli -- serve invite --state ./state --qr   # another kith://add link
-cargo run -p tunnel-cli -- socks --identity ./phone.key --add '<link>'
+cargo run -p tunnel-cli -- socks --identity ./phone.key --data-dir ./phone-data --add '<link>'
 
 # Browse any app served by dumbpipe through the proxy by hand.
 dumbpipe listen-tcp --host 127.0.0.1:3000         # prints a ticket

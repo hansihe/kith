@@ -203,9 +203,11 @@ or expect relay timings.
 - A server that crashes (rather than shuts down) leaves a cached connection
   that looks alive until iroh's idle timeout (about 15–30 s). A CONNECT in that
   window succeeds at the SOCKS level and then fails. Phase 3's connection
-  state work should cover this.
+  state work should cover this. (Noticed in 8 s since; see
+  [Connection state](#connection-state-remembered-addresses-failing-fast).)
 - A phone that isn't paired dials again on every CONNECT to learn that; a
-  short negative cache would make "not paired" fail fast.
+  short negative cache would make "not paired" fail fast. (Cached since;
+  see [Connection state](#connection-state-remembered-addresses-failing-fast).)
 - Used-up and expired invites stay in the store (so pairing reports why);
   nothing prunes them yet. (Pruned since; see
   [Server SDK: invites, short links](#server-sdk-invites-short-links-examples).)
@@ -363,9 +365,11 @@ the phone's Google accounts; `spike/out` is not committed.
 - "Can't reach" takes about 30 s to appear: the failed load (15 s dial
   timeout) plus a probe that dials again (10 s). A short negative cache, or
   reporting the dial error to the window, would make it a few seconds;
-  until then it says "Checking…".
+  until then it says "Checking…". (18 s since, the dial timeout; see
+  [Connection state](#connection-state-remembered-addresses-failing-fast).)
 - A server that crashed leaves a connection that looks alive, so the probe
   says reachable and the screen shows "didn't load" until iroh notices.
+  (The tunnel notices in 3–8 s since.)
 - A probe for an app being added uses a temporary endpoint with the same
   key as the real one; tapping Add mid-probe briefly gives two.
 - The dumbpipe probe only checks that a connection opens.
@@ -746,7 +750,8 @@ accounts or personal data are in them.
   37 stream opens were on the relay (150–820 ms each), the rest
   direct. A fix that leaks nothing: the phone remembers the direct addresses
   it learned for each server in its own storage and dials them next time,
-  next to the relay.
+  next to the relay. (Done since: 18–22 ms; see
+  [Connection state](#connection-state-remembered-addresses-failing-fast).)
 - **Examples** (`crates/kith-server/examples/`): `axum` and `proxy` each
   printed a 174-character link and a 61×31 QR code about 1.8 s after
   starting, served a CLI phone (`Hello, phone <id>` and the upstream page)
@@ -765,6 +770,187 @@ accounts or personal data are in them.
   refused redemption. The `Store` trait is unchanged;
   `InviteRecord::is_prunable` is there for other stores. With a startup
   invite a day, the file holds at most about eight.
+
+## Connection state, remembered addresses, failing fast
+
+Part A of the status work: `IrohConnector` tracks a state per server,
+remembers direct addresses, fails fast and notices dead connections; the
+FFI exposes it. The Android UI on top (pill, list status) is part B.
+
+### States
+
+| State | When |
+|---|---|
+| `Idle` | no connection and nothing failing: not used yet, or the endpoint closed after 5 idle minutes |
+| `Connecting` | a dial is in flight, or a lost connection (closed by the server, or gone silent) is being dialled again; CONNECTs wait for it |
+| `Connected { path, rtt }` | the selected path of the paired-mode connection (`Direct` or `Relay`, from `Connection::paths_stream`), published again when it changes; RTT is read live |
+| `Unreachable { since, error }` | the last dial failed (15 s without answer, or no path at all) |
+| `NotPaired { since }` | the server refused this phone, at connect or by closing a live connection |
+
+- **Changes** go to `IrohConnector::subscribe()` (a broadcast of `(id,
+  ServerStatus)`); RTT changes alone don't count. `ServerStatus` adds
+  `last_connected`: now while connected, else when the last connection
+  ended or pairing succeeded.
+- **Dials run in their own task** and record their outcome before waking
+  the waiters, so concurrent CONNECTs still share one attempt, an attempt
+  finishes even if the CONNECT that started it is gone, and nobody sees
+  `Unreachable` while a dial is merely in flight.
+- **Dumbpipe servers** have a connection per stream, so their `Connected`
+  is a snapshot of the last connection.
+
+### Failing fast
+
+- `Unreachable`: CONNECTs fail at once ("host unreachable") while a
+  background dialler tries again after 2 s, doubling to 30 s, at once on
+  `network_change()`, and on `retry(id)` (dials now, returns the state once
+  the attempt is over). It stops after the idle timeout (5 min) without
+  use; then the next CONNECT dials itself rather than trusting an old
+  failure. A failed CONNECT counts as use.
+- `NotPaired`: CONNECTs fail at once ("not allowed") for 3 minutes, until
+  `retry` or pairing again (`add_link` with an invite).
+- **Dial timeout stays 15 s.** A shorter one after a restart with
+  remembered addresses doesn't help: a server that is up answers on them in
+  milliseconds, but a server that moved still needs the relay, which takes
+  as long as without them. After a network change the relay connection is
+  set up again, so dials take longer there, not shorter.
+
+| | before | after |
+|---|---|---|
+| CONNECT, server stopped (desktop, fresh proxy) | 15 s, every time (each CONNECT dialled) | 15.0 s the first time, then 19–25 ms (curl's whole run; the proxy answers at once) |
+| CONNECT to a known-unreachable server (Rust test) | 15 s | 0 ms |
+| "Can't reach" on the offline screen (emulator `--ui`, server stopped) | 30 s (failed load + a probe that dialled again) | 18 s (the failed load; the screen shows the known state at once) |
+| "Not paired" on the offline screen (emulator `--ui`) | 9 s | 4 s |
+
+The offline screen now shows the tunnel's state at once (`Tunnel.state`)
+and uses `Tunnel.retry` for its button and automatic retries, instead of
+`probe`.
+
+### Dead connections
+
+Every paired-mode connection has a watcher. It closes the connection and
+dials again (`Connecting`, then `Connected` or `Unreachable`) when:
+
+- **its selected path hears nothing for 8 s.** iroh sends keep-alives every
+  5 s on every path (fixed), and so does the server, so a working path
+  hears something at least every 5 s plus a round trip, even when idle.
+  The selected path's own counter (`PathStats::udp_rx`) is used: ACKs
+  travel on the path of the packets they acknowledge, so a dead direct path
+  can't hide behind keep-alives on the relay path.
+- **a new stream isn't acknowledged within 3 s** (or 3 round trips): the
+  stream header is ack-eliciting, so silence after it is quicker evidence.
+  The stream then fails rather than hanging; the browser's next CONNECT
+  waits for the new dial.
+
+iroh's own limits are 15 s for a direct path and 30 s for relay paths and
+the connection. The QUIC idle timeout is unchanged; the watcher is the
+shorter limit. The trade-off: a stream survives a gap of at most 8 s (a
+WebSocket reconnects after a longer one), and after a network change the
+connection is replaced rather than waited for. A phone that is just idle
+keeps its connection (keep-alives), and one that switches networks gets a
+new connection over the new one.
+
+| `kill -9` of `tunnel serve` (desktop, idle connection) | before | after |
+|---|---|---|
+| connection noticed dead | 34.7 s (iroh: `TimedOut`) | 8.0 s (`Connecting`) |
+| `Unreachable` | n/a (every CONNECT dialled for 15 s) | 23 s (plus the 15 s dial) |
+| a stream opened on the dead connection | hung until iroh gave up | fails after 3.0 s (Rust test) |
+
+A server restarting with the same key is picked up by the re-dial or the
+background dialler (stateless resets don't help: iroh's reset key is
+random per endpoint, so the new server's resets don't match).
+
+### Remembered direct addresses
+
+When a connection's selected path is direct, the IP addresses of its open
+paths (selected first) go into `<storage dir>/direct-addrs`: one line per
+server, at most 4 addresses, most recent first, written (temp file and
+rename) only when they change, dropped when the server is removed. Every
+dial adds them to the link's relay URL as hints; iroh sends the first
+packet to all of them and the first answer wins. Links stay short. The FFI
+takes the directory (`Tunnel(master, noBackupFilesDir)`), `tunnel socks`
+has `--data-dir`.
+
+| `tunnel socks` restarted, saved short link (desktop, n0 relay, server on the same Mac; 3 runs) | connect | first request |
+|---|---|---|
+| without `--data-dir` (as before) | 452–527 ms, relay first | 481–570 ms |
+| with `--data-dir` | 18–22 ms, direct | 48–53 ms |
+
+The Rust test shows it without internet: after the first run, with the
+relay shut down, a phone with the storage dir connects direct and one
+without can't connect at all.
+
+- **They help only where a cold direct dial gets through:** the same LAN,
+  a VPN, IPv6 without a stateful firewall. An address that only worked
+  through hole-punching (NAT, the Mac's stealth firewall for its global
+  IPv6) doesn't answer a cold dial; the relay wins then, as before.
+- The Mac's IPv6 privacy addresses rotate, so entries go stale; the cap
+  of 4 lets new ones push them out.
+
+### Streams after a network change
+
+Emulator, a page polling the Mac every 500 ms over the direct path while
+Wi-Fi goes off (mobile data stays) and on again:
+
+| | before | after |
+|---|---|---|
+| longest gap, Wi-Fi off | 6.5 s, 6.3 s | 4.5 s, 4.5 s |
+| Wi-Fi back on | no gap | no gap |
+
+Why (iroh 1.3 with debug logs): `networkChanged` reaches iroh, its netmon
+sees the interfaces change 0.3 s later (major), rebinds and hole-punches a
+new path within another 0.4 s, but the dead path stays selected. It is
+abandoned only when iroh tells QUIC about the change, and iroh waits for a
+default route first, up to 5 s (`PendingNetworkChangeNotify::MAX_WAIT`).
+On Android it never finds one: netwatch runs `ip route show table 0`,
+which needs a netlink socket the app may not bind ("Cannot bind netlink
+socket: Permission denied"), so `default_route_interface` is always
+`None` and every change waits the full 5 s. Where the old local address
+survives the change, the path counts as recoverable and waits for the
+15 s path idle timeout instead, which fits the 15 s seen on the phone.
+
+Now the watcher's 3 s answer timeout fires on the first new stream after
+the change (or the 8 s silence when nothing is sent), and the new
+connection goes direct over the other interface at once. A real fix is in
+iroh: netwatch could take the default network from Android's
+`ConnectivityManager` (as the DNS resolver already does through JNI), or
+not wait for a route it can't see. Worth an upstream issue.
+
+### Results
+
+| Run | Result |
+|---|---|
+| `cargo test --workspace` | 77 pass; tunnel-core `tests/state.rs` adds 5 (state transitions with a crash and a restart, fail-fast timing, not-paired caching, retry and network change, remembered addresses), `addr_book` 1; tunnel-ffi's lifecycle test covers `state`, the listener and `retry` |
+| clippy `-D warnings`, `cargo fmt --check`, `nix flake check` | pass |
+| desktop `--paired`, `--iroh`, direct | **18/18** each; 5/5 tunnels direct (first 11 ms paired, 28 ms dumbpipe) |
+| emulator `--paired --in-app`, `--iroh --in-app` | **20/20** each; 6/6 tunnels direct (first 23 ms and 5 ms) |
+| emulator `--ui` | **56/56**; "Can't reach" after 18 s, back 2 s after the server returned; "not paired" after 4 s |
+
+The macOS firewall didn't get in the way: the server side was the
+already-allowed `target/debug/tunnel` path or the Nix build, and the
+emulator's traffic arrives from the Mac itself.
+
+### Open points for part B
+
+- **FFI:** `Tunnel(master, storageDir)`; `state(host): ServerState?`;
+  `setStateListener(listener?)` (gets every app's state first, then each
+  change, from a tunnel thread: hand it to the main thread); `retry(host):
+  ServerState`. `ServerState` is `connection` (`ConnectionState`: `Idle`,
+  `Connecting`, `Connected(path, rttMs)`, `Unreachable(sinceMs, error)`,
+  `NotPaired(sinceMs)`) and `lastConnectedMs`.
+- **The pill:** `Connecting` after a loss usually lasts milliseconds (a
+  re-dial), so delay it; `Unreachable` and `NotPaired` are the ones to
+  show. `Idle` is not a problem.
+- **"Last seen":** `lastConnectedMs` is only what this process knows.
+  Persist it in `apps.json` from the listener.
+- **Retry on foreground:** the window already calls `retry` when it comes
+  back with the offline screen up; the list could too for apps shown as
+  unreachable.
+- **Network tests on the emulator:** a page that polls and a server that
+  logs request times show stalls well (gaps between requests);
+  `svc wifi disable/enable` with mobile data on is a real change of path.
+- **Not done:** pinging a connection on a network change (iroh has no ping
+  API; an empty QUIC datagram would work but sits unread in the server's
+  datagram buffer), and the upstream netwatch fix above.
 
 ## Next
 

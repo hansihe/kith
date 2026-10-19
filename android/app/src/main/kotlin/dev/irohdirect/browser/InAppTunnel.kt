@@ -40,7 +40,8 @@ object InAppTunnel {
         KithNative.installContext(context)
         val master = MasterSecret(context).loadOrCreate()
         val tunnel = try {
-            Tunnel(master)
+            // Remembered direct addresses: local knowledge, never backed up.
+            Tunnel(master, context.noBackupFilesDir.path)
         } finally {
             master.fill(0)
         }

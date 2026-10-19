@@ -48,7 +48,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
-import uniffi.tunnel_ffi.ProbeResult
+import uniffi.tunnel_ffi.ConnectionState
 
 /**
  * One app's window: a GeckoSession on the app's start URL (the cached
@@ -70,9 +70,10 @@ import uniffi.tunnel_ffi.ProbeResult
  * app list (this task stays in Recents).
  *
  * When the main document fails to load, a native offline screen replaces
- * Gecko's error page: it probes the server to say why (unreachable, not
- * paired, or the page itself failed) and tries again with backoff, at once
- * on a network change, on returning to the foreground and on Retry. Pages
+ * Gecko's error page: it says why (unreachable or not paired, as the
+ * tunnel knows already, or the page itself failed) and dials again with
+ * backoff ([Kith.retry]), at once on a network change, on returning to the
+ * foreground and on Retry. Pages
  * a service worker serves never fail that way, so they aren't held up.
  *
  * A window for an app that isn't on the list shows the removed screen
@@ -372,24 +373,28 @@ class AppActivity : ComponentActivity() {
     }
 
     /**
-     * Probes the server; if it answers, loads the page again (which ends
-     * this through [loaded]). Otherwise waits 2 s, doubling up to 30 s, or
-     * until [wake].
+     * Shows what the tunnel knows about the server at once (a load that
+     * failed fast, or the dial that failed it). Then dials it ([Kith.retry]);
+     * if it answers, loads the page again (which ends this through
+     * [loaded]). Otherwise waits 2 s, doubling up to 30 s, or until [wake].
      */
     private suspend fun recover() {
         var backoff = FIRST_RETRY_MS
+        var known = Kith.state(host)?.connection
+            ?.takeIf { it is ConnectionState.Unreachable || it is ConnectionState.NotPaired }
         while (true) {
             val uri = offline?.uri ?: return
             offline = offline?.copy(checking = true, retryAt = null)
-            val probe = try {
-                Kith.probe(host)
+            val connection = known ?: try {
+                Kith.retry(host).connection
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ProbeResult.Unreachable(Kith.describe(e))
+                ConnectionState.Unreachable(0, Kith.describe(e))
             }
-            val status = when (probe) {
-                ProbeResult.Reachable -> {
+            known = null
+            val status = when (connection) {
+                is ConnectionState.Connected -> {
                     Log.i(TAG, "OFFLINE_RELOAD $host")
                     loadFailed.tryReceive() // conflated: drops a stale failure
                     session.loadUri(uri)
@@ -397,8 +402,10 @@ class AppActivity : ComponentActivity() {
                     val detail = withTimeoutOrNull(LOAD_TIMEOUT_MS) { loadFailed.receive() } ?: "no answer"
                     Offline.Status.LoadFailed(detail)
                 }
-                ProbeResult.NotPaired -> Offline.Status.NotPaired
-                is ProbeResult.Unreachable -> Offline.Status.Unreachable(probe.reason)
+                is ConnectionState.NotPaired -> Offline.Status.NotPaired
+                is ConnectionState.Unreachable -> Offline.Status.Unreachable(connection.error)
+                // Not after a finished attempt.
+                ConnectionState.Idle, ConnectionState.Connecting -> Offline.Status.Unreachable("no answer")
             }
             Log.i(TAG, "OFFLINE_STATE $host $status retry_in_ms=$backoff")
             offline = offline?.copy(status = status, checking = false, retryAt = SystemClock.elapsedRealtime() + backoff)

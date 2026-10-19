@@ -6,6 +6,12 @@
 //! SOCKS5 server with random credentials in front of it. The app hands the
 //! [`ProxyConfig`] to the browser extension and adds apps by link.
 //!
+//! Each app's connection has a [`ServerState`]: read it with
+//! [`Tunnel::state`], or get every change through
+//! [`Tunnel::set_state_listener`]. [`Tunnel::retry`] dials an app now (for
+//! an offline screen's retry), instead of waiting for the background
+//! dialler.
+//!
 //! On Android, call `KithNative.installContext` (see [`android`]) before
 //! creating a [`Tunnel`], so iroh reads the system's DNS servers.
 
@@ -15,16 +21,17 @@ mod logging;
 
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::runtime::{Handle, Runtime};
+use tokio::sync::{Notify, broadcast};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use tunnel_core::iroh::EndpointId;
 use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, ConnectError, Credentials, IrohConnector, Probe, SocksServer, host_for,
-    id_from_host,
+    AddLinkError, ConnectError, Credentials, IrohConnector, PathKind, Probe, ServerStatus,
+    SocksServer, host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -130,6 +137,100 @@ impl From<Probe> for ProbeResult {
     }
 }
 
+/// How a connection reaches its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectionPath {
+    /// Straight to one of the server's addresses (LAN, VPN, IPv6, or
+    /// through a hole-punched NAT).
+    Direct,
+    /// Through a relay server: works everywhere, slower.
+    Relay,
+}
+
+/// What the phone knows about its connection to one app's server.
+///
+/// Times are milliseconds since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ConnectionState {
+    /// No connection and nothing failing: not used yet, or closed after
+    /// five idle minutes.
+    Idle,
+    /// Dialling, or dialling again after the connection was lost (the
+    /// server closed it, or it went silent for 8 s). Page loads wait for
+    /// the attempt (at most 15 s).
+    Connecting,
+    /// Connected. `rtt_ms` is the round-trip time when the state was read
+    /// (a change of it alone isn't reported).
+    Connected { path: ConnectionPath, rtt_ms: u32 },
+    /// The last dial failed. Page loads fail at once ("host unreachable")
+    /// while the tunnel dials again in the background: after 2 s, doubling
+    /// to 30 s, at once on a network change, and on [`Tunnel::retry`]. It
+    /// stops after five minutes without use; the next load dials itself.
+    /// `since_ms` is when it first failed; `error` is for logs and small
+    /// print.
+    Unreachable { since_ms: i64, error: String },
+    /// The server refused this phone (never paired, or removed). Page
+    /// loads fail at once ("not allowed") for three minutes, or until
+    /// pairing again or [`Tunnel::retry`].
+    NotPaired { since_ms: i64 },
+}
+
+/// An app's [`ConnectionState`] plus what the app list shows when it isn't
+/// connected.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ServerState {
+    pub connection: ConnectionState,
+    /// When a connection to the server last worked (ms since the Unix
+    /// epoch): now while connected, else when the last connection ended or
+    /// pairing succeeded. `None` if not in this process: persist it in the
+    /// app to show "last seen" across restarts.
+    pub last_connected_ms: Option<i64>,
+}
+
+fn epoch_ms(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    }
+}
+
+impl From<ServerStatus> for ServerState {
+    fn from(status: ServerStatus) -> Self {
+        use tunnel_core::ConnectionState as S;
+        let connection = match status.state {
+            S::Idle => ConnectionState::Idle,
+            S::Connecting => ConnectionState::Connecting,
+            S::Connected { path, rtt } => ConnectionState::Connected {
+                path: match path {
+                    PathKind::Direct => ConnectionPath::Direct,
+                    PathKind::Relay => ConnectionPath::Relay,
+                },
+                rtt_ms: rtt.as_millis().try_into().unwrap_or(u32::MAX),
+            },
+            S::Unreachable { since, error } => ConnectionState::Unreachable {
+                since_ms: epoch_ms(since),
+                error,
+            },
+            S::NotPaired { since } => ConnectionState::NotPaired {
+                since_ms: epoch_ms(since),
+            },
+        };
+        Self {
+            connection,
+            last_connected_ms: status.last_connected.map(epoch_ms),
+        }
+    }
+}
+
+/// Implemented by the app to hear about state changes, see
+/// [`Tunnel::set_state_listener`].
+#[uniffi::export(foreign)]
+pub trait StateListener: Send + Sync {
+    /// `host`'s state changed. Called in order from one tunnel thread;
+    /// return quickly (hand it to the main thread).
+    fn on_state(&self, host: String, state: ServerState);
+}
+
 /// Errors the UI can act on. `detail` is for logs, not for users.
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum TunnelError {
@@ -200,6 +301,9 @@ pub struct Tunnel {
     connector: Arc<IrohConnector>,
     server: Mutex<Option<JoinHandle<()>>>,
     proxy: ProxyConfig,
+    listener: Arc<Mutex<Option<Arc<dyn StateListener>>>>,
+    /// Makes the forwarder send every app's state to a new listener.
+    resync: Arc<Notify>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -210,8 +314,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Tunnel {
     /// Starts the runtime and the SOCKS server. `master` is the phone's
     /// 32-byte master secret.
+    ///
+    /// `storage_dir` is a private directory (e.g. `noBackupFilesDir`) where
+    /// the tunnel keeps the direct addresses each server was last reached
+    /// on, so the first connection after a restart can skip the relay. Only
+    /// used locally; `None` keeps them in memory.
     #[uniffi::constructor]
-    pub fn new(master: Vec<u8>) -> Result<Arc<Self>, TunnelError> {
+    pub fn new(master: Vec<u8>, storage_dir: Option<String>) -> Result<Arc<Self>, TunnelError> {
         logging::init_default();
         let master: [u8; 32] = master.try_into().map_err(|m: Vec<u8>| {
             TunnelError::other(format!("master secret must be 32 bytes, got {}", m.len()))
@@ -224,7 +333,16 @@ impl Tunnel {
             .map_err(TunnelError::other)?;
         let handle = runtime.handle().clone();
 
-        let connector = Arc::new(IrohConnector::with_n0(master));
+        let connector = match storage_dir {
+            Some(dir) => IrohConnector::with_n0(master)
+                .storage_dir(&dir)
+                .unwrap_or_else(|e| {
+                    warn!(%dir, "can't keep direct addresses there: {e}");
+                    IrohConnector::with_n0(master)
+                }),
+            None => IrohConnector::with_n0(master),
+        };
+        let connector = Arc::new(connector);
         let creds = Credentials::random();
         let server = runtime
             .block_on(SocksServer::bind(
@@ -239,6 +357,13 @@ impl Tunnel {
                 warn!("SOCKS server stopped: {e}");
             }
         });
+        let listener: Arc<Mutex<Option<Arc<dyn StateListener>>>> = Arc::default();
+        let resync = Arc::new(Notify::new());
+        runtime.spawn(forward_states(
+            connector.clone(),
+            listener.clone(),
+            resync.clone(),
+        ));
         info!(port, "tunnel started");
         Ok(Arc::new(Self {
             runtime: Mutex::new(Some(runtime)),
@@ -250,6 +375,8 @@ impl Tunnel {
                 username: creds.username,
                 password: creds.password,
             },
+            listener,
+            resync,
         }))
     }
 
@@ -310,6 +437,45 @@ impl Tunnel {
         Ok(result)
     }
 
+    /// The state of a registered app's connection; `None` if `host` isn't
+    /// registered.
+    pub fn state(&self, host: String) -> Option<ServerState> {
+        let id = id_from_host(&host)?;
+        self.connector.status(id).map(ServerState::from)
+    }
+
+    /// Sets (or with `None`, clears) the one listener for state changes.
+    /// It first gets every registered app's current state, then each
+    /// change as it happens (round-trip times alone don't count).
+    pub fn set_state_listener(&self, listener: Option<Arc<dyn StateListener>>) {
+        let set = listener.is_some();
+        *lock(&self.listener) = listener;
+        if set {
+            self.resync.notify_one();
+        }
+    }
+
+    /// Dials a registered app now, ignoring a cached failure, and returns
+    /// its state once the attempt is over (at most 15 s): `Connected`,
+    /// `Unreachable` or `NotPaired`. A live connection returns at once.
+    /// For an offline screen's retry button and its automatic retries;
+    /// counts as using the app, so background dialling continues.
+    pub async fn retry(&self, host: String) -> Result<ServerState, TunnelError> {
+        let id = id_from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
+            detail: format!("not an app host: {host:?}"),
+        })?;
+        let connector = self.connector.clone();
+        let status = self
+            .handle
+            .spawn(async move { connector.retry(id).await })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
+            .ok_or_else(|| TunnelError::other(format!("{host} isn't registered")))?;
+        let state = ServerState::from(status);
+        info!(remote = %id.fmt_short(), state = ?state.connection, "retry");
+        Ok(state)
+    }
+
     /// Unregisters an app and closes this phone's endpoint for it. Returns
     /// whether it was registered.
     pub fn remove(&self, host: String) -> bool {
@@ -327,7 +493,8 @@ impl Tunnel {
     }
 
     /// Call when the system reports a network change: iroh can't see those
-    /// on Android. Returns at once; the endpoints rebind in the background.
+    /// on Android. Returns at once; the endpoints rebind in the background,
+    /// and unreachable apps are dialled again now.
     pub fn network_changed(&self) {
         let connector = self.connector.clone();
         self.handle.spawn(async move {
@@ -364,6 +531,43 @@ impl Drop for Tunnel {
             runtime.shutdown_background();
         }
     }
+}
+
+/// Sends state changes to the app's listener, in order. After falling
+/// behind, or for a new listener, sends every app's current state.
+async fn forward_states(
+    connector: Arc<IrohConnector>,
+    listener: Arc<Mutex<Option<Arc<dyn StateListener>>>>,
+    resync: Arc<Notify>,
+) {
+    let mut events = connector.subscribe();
+    loop {
+        let changes: Vec<(String, ServerState)> = tokio::select! {
+            event = events.recv() => match event {
+                Ok((id, status)) => vec![(host_for(id), status.into())],
+                Err(broadcast::error::RecvError::Lagged(_)) => all_states(&connector),
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            _ = resync.notified() => all_states(&connector),
+        };
+        let Some(listener) = lock(&listener).clone() else {
+            continue;
+        };
+        for (host, state) in changes {
+            listener.on_state(host, state);
+        }
+    }
+}
+
+fn all_states(connector: &IrohConnector) -> Vec<(String, ServerState)> {
+    connector
+        .hosts()
+        .into_iter()
+        .filter_map(|host| {
+            let status = connector.status(id_from_host(&host)?)?;
+            Some((host, status.into()))
+        })
+        .collect()
 }
 
 /// Parses what a user might paste or scan: a link or a bare ticket (both
@@ -450,9 +654,14 @@ mod tests {
 
     #[test]
     fn tunnel_lifecycle() {
-        assert!(Tunnel::new(vec![0; 31]).is_err());
+        assert!(Tunnel::new(vec![0; 31], None).is_err());
 
-        let tunnel = Tunnel::new(SecretKey::generate().to_bytes().to_vec()).unwrap();
+        let dir = std::env::temp_dir().join(format!("tunnel-ffi-{}", rand_suffix()));
+        let tunnel = Tunnel::new(
+            SecretKey::generate().to_bytes().to_vec(),
+            Some(dir.to_string_lossy().into_owned()),
+        )
+        .unwrap();
         let config = tunnel.proxy_config();
         assert_ne!(config.port, 0);
         assert!(!config.username.is_empty() && !config.password.is_empty());
@@ -466,6 +675,34 @@ mod tests {
             .unwrap();
         assert_eq!(host, host_for(id));
         assert_eq!(tunnel.hosts(), vec![host.clone()]);
+        assert_eq!(
+            tunnel.state(host.clone()).unwrap().connection,
+            ConnectionState::Idle
+        );
+        assert!(
+            tunnel
+                .state(host_for(SecretKey::generate().public()))
+                .is_none()
+        );
+
+        // A new listener hears every app's state first.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tunnel.set_state_listener(Some(Arc::new(Recorder(Mutex::new(tx)))));
+        let (heard, state) = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(heard, host);
+        assert_eq!(state.connection, ConnectionState::Idle);
+
+        // Dialling is tested in tunnel-core (without internet).
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.retry("nope".into())),
+            Err(TunnelError::InvalidLink { .. })
+        ));
+        let unknown = host_for(SecretKey::generate().public());
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.retry(unknown)),
+            Err(TunnelError::Other { .. })
+        ));
+        tunnel.set_state_listener(None);
         tunnel.network_changed();
         assert!(matches!(
             tunnel.handle.block_on(tunnel.probe("nope".into())),
@@ -478,5 +715,21 @@ mod tests {
         tunnel.stop();
         tunnel.stop();
         assert!(std::net::TcpStream::connect(("127.0.0.1", config.port)).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct Recorder(Mutex<std::sync::mpsc::Sender<(String, ServerState)>>);
+
+    impl StateListener for Recorder {
+        fn on_state(&self, host: String, state: ServerState) {
+            lock(&self.0).send((host, state)).ok();
+        }
+    }
+
+    fn rand_suffix() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64
     }
 }

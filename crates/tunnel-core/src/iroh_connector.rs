@@ -13,25 +13,48 @@
 //! Two protocols, see [`Protocol`]: dumbpipe's (open mode, a connection per
 //! stream) and Kith's paired mode (one long-lived connection per app, a
 //! stream per browser connection).
+//!
+//! Each target has a [`ConnectionState`], published to
+//! [`IrohConnector::subscribe`]:
+//!
+//! - A failed dial makes the server **unreachable** (or **not paired**), and
+//!   new CONNECTs to it fail at once instead of each waiting for the dial
+//!   timeout. An unreachable server is dialled again in the background
+//!   ([`DEFAULT_REDIAL_BACKOFF`]), at once on [`IrohConnector::network_change`]
+//!   and on [`IrohConnector::retry`]; "not paired" is believed for
+//!   [`NOT_PAIRED_RECHECK`].
+//! - A paired-mode connection is watched: its path (direct or relay) is
+//!   published as it changes, and a connection that stops hearing from the
+//!   server ([`DEFAULT_SILENCE_TIMEOUT`], or [`ANSWER_TIMEOUT`] after a new
+//!   stream) is closed and dialled again, so a crashed or restarted server,
+//!   or a path lost to a network change, is noticed in seconds.
+//! - The direct addresses a connection ends up on are remembered (see
+//!   [`addr_book`](crate::addr_book)) and used as hints on the next dial.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::io;
+use std::net::SocketAddr;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use iroh::endpoint::{
-    Builder, ConnectOptions, Connection, ConnectionError, RecvStream, SendStream, presets,
+    Builder, ConnectOptions, Connection, ConnectionError, PathId, PathList, RecvStream, SendStream,
+    presets,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use kith_proto::close_code::NOT_PAIRED;
 use kith_proto::{AddLink, OpenStreamError, PairClientError, StreamHeader, derive_client_key};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, broadcast, watch};
+use tokio_stream::StreamExt;
 use tracing::{debug, info};
 
+use crate::addr_book::AddrBook;
 use crate::connector::{BoxStream, ConnectError, Connector, normalize_host};
 
 /// ALPN of dumbpipe (`dumbpipe::ALPN`).
@@ -44,12 +67,48 @@ pub const DUMBPIPE_ALPN: &[u8] = b"DUMBPIPEV0";
 pub const DUMBPIPE_HANDSHAKE: [u8; 5] = *b"hello";
 
 /// How long an endpoint with no open streams is kept before it is closed.
+/// An unreachable server is dialled again in the background only for this
+/// long after it was last used.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// How long establishing a connection to a server may take. iroh itself
 /// keeps trying for about a minute when nobody answers; a server that is up
-/// answers in well under a second directly, or a few seconds via a relay.
+/// answers in well under a second directly, or a few seconds via a relay
+/// (more right after a network change, while the relay connection is set
+/// up again).
 pub const DEFAULT_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long a paired-mode connection may go without hearing anything on its
+/// selected path before it counts as dead, and is closed and dialled again.
+///
+/// iroh sends keep-alives on every path every 5 s (fixed), and so does the
+/// server, so a working path hears something at least every 5 s plus a
+/// round trip even when idle. iroh's own limits are 15 s for a direct path
+/// and 30 s for the connection and relay paths, which kept a crashed server
+/// looking alive for that long, and streams on a direct path lost to a
+/// network change stuck until it was abandoned. The cost: a stream survives
+/// a gap of at most this long (a WebSocket reconnects after a longer one).
+pub const DEFAULT_SILENCE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// How long the server has to acknowledge a new stream (at least; three
+/// round trips if that is longer) before the connection counts as dead.
+/// The stream header is acknowledged within a round trip plus the server's
+/// ack delay (25 ms), so silence after it is quicker evidence than waiting
+/// for keep-alives.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// First and longest wait between background dials of an unreachable
+/// server; the wait doubles after each failure.
+pub const DEFAULT_REDIAL_BACKOFF: (Duration, Duration) =
+    (Duration::from_secs(2), Duration::from_secs(30));
+
+/// How long a server's "not paired" is believed: new CONNECTs fail at once
+/// meanwhile. Pairing again ([`IrohConnector::add_link`]) or
+/// [`IrohConnector::retry`] ends it early.
+pub const NOT_PAIRED_RECHECK: Duration = Duration::from_secs(3 * 60);
+
+/// How often a connection's watcher checks that it still hears the server.
+const LIVENESS_TICK: Duration = Duration::from_secs(1);
 
 /// How long a finished stream keeps its connection open so the peer can
 /// acknowledge the last bytes. Dropping the last handle closes the
@@ -97,13 +156,88 @@ pub enum Probe {
     Unreachable(String),
 }
 
-impl From<DialError> for Probe {
-    fn from(e: DialError) -> Self {
-        match e {
-            DialError::NotPaired => Self::NotPaired,
-            DialError::Unreachable(e) | DialError::Other(e) => Self::Unreachable(e.to_string()),
+impl From<ConnectionState> for Probe {
+    fn from(state: ConnectionState) -> Self {
+        match state {
+            ConnectionState::Connected { .. } => Self::Reachable,
+            ConnectionState::NotPaired { .. } => Self::NotPaired,
+            ConnectionState::Unreachable { error, .. } => Self::Unreachable(error),
+            // Not after a finished dial; only if the target went away.
+            ConnectionState::Idle | ConnectionState::Connecting => {
+                Self::Unreachable("no answer".into())
+            }
         }
     }
+}
+
+/// How a connection reaches its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    /// Straight to one of the server's IP addresses.
+    Direct,
+    /// Through a relay server.
+    Relay,
+}
+
+/// What this phone knows about its connection to one server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// No connection and nothing failing: not used yet, or closed after
+    /// being idle.
+    Idle,
+    /// Dialling, or dialling again after the connection was lost (closed by
+    /// the server, or gone silent). CONNECTs wait for the attempt.
+    Connecting,
+    /// Connected. `path` is how the selected path reaches the server, `rtt`
+    /// its current round-trip estimate.
+    Connected { path: PathKind, rtt: Duration },
+    /// The last dial failed (no answer within the dial timeout, or no path
+    /// at all). New CONNECTs fail at once while the server is dialled again
+    /// in the background; `since` is when it first failed.
+    Unreachable { since: SystemTime, error: String },
+    /// The server answered but refused this phone: never paired, or
+    /// removed. New CONNECTs fail at once for [`NOT_PAIRED_RECHECK`].
+    NotPaired { since: SystemTime },
+}
+
+impl ConnectionState {
+    /// Whether `self` and `other` say the same thing, apart from the
+    /// round-trip time (which changes all the time).
+    pub fn same_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Connected { path: a, .. }, Self::Connected { path: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+}
+
+impl fmt::Display for ConnectionState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Idle => f.write_str("idle"),
+            Self::Connecting => f.write_str("connecting"),
+            Self::Connected { path, rtt } => {
+                let path = match path {
+                    PathKind::Direct => "direct",
+                    PathKind::Relay => "relay",
+                };
+                write!(f, "connected ({path}, rtt {} ms)", rtt.as_millis())
+            }
+            Self::Unreachable { error, .. } => write!(f, "unreachable ({error})"),
+            Self::NotPaired { .. } => f.write_str("not paired"),
+        }
+    }
+}
+
+/// A server's [`ConnectionState`] plus what the app list shows when it
+/// isn't connected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerStatus {
+    pub state: ConnectionState,
+    /// When a connection to the server last worked: now while connected,
+    /// otherwise when the last one ended (or pairing last succeeded).
+    /// `None` if never in this process; persisting it is up to the app.
+    pub last_connected: Option<SystemTime>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -122,6 +256,10 @@ struct Config {
     make_builder: Box<MakeBuilder>,
     idle_timeout: Duration,
     dial_timeout: Duration,
+    silence_timeout: Duration,
+    redial_backoff: (Duration, Duration),
+    addrs: AddrBook,
+    events: broadcast::Sender<(EndpointId, ServerStatus)>,
 }
 
 /// Connects registered `*.alt` hosts to their endpoints. Unregistered hosts
@@ -131,7 +269,7 @@ pub struct IrohConnector {
     targets: Mutex<HashMap<EndpointId, Arc<Target>>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -152,6 +290,10 @@ impl IrohConnector {
                 make_builder: Box::new(make_builder),
                 idle_timeout: DEFAULT_IDLE_TIMEOUT,
                 dial_timeout: DEFAULT_DIAL_TIMEOUT,
+                silence_timeout: DEFAULT_SILENCE_TIMEOUT,
+                redial_backoff: DEFAULT_REDIAL_BACKOFF,
+                addrs: AddrBook::default(),
+                events: broadcast::channel(256).0,
             }),
             targets: Mutex::default(),
         }
@@ -162,6 +304,10 @@ impl IrohConnector {
         Self::new(master, || Endpoint::builder(presets::N0))
     }
 
+    fn config_mut(&mut self) -> &mut Config {
+        Arc::get_mut(&mut self.config).expect("config is only shared once targets exist")
+    }
+
     /// How long a target's endpoint is kept without open streams before it
     /// is closed (and with it the cached connection). Default
     /// [`DEFAULT_IDLE_TIMEOUT`].
@@ -170,9 +316,7 @@ impl IrohConnector {
     ///
     /// If targets have been added already.
     pub fn idle_timeout(mut self, timeout: Duration) -> Self {
-        Arc::get_mut(&mut self.config)
-            .expect("config is only shared once targets exist")
-            .idle_timeout = timeout;
+        self.config_mut().idle_timeout = timeout;
         self
     }
 
@@ -184,10 +328,46 @@ impl IrohConnector {
     ///
     /// If targets have been added already.
     pub fn dial_timeout(mut self, timeout: Duration) -> Self {
-        Arc::get_mut(&mut self.config)
-            .expect("config is only shared once targets exist")
-            .dial_timeout = timeout;
+        self.config_mut().dial_timeout = timeout;
         self
+    }
+
+    /// How long a connection may hear nothing on its selected path before
+    /// it is replaced. Default [`DEFAULT_SILENCE_TIMEOUT`]; keep it above
+    /// the endpoints' keep-alive interval (5 s unless the builder changes
+    /// it), or idle connections count as dead.
+    ///
+    /// # Panics
+    ///
+    /// If targets have been added already.
+    pub fn silence_timeout(mut self, timeout: Duration) -> Self {
+        self.config_mut().silence_timeout = timeout;
+        self
+    }
+
+    /// First and longest wait between background dials of an unreachable
+    /// server. Default [`DEFAULT_REDIAL_BACKOFF`].
+    ///
+    /// # Panics
+    ///
+    /// If targets have been added already.
+    pub fn redial_backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.config_mut().redial_backoff = (first, max.max(first));
+        self
+    }
+
+    /// Keeps the direct addresses each server was last reached on in
+    /// `dir` (created if missing), and uses them as dial hints, so the
+    /// first connection after a restart can go direct at once. Without it
+    /// they are remembered in memory only. See
+    /// [`addr_book`](crate::addr_book).
+    ///
+    /// # Panics
+    ///
+    /// If targets have been added already.
+    pub fn storage_dir(mut self, dir: impl AsRef<Path>) -> io::Result<Self> {
+        self.config_mut().addrs = AddrBook::load(dir.as_ref())?;
+        Ok(self)
     }
 
     /// The phone's identity towards `target`: what that server sees.
@@ -213,7 +393,7 @@ impl IrohConnector {
                 state.learned = None;
             }
         } else {
-            targets.insert(id, Target::new(self.config.clone(), addr, protocol));
+            targets.insert(id, Target::new(self.config.clone(), addr, protocol, true));
         }
         host_for(id)
     }
@@ -224,7 +404,7 @@ impl IrohConnector {
     /// [`Protocol::Auto`]. Returns the hostname.
     ///
     /// If pairing fails, a target that wasn't registered before stays
-    /// unregistered.
+    /// unregistered. Pairing ends a "not paired" or "unreachable" state.
     pub async fn add_link(&self, link: &AddLink) -> Result<String, AddLinkError> {
         let addr = link.addr().clone();
         let Some(token) = link.invite else {
@@ -235,7 +415,7 @@ impl IrohConnector {
         let host = self.add(addr.clone(), Protocol::Paired);
         let target = self.target(&host).expect("just added");
         let result = async {
-            let lease = target.lease().await.map_err(AddLinkError::Endpoint)?;
+            let lease = target.lease(true).await.map_err(AddLinkError::Endpoint)?;
             kith_proto::pair(&lease.endpoint, addr, &token).await?;
             Ok(())
         }
@@ -243,6 +423,7 @@ impl IrohConnector {
         match result {
             Ok(()) => {
                 info!(remote = %id.fmt_short(), "paired");
+                target.paired();
                 Ok(host)
             }
             Err(e) => {
@@ -257,31 +438,66 @@ impl IrohConnector {
     /// Checks whether a server answers and lets this phone in, without
     /// opening a stream.
     ///
-    /// For a registered server this uses its endpoint and cached
-    /// connection: a live paired-mode connection answers at once, and a new
-    /// one is kept for the streams that follow. `addr` is only used for a
-    /// server that isn't registered (e.g. one about to be added); then a
-    /// temporary endpoint with this phone's key for that server dials it
-    /// (offering both protocols, like [`Protocol::Auto`]) and is closed
-    /// again.
+    /// For a registered server this is [`retry`](Self::retry): a live
+    /// connection answers at once, otherwise it dials now (ignoring a
+    /// cached failure), and a new connection is kept for the streams that
+    /// follow. `addr` is only used for a server that isn't registered (e.g.
+    /// one about to be added); then a temporary endpoint with this phone's
+    /// key for that server dials it (offering both protocols, like
+    /// [`Protocol::Auto`]) and is closed again.
     ///
-    /// Waits as long as dialling does; callers want a timeout.
+    /// Waits as long as dialling does (the dial timeout).
     pub async fn probe(&self, addr: impl Into<EndpointAddr>) -> Probe {
         let addr = addr.into();
         let registered = lock(&self.targets).get(&addr.id).cloned();
-        let Some(target) = registered else {
-            let target = Target::new(self.config.clone(), addr, Protocol::Auto);
-            let probe = target.probe().await;
-            let endpoint = target.state().endpoint.take();
+        let target = match registered {
+            Some(target) => target,
+            None => Target::new(self.config.clone(), addr, Protocol::Auto, false),
+        };
+        let probe = Probe::from(target.retry().await.state);
+        if !target.registered {
+            let endpoint = {
+                let mut state = target.state();
+                state.session = None;
+                state.endpoint.take()
+            };
             if let Some((_, endpoint)) = endpoint {
                 endpoint.close().await;
             }
-            return probe;
-        };
-        target.probe().await
+        }
+        debug!(remote = %target.id.fmt_short(), ?probe, "probed");
+        probe
     }
 
-    /// Unregisters an endpoint and closes this phone's endpoint for it.
+    /// Dials a registered server now, ignoring a cached failure, and
+    /// returns its status once the attempt is over (within the dial
+    /// timeout). A live connection is returned as is. Counts as using the
+    /// server, so background dials continue. `None` if `id` isn't
+    /// registered.
+    pub async fn retry(&self, id: EndpointId) -> Option<ServerStatus> {
+        let target = lock(&self.targets).get(&id).cloned()?;
+        Some(target.retry().await)
+    }
+
+    /// The current status of a registered server.
+    pub fn status(&self, id: EndpointId) -> Option<ServerStatus> {
+        let target = lock(&self.targets).get(&id).cloned()?;
+        let state = target.state();
+        Some(target.status_of(&state))
+    }
+
+    /// Every change of a registered server's [`ConnectionState`] (round-trip
+    /// times alone don't count), in order. A receiver that falls behind
+    /// gets [`broadcast::error::RecvError::Lagged`]; read [`status`] for
+    /// every host then.
+    ///
+    /// [`status`]: Self::status
+    pub fn subscribe(&self) -> broadcast::Receiver<(EndpointId, ServerStatus)> {
+        self.config.events.subscribe()
+    }
+
+    /// Unregisters an endpoint, closes this phone's endpoint for it and
+    /// forgets its direct addresses.
     pub fn remove(&self, id: EndpointId) -> bool {
         let Some(target) = lock(&self.targets).remove(&id) else {
             return false;
@@ -289,8 +505,10 @@ impl IrohConnector {
         let endpoint = {
             let mut state = target.state();
             state.session = None;
+            state.phase = Phase::Idle;
             state.endpoint.take()
         };
+        self.config.addrs.forget(id);
         if let Some((_, endpoint)) = endpoint
             && let Ok(rt) = tokio::runtime::Handle::try_current()
         {
@@ -312,18 +530,32 @@ impl IrohConnector {
 
     /// Tells every open endpoint that the network may have changed, so it
     /// rebinds its sockets and looks for new paths at once (see
-    /// [`Endpoint::network_change`]). iroh can't see network changes itself
-    /// on Android; the app forwards the system's callbacks here. Harmless
-    /// when nothing changed. Returns how many endpoints were told.
+    /// [`Endpoint::network_change`]), and dials unreachable servers again
+    /// now. iroh can't see network changes itself on Android; the app
+    /// forwards the system's callbacks here. Harmless when nothing changed.
+    /// Returns how many endpoints were told.
+    ///
+    /// A connection whose path the change broke is noticed by its watcher
+    /// (no answer within [`DEFAULT_SILENCE_TIMEOUT`]) and dialled again.
     pub async fn network_change(&self) -> usize {
-        let endpoints: Vec<Endpoint> = lock(&self.targets)
-            .values()
-            .filter_map(|t| t.state().endpoint.as_ref().map(|(_, e)| e.clone()))
-            .collect();
-        for endpoint in &endpoints {
-            endpoint.network_change().await;
+        let targets: Vec<Arc<Target>> = lock(&self.targets).values().cloned().collect();
+        let mut told = 0;
+        for target in targets {
+            let (endpoint, redial) = {
+                let state = target.state();
+                let endpoint = state.endpoint.as_ref().map(|(_, e)| e.clone());
+                (endpoint, state.redial.clone())
+            };
+            if let Some(endpoint) = endpoint {
+                endpoint.network_change().await;
+                told += 1;
+            }
+            if let Some(redial) = redial {
+                debug!(remote = %target.id.fmt_short(), "network changed, dialling again");
+                redial.notify_one();
+            }
         }
-        endpoints.len()
+        told
     }
 
     /// Closes every endpoint, waiting for peers to be told. Targets stay
@@ -334,6 +566,7 @@ impl IrohConnector {
             .filter_map(|t| {
                 let mut state = t.state();
                 state.session = None;
+                t.endpoint_closed(&mut state);
                 state.endpoint.take()
             })
             .collect();
@@ -363,6 +596,10 @@ struct Target {
     id: EndpointId,
     key: SecretKey,
     config: Arc<Config>,
+    /// False for the temporary targets of [`IrohConnector::probe`]: they
+    /// don't publish their state, remember addresses or dial again in the
+    /// background.
+    registered: bool,
     /// Held while an endpoint is created, so concurrent first uses create
     /// one.
     creating: tokio::sync::Mutex<()>,
@@ -378,12 +615,19 @@ struct TargetState {
     /// started for.
     endpoint: Option<(u64, Endpoint)>,
     generation: u64,
-    /// Leases out: streams open or being opened.
+    /// Leases out: streams open or being opened, and dials.
     active: usize,
+    /// When the target was last used: a CONNECT (even one that failed
+    /// fast), a retry or a stream ending. Background dials don't count.
     last_used: Instant,
-    /// The paired-mode connection: cached once established, shared while
-    /// being established.
+    /// The current connection attempt, or the connection it made.
     session: Option<Arc<Session>>,
+    phase: Phase,
+    /// What was published last, to publish changes only.
+    published: Option<ConnectionState>,
+    last_connected: Option<SystemTime>,
+    /// Wakes the background dialler while one runs (see [`redial`]).
+    redial: Option<Arc<Notify>>,
 }
 
 impl TargetState {
@@ -393,21 +637,97 @@ impl TargetState {
             p => p,
         }
     }
+
+    fn endpoint(&self) -> Option<&Endpoint> {
+        match &self.endpoint {
+            Some((_, endpoint)) if !endpoint.is_closed() => Some(endpoint),
+            _ => None,
+        }
+    }
+}
+
+/// Where a target stands; its [`ConnectionState`] is derived from this.
+enum Phase {
+    Idle,
+    Connecting,
+    Connected(Link),
+    Unreachable {
+        since: SystemTime,
+        error: DialError,
+        /// Whether the background dialler is still at it. Only then do
+        /// CONNECTs fail at once: once the target has been unused for the
+        /// idle timeout the dialler stops, and the next CONNECT dials.
+        checking: bool,
+    },
+    NotPaired {
+        since: SystemTime,
+        /// Until when CONNECTs fail at once.
+        until: Instant,
+    },
+}
+
+/// What a connected target is connected by.
+enum Link {
+    /// The paired-mode connection, for its live path and round-trip time.
+    Kith(Connection),
+    /// Dumbpipe has a connection per stream, so only how the last one went.
+    Dumbpipe(PathKind, Duration),
 }
 
 /// One connection attempt and its outcome. Everyone who wants a connection
 /// while it is in flight awaits the same attempt, so a page load opening
-/// many connections at once dials once.
-type Session = OnceCell<Result<Dialed, DialError>>;
+/// many connections at once dials once. The attempt runs in its own task,
+/// so it finishes (and its outcome is recorded) even if nobody waits.
+struct Session {
+    result: watch::Receiver<Option<Result<Dialed, DialError>>>,
+}
+
+impl Session {
+    async fn wait(&self) -> Result<Dialed, DialError> {
+        let mut result = self.result.clone();
+        match result.wait_for(Option::is_some).await {
+            Ok(result) => result.clone().expect("waited for it"),
+            Err(_) => Err(DialError::Other(Arc::new(anyhow::anyhow!(
+                "connection attempt abandoned"
+            )))),
+        }
+    }
+
+    /// Whether it is still in flight, or made a connection that is open.
+    fn is_usable(&self) -> bool {
+        match &*self.result.borrow() {
+            None => true,
+            Some(Ok(Dialed::Kith(kith))) => kith.conn.close_reason().is_none(),
+            Some(_) => false,
+        }
+    }
+
+    fn made_kith(&self) -> bool {
+        matches!(&*self.result.borrow(), Some(Ok(Dialed::Kith(_))))
+    }
+
+    fn live_kith(&self) -> bool {
+        matches!(&*self.result.borrow(),
+            Some(Ok(Dialed::Kith(kith))) if kith.conn.close_reason().is_none())
+    }
+}
 
 #[derive(Clone)]
 enum Dialed {
     /// Ready for streams.
-    Kith(Connection),
-    /// [`Protocol::Auto`] found a dumbpipe server. dumbpipe takes one
-    /// stream per connection, so whoever takes this connection first uses
-    /// it; everyone else dials their own.
+    Kith(KithConn),
+    /// [`Protocol::Auto`] found a dumbpipe server, or a [`Protocol::Dumbpipe`]
+    /// target was dialled in the background. dumbpipe takes one stream per
+    /// connection, so whoever takes this connection first uses it;
+    /// everyone else dials their own.
     Dumbpipe(Arc<Mutex<Option<Connection>>>),
+}
+
+/// A paired-mode connection and what its watcher needs to know about it.
+#[derive(Clone)]
+struct KithConn {
+    conn: Connection,
+    liveness: Arc<Liveness>,
 }
 
 /// [`ConnectError`] is not `Clone`, but a shared attempt's error goes to
@@ -417,6 +737,15 @@ enum DialError {
     NotPaired,
     Unreachable(Arc<anyhow::Error>),
     Other(Arc<anyhow::Error>),
+}
+
+impl fmt::Display for DialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotPaired => f.write_str("not paired"),
+            Self::Unreachable(e) | Self::Other(e) => write!(f, "{e:#}"),
+        }
+    }
 }
 
 impl From<kith_proto::ConnectError> for DialError {
@@ -443,12 +772,18 @@ impl From<DialError> for ConnectError {
 }
 
 impl Target {
-    fn new(config: Arc<Config>, addr: EndpointAddr, protocol: Protocol) -> Arc<Self> {
+    fn new(
+        config: Arc<Config>,
+        addr: EndpointAddr,
+        protocol: Protocol,
+        registered: bool,
+    ) -> Arc<Self> {
         let id = addr.id;
         Arc::new(Self {
             id,
             key: derive_client_key(&config.master, id),
             config,
+            registered,
             creating: tokio::sync::Mutex::new(()),
             state: Mutex::new(TargetState {
                 addr,
@@ -459,6 +794,10 @@ impl Target {
                 active: 0,
                 last_used: Instant::now(),
                 session: None,
+                phase: Phase::Idle,
+                published: None,
+                last_connected: None,
+                redial: None,
             }),
         })
     }
@@ -468,16 +807,12 @@ impl Target {
     }
 
     async fn open(self: &Arc<Self>) -> Result<BoxStream, ConnectError> {
-        let lease = self.lease().await.map_err(ConnectError::Other)?;
-        let (addr, protocol) = {
-            let state = self.state();
-            (state.addr.clone(), state.effective_protocol())
-        };
+        self.fail_fast()?;
+        let lease = self.lease(true).await.map_err(ConnectError::Other)?;
+        let protocol = self.state().effective_protocol();
         let result = match protocol {
-            Protocol::Dumbpipe => {
-                dumbpipe_stream(lease, addr, None, Instant::now(), self.config.dial_timeout).await
-            }
-            Protocol::Paired | Protocol::Auto => self.kith_stream(lease, addr, protocol).await,
+            Protocol::Dumbpipe => self.dumbpipe_stream(lease, None, Instant::now()).await,
+            Protocol::Paired | Protocol::Auto => self.kith_stream(lease).await,
         };
         if result.is_err() {
             // The server may have changed modes: ask it again next time.
@@ -486,60 +821,58 @@ impl Target {
         result
     }
 
-    /// See [`IrohConnector::probe`].
-    async fn probe(self: &Arc<Self>) -> Probe {
-        let lease = match self.lease().await {
-            Ok(lease) => lease,
-            Err(e) => return Probe::Unreachable(format!("no endpoint: {e}")),
-        };
-        let (addr, protocol) = {
-            let state = self.state();
-            (state.addr.clone(), state.effective_protocol())
-        };
-        let probe = if protocol == Protocol::Dumbpipe {
-            // Open mode lets anyone in: a connection is all there is to check.
-            match connect_dumbpipe(&lease.endpoint, addr, self.config.dial_timeout).await {
-                Ok(conn) => {
-                    conn.close(0u8.into(), b"probe");
-                    Probe::Reachable
-                }
-                Err(e) => Probe::Unreachable(e.to_string()),
+    /// Fails a CONNECT at once if the server is known to be unreachable
+    /// (while the background dialler checks) or not to let this phone in.
+    fn fail_fast(&self) -> Result<(), ConnectError> {
+        let mut state = self.state();
+        state.last_used = Instant::now();
+        match &state.phase {
+            Phase::Unreachable {
+                error,
+                checking: true,
+                ..
+            } => Err(error.clone().into()),
+            Phase::NotPaired { until, .. } if Instant::now() < *until => {
+                Err(ConnectError::NotPaired)
             }
-        } else {
-            let session = self.session();
-            let dialed = session
-                .get_or_init(|| self.dial(&lease.endpoint, addr, protocol))
-                .await
-                .clone();
-            match dialed {
-                // Kept: the next stream uses it.
-                Ok(Dialed::Kith(_)) => Probe::Reachable,
-                Ok(Dialed::Dumbpipe(conn)) => {
-                    // One stream per connection, and this one has no use.
-                    self.forget(&session);
-                    if let Some(conn) = lock(&conn).take() {
-                        conn.close(0u8.into(), b"probe");
-                    }
-                    Probe::Reachable
-                }
-                Err(e) => {
-                    self.forget(&session);
-                    e.into()
-                }
+            _ => Ok(()),
+        }
+    }
+
+    /// See [`IrohConnector::retry`].
+    async fn retry(self: &Arc<Self>) -> ServerStatus {
+        {
+            let mut state = self.state();
+            state.last_used = Instant::now();
+            if state.session.as_ref().is_some_and(|s| s.live_kith()) {
+                return self.status_of(&state);
             }
-        };
-        debug!(remote = %self.id.fmt_short(), ?probe, "probed");
-        probe
+        }
+        match self.lease(true).await {
+            Ok(lease) => {
+                let session = self.session(&lease);
+                let result = session.wait().await;
+                self.release(&session, &result);
+            }
+            Err(e) => {
+                let mut state = self.state();
+                self.failed(&mut state, &DialError::Other(Arc::new(e)));
+            }
+        }
+        let state = self.state();
+        self.status_of(&state)
     }
 
     /// Takes a lease on this target's endpoint, creating the endpoint if
     /// there is none. While any lease is out, the endpoint stays open.
-    async fn lease(self: &Arc<Self>) -> anyhow::Result<Lease> {
-        if let Some(lease) = self.try_lease() {
+    /// `touch`: whether returning the lease counts as using the target
+    /// (background dials don't).
+    async fn lease(self: &Arc<Self>, touch: bool) -> anyhow::Result<Lease> {
+        if let Some(lease) = self.try_lease(touch) {
             return Ok(lease);
         }
         let _creating = self.creating.lock().await;
-        if let Some(lease) = self.try_lease() {
+        if let Some(lease) = self.try_lease(touch) {
             return Ok(lease);
         }
         let endpoint = (self.config.make_builder)()
@@ -567,70 +900,67 @@ impl Target {
         Ok(Lease {
             target: self.clone(),
             endpoint,
+            touch,
         })
     }
 
-    fn try_lease(self: &Arc<Self>) -> Option<Lease> {
+    fn try_lease(self: &Arc<Self>, touch: bool) -> Option<Lease> {
         let mut state = self.state();
-        let endpoint = match &state.endpoint {
-            Some((_, endpoint)) if !endpoint.is_closed() => endpoint.clone(),
-            _ => return None,
-        };
+        let endpoint = state.endpoint()?.clone();
+        Some(self.lease_locked(&mut state, endpoint, touch))
+    }
+
+    /// A lease on `endpoint`, for a caller already holding the state lock.
+    fn lease_locked(
+        self: &Arc<Self>,
+        state: &mut TargetState,
+        endpoint: Endpoint,
+        touch: bool,
+    ) -> Lease {
         state.active += 1;
-        Some(Lease {
+        Lease {
             target: self.clone(),
             endpoint,
-        })
+            touch,
+        }
     }
 
     /// A stream on the cached paired-mode connection. A connection that
-    /// turns out to be dead is replaced once, transparently.
-    async fn kith_stream(
-        &self,
-        lease: Lease,
-        addr: EndpointAddr,
-        protocol: Protocol,
-    ) -> Result<BoxStream, ConnectError> {
+    /// turns out to be closed is replaced once, transparently.
+    async fn kith_stream(self: &Arc<Self>, lease: Lease) -> Result<BoxStream, ConnectError> {
         let started = Instant::now();
         let mut retried = false;
         loop {
-            let session = self.session();
-            let dialed = session
-                .get_or_init(|| self.dial(&lease.endpoint, addr.clone(), protocol))
-                .await
-                .clone();
-            let conn = match dialed {
-                Ok(Dialed::Kith(conn)) => conn,
+            let session = self.session(&lease);
+            let kith = match session.wait().await {
+                Ok(Dialed::Kith(kith)) => kith,
                 Ok(Dialed::Dumbpipe(conn)) => {
                     self.forget(&session);
                     let conn = lock(&conn).take();
                     // `started` covers the dial that found dumbpipe.
-                    let timeout = self.config.dial_timeout;
-                    return dumbpipe_stream(lease, addr, conn, started, timeout).await;
+                    return self.dumbpipe_stream(lease, conn, started).await;
                 }
-                Err(e) => {
-                    self.forget(&session);
-                    return Err(e.into());
-                }
+                Err(e) => return Err(e.into()),
             };
-            match kith_proto::open_stream(&conn, &StreamHeader::default()).await {
+            // Before the header goes out, so its acknowledgement counts.
+            let heard = heard_on_selected(&kith.conn);
+            match kith_proto::open_stream(&kith.conn, &StreamHeader::default()).await {
                 Ok((send, recv)) => {
+                    kith.liveness.expect_answer(heard);
                     debug!(
                         remote = %self.id.fmt_short(),
                         connect_ms = started.elapsed().as_millis() as u64,
-                        path = %selected_path(&conn),
+                        path = %path_label(&kith.conn),
                         "kith stream open"
                     );
-                    return Ok(Box::new(IrohStream::new(send, recv, conn, lease)));
+                    return Ok(Box::new(IrohStream::new(send, recv, kith.conn, lease)));
                 }
                 Err(e) if !retried && is_connection_lost(&e) => {
                     debug!(remote = %self.id.fmt_short(), "connection lost ({e}), reconnecting");
-                    self.forget(&session);
                     retried = true;
                 }
                 Err(e) => {
-                    self.forget(&session);
-                    return Err(match conn.close_reason() {
+                    return Err(match kith.conn.close_reason() {
                         Some(reason) => closed_error(reason),
                         None => ConnectError::Other(e.into()),
                     });
@@ -639,19 +969,217 @@ impl Target {
         }
     }
 
-    /// The current connection attempt, or a new one if there is none or
-    /// the last one failed or has since closed.
-    fn session(&self) -> Arc<Session> {
+    /// The current connection attempt or open connection, or a new attempt
+    /// if there is none or the last one failed or has since closed.
+    fn session(self: &Arc<Self>, lease: &Lease) -> Arc<Session> {
         let mut state = self.state();
-        let usable = state.session.as_ref().is_some_and(|s| match s.get() {
-            None => true,
-            Some(Ok(Dialed::Kith(conn))) => conn.close_reason().is_none(),
-            Some(_) => false,
-        });
-        if !usable {
-            state.session = Some(Arc::default());
+        match &state.session {
+            Some(session) if session.is_usable() => session.clone(),
+            _ => self.start_dial(&mut state, lease.endpoint.clone()),
         }
-        state.session.clone().expect("just set")
+    }
+
+    /// Starts a connection attempt from `endpoint` in its own task and
+    /// makes it the current session.
+    fn start_dial(self: &Arc<Self>, state: &mut TargetState, endpoint: Endpoint) -> Arc<Session> {
+        let (done, result) = watch::channel(None);
+        let session = Arc::new(Session { result });
+        if let Some(old) = state.session.replace(session.clone())
+            && old.made_kith()
+        {
+            // Replaced after its connection worked: until about now.
+            state.last_connected = Some(SystemTime::now());
+        }
+        // Dialling again after a failure keeps the failure on show (and
+        // CONNECTs failing fast) until it succeeds.
+        if !matches!(
+            state.phase,
+            Phase::Unreachable { .. } | Phase::NotPaired { .. }
+        ) {
+            self.set_phase(state, Phase::Connecting);
+        }
+        let lease = self.lease_locked(state, endpoint, false);
+        // Remembered direct addresses go next to the link's relay URL: the
+        // first packet goes to all of them, and the first answer wins.
+        let remembered = self.config.addrs.get(self.id);
+        let addr = state
+            .addr
+            .clone()
+            .with_addrs(remembered.into_iter().map(TransportAddr::Ip));
+        let protocol = state.effective_protocol();
+        let (target, attempt) = (self.clone(), session.clone());
+        tokio::spawn(async move {
+            let result = target.dial(&lease.endpoint, addr, protocol).await;
+            // Recorded before waiters wake, so they see the new state.
+            target.finish_dial(&attempt, &result);
+            done.send_replace(Some(result));
+            drop(lease);
+        });
+        session
+    }
+
+    /// Records how the attempt of `session` went, unless it is no longer
+    /// the current one (the target was closed or removed meanwhile).
+    fn finish_dial(self: &Arc<Self>, session: &Arc<Session>, result: &Result<Dialed, DialError>) {
+        let mut state = self.state();
+        if !state
+            .session
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, session))
+        {
+            return;
+        }
+        match result {
+            Ok(Dialed::Kith(kith)) => {
+                state.last_connected = Some(SystemTime::now());
+                self.set_phase(&mut state, Phase::Connected(Link::Kith(kith.conn.clone())));
+                tokio::spawn(watch_connection(
+                    Arc::downgrade(self),
+                    session.clone(),
+                    kith.clone(),
+                    self.config.silence_timeout,
+                ));
+            }
+            Ok(Dialed::Dumbpipe(conn)) => {
+                if let Some(conn) = &*lock(conn) {
+                    self.dumbpipe_connected(&mut state, conn);
+                }
+            }
+            Err(e) => self.failed(&mut state, e),
+        }
+    }
+
+    fn dumbpipe_connected(&self, state: &mut TargetState, conn: &Connection) {
+        let (path, rtt) = path_of(conn).unwrap_or((PathKind::Relay, Duration::ZERO));
+        state.last_connected = Some(SystemTime::now());
+        self.set_phase(state, Phase::Connected(Link::Dumbpipe(path, rtt)));
+    }
+
+    /// A dial failed: the target is unreachable (and dialled again in the
+    /// background) or not paired.
+    fn failed(self: &Arc<Self>, state: &mut TargetState, e: &DialError) {
+        let now = SystemTime::now();
+        match e {
+            DialError::NotPaired => {
+                let since = match state.phase {
+                    Phase::NotPaired { since, .. } => since,
+                    _ => now,
+                };
+                let until = Instant::now() + NOT_PAIRED_RECHECK;
+                self.set_phase(state, Phase::NotPaired { since, until });
+            }
+            e => {
+                let since = match state.phase {
+                    Phase::Unreachable { since, .. } => since,
+                    _ => now,
+                };
+                let checking = self.registered;
+                self.set_phase(
+                    state,
+                    Phase::Unreachable {
+                        since,
+                        error: e.clone(),
+                        checking,
+                    },
+                );
+                if checking && state.redial.is_none() {
+                    let wake = Arc::new(Notify::new());
+                    state.redial = Some(wake.clone());
+                    tokio::spawn(redial(Arc::downgrade(self), wake));
+                }
+            }
+        }
+    }
+
+    /// Pairing succeeded: whatever failed before doesn't any more.
+    fn paired(&self) {
+        let mut state = self.state();
+        state.last_connected = Some(SystemTime::now());
+        if matches!(
+            state.phase,
+            Phase::NotPaired { .. } | Phase::Unreachable { .. }
+        ) {
+            self.set_phase(&mut state, Phase::Idle);
+        }
+    }
+
+    /// The endpoint was (or is about to be) closed by us: nothing is
+    /// connected any more, and a failure is no longer being checked.
+    fn endpoint_closed(&self, state: &mut TargetState) {
+        match &mut state.phase {
+            Phase::Connected(_) | Phase::Connecting => self.set_phase(state, Phase::Idle),
+            Phase::Unreachable { checking, .. } => *checking = false,
+            Phase::Idle | Phase::NotPaired { .. } => {}
+        }
+    }
+
+    /// The watched connection of `session` closed (`reason`), or went
+    /// silent and was closed by its watcher. `heard` is when the server
+    /// was last heard from.
+    fn connection_ended(
+        self: &Arc<Self>,
+        session: &Arc<Session>,
+        reason: Option<ConnectionError>,
+        heard: Instant,
+    ) {
+        let mut state = self.state();
+        if !state
+            .session
+            .as_ref()
+            .is_some_and(|s| Arc::ptr_eq(s, session))
+        {
+            // Replaced, or closed with the endpoint.
+            return;
+        }
+        state.session = None;
+        state.last_connected = Some(SystemTime::now() - heard.elapsed());
+        if let Some(ConnectionError::ApplicationClosed(close)) = &reason
+            && close.error_code == NOT_PAIRED
+        {
+            info!(remote = %self.id.fmt_short(), "server removed this phone");
+            self.failed(&mut state, &DialError::NotPaired);
+            return;
+        }
+        match state.endpoint().cloned() {
+            Some(endpoint) => {
+                // Closed first, so iroh forgets the old connection's path
+                // and the new attempt goes to every address it knows.
+                self.start_dial(&mut state, endpoint);
+            }
+            None => self.set_phase(&mut state, Phase::Idle),
+        }
+    }
+
+    /// The connection of `session` has new paths: publishes the change, and
+    /// remembers the server's direct addresses once it is on one.
+    fn paths_changed(&self, session: &Arc<Session>, paths: &PathList<'_>) {
+        {
+            let mut state = self.state();
+            if !state
+                .session
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, session))
+            {
+                return;
+            }
+            self.publish(&mut state);
+        }
+        let selected_direct = paths.iter().any(|p| p.is_selected() && p.is_ip());
+        if !self.registered || !selected_direct {
+            return;
+        }
+        // The selected path first: it is the one that worked best.
+        let mut direct: Vec<(bool, SocketAddr)> = paths
+            .iter()
+            .filter_map(|p| match p.remote_addr() {
+                TransportAddr::Ip(addr) => Some((!p.is_selected(), *addr)),
+                _ => None,
+            })
+            .collect();
+        direct.sort_by_key(|(unselected, _)| *unselected);
+        self.config
+            .addrs
+            .remember(self.id, direct.into_iter().map(|(_, addr)| addr));
     }
 
     /// Drops `session` unless someone already replaced it.
@@ -663,6 +1191,71 @@ impl Target {
             .is_some_and(|s| Arc::ptr_eq(s, session))
         {
             state.session = None;
+        }
+    }
+
+    /// After waiting for `session` without opening a stream: a dumbpipe
+    /// connection has no use (one stream per connection), so it is closed.
+    fn release(&self, session: &Arc<Session>, result: &Result<Dialed, DialError>) {
+        if let Ok(Dialed::Dumbpipe(conn)) = result {
+            self.forget(session);
+            if let Some(conn) = lock(conn).take() {
+                conn.close(0u8.into(), b"probe");
+            }
+        }
+    }
+
+    fn set_phase(&self, state: &mut TargetState, phase: Phase) {
+        state.phase = phase;
+        self.publish(state);
+    }
+
+    /// Publishes the target's state if it changed since last time.
+    fn publish(&self, state: &mut TargetState) {
+        if !self.registered {
+            return;
+        }
+        let status = self.status_of(state);
+        if state
+            .published
+            .as_ref()
+            .is_some_and(|p| p.same_as(&status.state))
+        {
+            return;
+        }
+        info!(remote = %self.id.fmt_short(), state = %status.state, "connection state");
+        state.published = Some(status.state.clone());
+        self.config.events.send((self.id, status)).ok();
+    }
+
+    fn status_of(&self, state: &TargetState) -> ServerStatus {
+        let now = SystemTime::now();
+        let connection = match &state.phase {
+            Phase::Idle => ConnectionState::Idle,
+            Phase::Connecting => ConnectionState::Connecting,
+            Phase::Connected(Link::Kith(conn)) => {
+                // A brand-new connection's path list can lag behind its
+                // handshake; the watcher publishes again once it's there.
+                let (path, rtt) = path_of(conn).unwrap_or((PathKind::Relay, Duration::ZERO));
+                ConnectionState::Connected { path, rtt }
+            }
+            Phase::Connected(Link::Dumbpipe(path, rtt)) => ConnectionState::Connected {
+                path: *path,
+                rtt: *rtt,
+            },
+            Phase::Unreachable { since, error, .. } => ConnectionState::Unreachable {
+                since: *since,
+                error: error.to_string(),
+            },
+            Phase::NotPaired { since, .. } => ConnectionState::NotPaired { since: *since },
+        };
+        let last_connected = match connection {
+            ConnectionState::Connected { .. } => Some(now),
+            _ => state.last_connected,
+        };
+        ServerStatus {
+            state: connection,
+            last_connected,
         }
     }
 
@@ -689,8 +1282,23 @@ impl Target {
         addr: EndpointAddr,
         protocol: Protocol,
     ) -> Result<Dialed, DialError> {
-        if protocol == Protocol::Paired {
-            return Ok(Dialed::Kith(kith_proto::connect(endpoint, addr).await?));
+        let kith = |conn| KithConn {
+            conn,
+            liveness: Arc::default(),
+        };
+        match protocol {
+            Protocol::Paired => {
+                let conn = kith_proto::connect(endpoint, addr).await?;
+                return Ok(Dialed::Kith(kith(conn)));
+            }
+            Protocol::Dumbpipe => {
+                let conn = endpoint
+                    .connect(addr, DUMBPIPE_ALPN)
+                    .await
+                    .map_err(|e| DialError::Unreachable(Arc::new(e.into())))?;
+                return Ok(Dialed::Dumbpipe(Arc::new(Mutex::new(Some(conn)))));
+            }
+            Protocol::Auto => {}
         }
         // One attempt offering both; the server picks.
         let options = ConnectOptions::new().with_additional_alpns(vec![DUMBPIPE_ALPN.to_vec()]);
@@ -717,8 +1325,62 @@ impl Target {
         self.state().learned = Some(picked);
         match picked {
             Protocol::Dumbpipe => Ok(Dialed::Dumbpipe(Arc::new(Mutex::new(Some(conn))))),
-            _ => Ok(Dialed::Kith(kith_proto::wait_for_welcome(conn).await?)),
+            _ => Ok(Dialed::Kith(kith(
+                kith_proto::wait_for_welcome(conn).await?,
+            ))),
         }
+    }
+
+    /// A dumbpipe stream on `conn`, or on a new connection (dialled within
+    /// the dial timeout) if `None`. `started` is when opening began, for
+    /// the log.
+    async fn dumbpipe_stream(
+        self: &Arc<Self>,
+        lease: Lease,
+        conn: Option<Connection>,
+        started: Instant,
+    ) -> Result<BoxStream, ConnectError> {
+        // dumbpipe accepts a single stream per connection, so every SOCKS
+        // connection gets its own iroh connection.
+        let conn = match conn {
+            Some(conn) => conn,
+            None => {
+                let addr = {
+                    let state = self.state();
+                    let remembered = self.config.addrs.get(self.id);
+                    state
+                        .addr
+                        .clone()
+                        .with_addrs(remembered.into_iter().map(TransportAddr::Ip))
+                };
+                let timeout = self.config.dial_timeout;
+                match connect_dumbpipe(&lease.endpoint, addr, timeout).await {
+                    Ok(conn) => {
+                        self.dumbpipe_connected(&mut self.state(), &conn);
+                        conn
+                    }
+                    Err(e) => {
+                        let e = DialError::Unreachable(Arc::new(e));
+                        self.failed(&mut self.state(), &e);
+                        return Err(e.into());
+                    }
+                }
+            }
+        };
+        let (mut send, recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| ConnectError::Other(e.into()))?;
+        send.write_all(&DUMBPIPE_HANDSHAKE)
+            .await
+            .map_err(|e| ConnectError::Other(e.into()))?;
+        debug!(
+            remote = %self.id.fmt_short(),
+            connect_ms = started.elapsed().as_millis() as u64,
+            path = %path_label(&conn),
+            "dumbpipe stream open"
+        );
+        Ok(Box::new(IrohStream::new(send, recv, conn, lease)))
     }
 }
 
@@ -741,15 +1403,248 @@ fn is_connection_lost(e: &OpenStreamError) -> bool {
     )
 }
 
-/// How `conn` currently reaches the peer, for logs: `direct`, `relay`, or
-/// `unknown` (a brand-new connection's path list can lag behind its
-/// handshake).
-fn selected_path(conn: &Connection) -> &'static str {
+/// How `conn` currently reaches the peer, and the round-trip time on that
+/// path: the selected path, else a relay path, else any open one (while
+/// hole-punching, before one is selected, direct isn't proven yet). `None`
+/// while it has none (a brand-new connection's path list can lag behind
+/// its handshake).
+fn path_of(conn: &Connection) -> Option<(PathKind, Duration)> {
+    let paths = conn.paths();
+    let path = paths
+        .iter()
+        .find(|p| p.is_selected())
+        .or_else(|| paths.iter().find(|p| p.is_relay()))
+        .or_else(|| paths.iter().next())?;
+    let kind = if path.is_relay() {
+        PathKind::Relay
+    } else {
+        PathKind::Direct
+    };
+    Some((kind, path.rtt()))
+}
+
+/// [`path_of`] for logs: `direct`, `relay`, or `unknown`.
+fn path_label(conn: &Connection) -> &'static str {
+    match path_of(conn) {
+        Some((PathKind::Direct, _)) => "direct",
+        Some((PathKind::Relay, _)) => "relay",
+        None => "unknown",
+    }
+}
+
+/// What a connection has received on its selected path so far: the path,
+/// its datagram count and round-trip time. Without a selected path, the
+/// whole connection's count. ACKs travel on the path of the packets they
+/// acknowledge, so this grows only if that path works.
+fn heard_on_selected(conn: &Connection) -> Heard {
     let paths = conn.paths();
     match paths.iter().find(|p| p.is_selected()) {
-        Some(p) if p.is_relay() => "relay",
-        Some(_) => "direct",
-        None => "unknown",
+        Some(p) => {
+            let stats = p.stats();
+            Heard {
+                path: Some(p.id()),
+                datagrams: stats.udp_rx.datagrams,
+                rtt: stats.rtt,
+            }
+        }
+        None => Heard {
+            path: None,
+            datagrams: conn.stats().udp_rx.datagrams,
+            rtt: Duration::ZERO,
+        },
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    path: Option<PathId>,
+    datagrams: u64,
+    rtt: Duration,
+}
+
+/// A stream was opened on a connection and its acknowledgement is due.
+#[derive(Default)]
+struct Liveness {
+    due: Mutex<Option<(Heard, Instant)>>,
+    /// Wakes the watcher when an answer becomes due.
+    wake: Notify,
+}
+
+impl Liveness {
+    /// A stream header just went out after `heard`: the server should
+    /// answer within [`ANSWER_TIMEOUT`] (or three round trips). One answer
+    /// at a time is enough.
+    fn expect_answer(&self, heard: Heard) {
+        let mut due = lock(&self.due);
+        if due.is_none() {
+            let deadline = Instant::now() + ANSWER_TIMEOUT.max(heard.rtt * 3);
+            *due = Some((heard, deadline));
+            drop(due);
+            self.wake.notify_one();
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        lock(&self.due).map(|(_, deadline)| deadline)
+    }
+}
+
+/// How a watched connection ended.
+enum End {
+    /// Closed, by either side.
+    Closed,
+    /// Nothing on the selected path for the silence timeout.
+    Silent,
+    /// No answer to a new stream.
+    NoAnswer,
+}
+
+/// Watches the paired-mode connection of `session` for as long as it is
+/// open: publishes path changes and remembers direct addresses, and closes
+/// it once it stops hearing from the server (see
+/// [`DEFAULT_SILENCE_TIMEOUT`] and [`ANSWER_TIMEOUT`]). When it ends, the
+/// target dials again (or records "not paired").
+async fn watch_connection(
+    target: Weak<Target>,
+    session: Arc<Session>,
+    kith: KithConn,
+    silence: Duration,
+) {
+    let conn = &kith.conn;
+    let mut paths = conn.paths_stream();
+    let mut tick = tokio::time::interval(LIVENESS_TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last = heard_on_selected(conn);
+    let mut last_at = Instant::now();
+    let mut selected: Option<(PathId, bool)> = None;
+    let end = loop {
+        let deadline = kith.liveness.deadline();
+        tokio::select! {
+            list = paths.next() => {
+                let Some(list) = list else {
+                    break End::Closed;
+                };
+                let now = list.iter().find(|p| p.is_selected()).map(|p| (p.id(), p.is_relay()));
+                if now != selected {
+                    selected = now;
+                    let Some(target) = target.upgrade() else {
+                        return;
+                    };
+                    target.paths_changed(&session, &list);
+                }
+            }
+            _ = conn.closed() => break End::Closed,
+            _ = tick.tick() => {}
+            // Ticks only notice news; the deadline is checked on time.
+            _ = tokio::time::sleep_until((last_at + silence).into()) => {}
+            _ = kith.liveness.wake.notified() => {}
+            _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now).into()),
+                if deadline.is_some() => {}
+        }
+        let heard = heard_on_selected(conn);
+        let now = Instant::now();
+        if heard.path != last.path || heard.datagrams != last.datagrams {
+            if heard.path != last.path {
+                // A new path: whatever was due was sent on the old one.
+                lock(&kith.liveness.due).take();
+            }
+            last = heard;
+            last_at = now;
+        }
+        let unanswered = {
+            let mut due = lock(&kith.liveness.due);
+            match *due {
+                Some((sent, _)) if sent.path != heard.path || heard.datagrams > sent.datagrams => {
+                    *due = None;
+                    false
+                }
+                Some((_, deadline)) => now >= deadline,
+                None => false,
+            }
+        };
+        if unanswered {
+            break End::NoAnswer;
+        }
+        if now.duration_since(last_at) >= silence {
+            break End::Silent;
+        }
+    };
+    let Some(target) = target.upgrade() else {
+        return;
+    };
+    let reason = match end {
+        End::Closed => conn.close_reason(),
+        End::Silent | End::NoAnswer => {
+            let why = match end {
+                End::Silent => "silent",
+                _ => "no answer to a new stream",
+            };
+            info!(
+                remote = %target.id.fmt_short(),
+                quiet_ms = last_at.elapsed().as_millis() as u64,
+                "connection {why}, dialling again"
+            );
+            // Its streams can't get anywhere either: they fail now rather
+            // than when iroh gives up.
+            conn.close(0u8.into(), b"no answer");
+            None
+        }
+    };
+    if let End::Closed = end {
+        debug!(remote = %target.id.fmt_short(), ?reason, "connection closed");
+    }
+    target.connection_ended(&session, reason, last_at);
+}
+
+/// Dials an unreachable target again in the background: after 2 s, then
+/// doubling up to 30 s (the target's [`DEFAULT_REDIAL_BACKOFF`]), and at once
+/// when woken (network change). Stops once the target is no longer
+/// unreachable, or has been unused for the idle timeout; then the next
+/// CONNECT dials itself.
+async fn redial(target: Weak<Target>, wake: Arc<Notify>) {
+    let Some((first, max)) = target.upgrade().map(|t| t.config.redial_backoff) else {
+        return;
+    };
+    let mut backoff = first;
+    loop {
+        let woken = tokio::select! {
+            _ = tokio::time::sleep(backoff) => false,
+            _ = wake.notified() => true,
+        };
+        let Some(target) = target.upgrade() else {
+            return;
+        };
+        if woken {
+            backoff = first;
+        }
+        {
+            // Decided under the lock that `failed` takes, so a failure
+            // never finds a dialler that is about to stop.
+            let mut state = target.state();
+            let unused = state.last_used.elapsed() >= target.config.idle_timeout;
+            match &mut state.phase {
+                Phase::Unreachable { checking, .. } if unused => {
+                    debug!(remote = %target.id.fmt_short(), "unused, no longer dialling");
+                    *checking = false;
+                    state.redial = None;
+                    return;
+                }
+                Phase::Unreachable { .. } => {}
+                _ => {
+                    state.redial = None;
+                    return;
+                }
+            }
+        }
+        match target.lease(false).await {
+            Ok(lease) => {
+                let session = target.session(&lease);
+                let result = session.wait().await;
+                target.release(&session, &result);
+            }
+            Err(e) => debug!(remote = %target.id.fmt_short(), "no endpoint to dial from: {e:#}"),
+        }
+        backoff = (backoff * 2).min(max);
     }
 }
 
@@ -777,6 +1672,7 @@ async fn close_when_idle(target: Weak<Target>, generation: u64, idle: Duration) 
                 continue;
             }
             state.session = None;
+            target.endpoint_closed(&mut state);
             state.endpoint.take().expect("checked above").1
         };
         debug!(remote = %target.id.fmt_short(), "closing idle endpoint");
@@ -785,17 +1681,22 @@ async fn close_when_idle(target: Weak<Target>, generation: u64, idle: Duration) 
     }
 }
 
-/// Keeps a target's endpoint open while a stream is being opened or used.
+/// Keeps a target's endpoint open while a stream is being opened or used,
+/// or a dial runs.
 struct Lease {
     target: Arc<Target>,
     endpoint: Endpoint,
+    /// Whether returning it counts as using the target.
+    touch: bool,
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
         let mut state = self.target.state();
         state.active -= 1;
-        state.last_used = Instant::now();
+        if self.touch {
+            state.last_used = Instant::now();
+        }
     }
 }
 
@@ -809,40 +1710,6 @@ async fn connect_dumbpipe(
         Ok(result) => Ok(result?),
         Err(_) => anyhow::bail!("no answer within {}s", timeout.as_secs_f32()),
     }
-}
-
-/// A dumbpipe stream on `conn`, or on a new connection (dialled within
-/// `timeout`) if `None`. `started` is when opening began, for the log.
-async fn dumbpipe_stream(
-    lease: Lease,
-    addr: EndpointAddr,
-    conn: Option<Connection>,
-    started: Instant,
-    timeout: Duration,
-) -> Result<BoxStream, ConnectError> {
-    let id = addr.id;
-    // dumbpipe accepts a single stream per connection, so every SOCKS
-    // connection gets its own iroh connection.
-    let conn = match conn {
-        Some(conn) => conn,
-        None => connect_dumbpipe(&lease.endpoint, addr, timeout)
-            .await
-            .map_err(ConnectError::Unreachable)?,
-    };
-    let (mut send, recv) = conn
-        .open_bi()
-        .await
-        .map_err(|e| ConnectError::Other(e.into()))?;
-    send.write_all(&DUMBPIPE_HANDSHAKE)
-        .await
-        .map_err(|e| ConnectError::Other(e.into()))?;
-    debug!(
-        remote = %id.fmt_short(),
-        connect_ms = started.elapsed().as_millis() as u64,
-        path = %selected_path(&conn),
-        "dumbpipe stream open"
-    );
-    Ok(Box::new(IrohStream::new(send, recv, conn, lease)))
 }
 
 /// One bidirectional QUIC stream, plus the connection it lives on and the

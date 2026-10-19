@@ -62,6 +62,12 @@ enum Command {
         /// survive a restart with the same file.
         #[arg(long)]
         identity: Option<PathBuf>,
+        /// Directory (created if missing) where the proxy keeps the direct
+        /// addresses it last reached each server on, so the first
+        /// connection after a restart can skip the relay. Like the app's
+        /// storage; without it they are only kept in memory.
+        #[arg(long)]
+        data_dir: Option<PathBuf>,
         /// Accept clients without authentication. Only for manual testing.
         #[arg(long)]
         no_auth: bool,
@@ -235,6 +241,7 @@ async fn main() -> anyhow::Result<()> {
             dumbpipe,
             add,
             identity,
+            data_dir,
             no_auth,
         } => {
             let args = matches.subcommand_matches("socks").expect("socks command");
@@ -245,7 +252,8 @@ async fn main() -> anyhow::Result<()> {
                 .collect();
             targets.sort_by_key(|(index, _)| *index);
             let targets = targets.into_iter().map(|(_, t)| t).collect();
-            socks(listen, mappings, targets, identity.as_deref(), no_auth).await
+            let iroh = IrohOptions { identity, data_dir };
+            socks(listen, mappings, targets, iroh, no_auth).await
         }
         Command::Serve(Serve {
             command: None,
@@ -282,11 +290,17 @@ enum Target {
     Link(AddLink),
 }
 
+/// Where `tunnel socks` keeps what it knows, when going over iroh.
+struct IrohOptions {
+    identity: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+}
+
 async fn socks(
     listen: SocketAddr,
     mappings: Vec<(String, SocketAddr)>,
     targets: Vec<Target>,
-    identity: Option<&Path>,
+    options: IrohOptions,
     no_auth: bool,
 ) -> anyhow::Result<()> {
     let (connector, hosts, iroh): (Arc<dyn Connector>, Vec<String>, _) = if targets.is_empty() {
@@ -298,7 +312,7 @@ async fn socks(
         (Arc::new(connector), hosts, None)
     } else {
         let pairs = targets.iter().any(|t| matches!(t, Target::Link(_)));
-        let master = match identity {
+        let master = match &options.identity {
             Some(path) => load_or_create_identity(path)
                 .with_context(|| format!("identity {}", path.display()))?,
             None => {
@@ -310,7 +324,13 @@ async fn socks(
                 SecretKey::generate().to_bytes()
             }
         };
-        let connector = Arc::new(IrohConnector::with_n0(master));
+        let mut connector = IrohConnector::with_n0(master);
+        if let Some(dir) = &options.data_dir {
+            connector = connector
+                .storage_dir(dir)
+                .with_context(|| format!("data dir {}", dir.display()))?;
+        }
+        let connector = Arc::new(connector);
         let mut hosts = Vec::new();
         for target in targets {
             let (id, host) = match target {

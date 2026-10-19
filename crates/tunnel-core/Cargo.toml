@@ -14,8 +14,12 @@ kith-proto = { version = "0.1.0", path = "../kith-proto" }
 rand = "0.10.3"
 thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["net", "io-util", "rt", "macros", "time", "sync"] }
+# StreamExt for iroh's path streams; already in the tree through iroh.
+tokio-stream = { version = "0.1.19", default-features = false }
 tracing = "0.1.44"
 
 [dev-dependencies]
+# A local relay, for testing remembered addresses without internet.
+iroh = { version = "1.3.0", features = ["test-utils"] }
 kith-server = { version = "0.1.0", path = "../kith-server" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }

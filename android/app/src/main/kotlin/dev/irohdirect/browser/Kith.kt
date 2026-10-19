@@ -23,6 +23,7 @@ import org.mozilla.geckoview.StorageController
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
+import uniffi.tunnel_ffi.ServerState
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import kotlin.coroutines.cancellation.CancellationException
@@ -56,6 +57,8 @@ object Kith {
     private val changes = Mutex()
 
     private val tunnel = CompletableDeferred<Tunnel>()
+    /** The tunnel once it runs, for calls that don't wait. */
+    @Volatile private var running: Tunnel? = null
     private val fetcher by lazy { ManifestFetcher(Engine.runtime(context)) }
     /**
      * Apps whose manifest was fetched from the server in this process
@@ -103,6 +106,7 @@ object Kith {
                 return@launch
             }
             restore(started, saved)
+            running = started
             tunnel.complete(started)
             pushConfig()
         }
@@ -148,6 +152,24 @@ object Kith {
         val result = tunnel().probe(link)
         Log.i(TAG, "PROBE ${link.take(60)} ${result.label()}")
         return result
+    }
+
+    /**
+     * What the tunnel knows about [host]'s connection now; null before the
+     * tunnel runs or for a host it doesn't serve.
+     */
+    fun state(host: String): ServerState? = running?.state(host)
+
+    /**
+     * Dials [host] now (or answers at once if connected) and returns its
+     * state once the attempt is over, within 15 s.
+     *
+     * @throws TunnelException if the tunnel doesn't serve [host].
+     */
+    suspend fun retry(host: String): ServerState {
+        val state = tunnel().retry(host)
+        Log.i(TAG, "RETRY $host ${state.connection}")
+        return state
     }
 
     /**
