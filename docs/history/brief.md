@@ -1,3 +1,8 @@
+> **Historical working notes.** This is the brief the project started from.
+> It describes superseded designs (the `.iroh` suffix, a YAML config file
+> for prefs, a no-auth SOCKS proxy, a hostname table). See
+> [design.md](../design.md) for the current design.
+
 # Briefing: Serving a full web app over iroh inside GeckoView
 
 ## Goal

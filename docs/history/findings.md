@@ -1,8 +1,14 @@
+> **Historical working notes.** What each step of development found, as it
+> was recorded. It describes superseded designs and names: the `.iroh`
+> suffix, a YAML pref config, the CLI as `tunnel` and check-runner modes
+> such as `--iroh`, `--paired` and `--in-app` that no longer exist. See
+> [design.md](../design.md) for the current design and
+> [testing.md](../testing.md) for the current checks.
+
 # Spike findings
 
-Hostnames used `.iroh` until 2026-10-19 and `.alt` since (see
-[TARGET.md](../TARGET.md)); the results below are written as they were
-recorded.
+Hostnames used `.iroh` until 2026-10-19 and `.alt` since; the results below
+are written as they were recorded.
 
 ## Versions
 
@@ -67,11 +73,11 @@ Options:
 3. Upstream: add the allowlist check next to `IsPotentiallyTrustworthyOnion`.
    Worth filing a bug whichever option we choose.
 
-## Phase 1B: GeckoView 158 on a a physical phone (Android 16)
+## Phase 1B: GeckoView 158 on a a physical phone (a recent Samsung, Android 16)
 
 Runner: `nix run .#device-check` (install first with
 `cd android && ./gradlew installDebug`). The test app and proxy run on the
-Mac, and the phone reaches them through `adb reverse`. The app gets the proxy
+host, and the phone reaches them through `adb reverse`. The app gets the proxy
 port and credentials as intent extras and passes them, with the prefs, to the
 built-in extension over native messaging. Each run starts with `pm clear`, so
 the prefs have to be applied at runtime.
@@ -119,10 +125,10 @@ endpoints are connected. Runners: `--iroh` on both checks starts two
 | Run | Result |
 |---|---|
 | desktop Firefox 158, `--iroh` | **18/18** |
-| physical phone, `--iroh` | **20/20**, including fail closed |
+| phone, `--iroh` | **20/20**, including fail closed |
 | both, direct mode (regression) | 18/18, 20/20 |
 
-On the phone the iroh hop still runs on the Mac (the phone reaches the proxy
+On the phone the iroh hop still runs on the host (the phone reaches the proxy
 through `adb reverse`). This proves the protocol, the long hostnames in the
 allowlist and the origins; iroh on the phone is Phase 3.
 
@@ -165,7 +171,7 @@ allowlist and the origins; iroh on the phone is Phase 3.
 ## Phase 2, step 2: Kith paired mode
 
 `kith-proto` (wire format, phone-side helpers) and `kith-server` (the server
-SDK) implement the design in [TARGET.md](../TARGET.md). `IrohConnector` gains
+SDK) implement the design in [design.md](../design.md). `IrohConnector` gains
 `Paired` and `Auto` protocols and one endpoint per server, and the CLI gains
 `tunnel serve` (+ `invite`, `clients`, `remove`) and `tunnel socks --add`.
 Runner: `--paired` starts one `tunnel serve` per origin, makes an invite for
@@ -174,7 +180,7 @@ each and has the proxy pair through the `kith://add` links.
 | Run | Result |
 |---|---|
 | desktop Firefox 158, `--paired` | **18/18** |
-| physical phone, `--paired` | **20/20**, including fail closed; first tunnel 16 ms, the rest 0 ms |
+| phone, `--paired` | **20/20**, including fail closed; first tunnel 16 ms, the rest 0 ms |
 | desktop direct and `--iroh` (regression) | 18/18 each |
 
 - Each origin: **one pairing, one iroh connection**, all streams on it. The
@@ -188,12 +194,12 @@ each and has the proxy pair through the `kith://add` links.
 
 ### macOS firewall
 
-The Mac's application firewall is on with stealth mode. A newly built binary
+The host (a Mac) had its application firewall on, with stealth mode. A newly built binary
 that accepts incoming connections is blocked until someone answers the
 "allow incoming connections?" prompt, so iroh only has the relay (about
 100 ms per round trip here, even on loopback). This is the likely cause of the
-slow first dumbpipe runs, and the subagent's paired smoke test (built while
-nobody was at the Mac) stayed on the relay too. Allow `tunnel` and `dumbpipe`
+slow first dumbpipe runs, and a paired smoke test (built while
+nobody was at the host) stayed on the relay too. Allow `tunnel` and `dumbpipe`
 or expect relay timings.
 
 ### Open points
@@ -219,14 +225,14 @@ or expect relay timings.
 app starts it once per process from a master secret kept with the Android
 Keystore, adds the `add` intent extra's links (pairing where they carry an
 invite), sends the extension the in-app proxy and every host, then loads the
-page. Runner: `--in-app` with `--iroh` or `--paired`; the Mac only runs the
+page. Runner: `--in-app` with `--iroh` or `--paired`; the host only runs the
 test app and the servers.
 
 | Run | Result |
 |---|---|
-| physical phone, `--paired --in-app` (7 runs) | **20/20** each; first tunnel 24–39 ms, the rest 0 ms; all direct |
-| physical phone, `--iroh --in-app` (4 runs) | **20/20** each; first tunnel 11–24 ms (the first run's 0 ms was a logging gap, since fixed) |
-| physical phone direct, `--paired`, `--iroh` (regression) | 20/20 each |
+| phone, `--paired --in-app` (7 runs) | **20/20** each; first tunnel 24–39 ms, the rest 0 ms; all direct |
+| phone, `--iroh --in-app` (4 runs) | **20/20** each; first tunnel 11–24 ms (the first run's 0 ms was a logging gap, since fixed) |
+| phone direct, `--paired`, `--iroh` (regression) | 20/20 each |
 
 - **DNS:** iroh 1.3 reads Android's DNS servers through JNI
   (`ConnectivityManager`), but only once `ndk_context` is set; without it,
@@ -268,7 +274,7 @@ fails closed until the first one. The old test activity is debug-only.
 
 | Run | Result |
 |---|---|
-| `device-check -- --ui` (scripted: add by paste and by link, page checks, restart, reopen without invite, remove) | 15/15 steps (subagent ×2, me ×1) |
+| `device-check -- --ui` (scripted: add by paste and by link, page checks, restart, reopen without invite, remove) | 15/15 steps (3 runs) |
 | `--paired --in-app` | 20/20; first tunnel 24–49 ms, all direct |
 | `--iroh --in-app`, `--paired`, direct | 20/20 each |
 | desktop | 18/18 |
@@ -325,9 +331,9 @@ adding. App data is excluded from backup and device transfer.
 | desktop (`--pref security.warn_submit_secure_to_insecure=false`) | 18/18 |
 
 The UI check now also drives `/dialogs` on the test app (every dialog
-answered through the UI, values checked on the Mac; the system picker
+answered through the UI, values checked on the host; the system picker
 opened and cancelled; an upload through the debug build's
-`debug.kith.file_prompt` hook, SHA-256 equal on page, server and Mac),
+`debug.kith.file_prompt` hook, SHA-256 equal on page, server and host),
 `/storage` (markers persist across visits; after removing and re-adding
 the app without an invite, none are left), offline (`tunnel serve`
 stopped: "Can't reach" after 30 s; restarted with the same state: the page
@@ -394,7 +400,7 @@ console auth off: `adb emu …` works, but adb then prints nothing back.
   installs and runs on 16 KB pages, so our `libtunnel_ffi.so` and
   GeckoView's libraries are aligned. Google APIs rather than ATD, for a
   launcher (pinned shortcuts later). Pixel 8 profile (1080x2400, 420 dpi,
-  close to the S25), 4 GB RAM, `-gpu swiftshader_indirect`, headless unless
+  close to the test phone), 4 GB RAM, `-gpu swiftshader_indirect`, headless unless
   `--window`. `-gpu host` wasn't tried.
 - **Hypervisor.framework:** no workaround needed. Google's signature
   (hardened runtime, team EQHXZ8M8AV) survives Nix's packaging (`codesign
@@ -411,9 +417,8 @@ console auth off: `adb emu …` works, but adb then prints nothing back.
   0xf74 in `main_loop`, after a "value -143893734 out of range" warning). A
   cold-booted instance also died once: the emulator's hang detector killed
   it (`CrashReporter::GenerateDumpAndDie` from `HangDetector`). The 0xf74
-  crashes may have coincided with the Mac's network changing (its DNS
-  changed resolvers during the run), but that
-  is unconfirmed. Reports: `~/Library/Logs/DiagnosticReports/qemu-system-
+  crashes may have coincided with the host's network changing (a change of its
+  DNS servers), but that is unconfirmed. Reports: `~/Library/Logs/DiagnosticReports/qemu-system-
   aarch64-headless-*.ips`. The script always cold-boots (`-no-snapshot`).
 - **Settings** (`e2e/emulator.sh`): animations off (UI dumps don't catch
   transitions), no lock screen, screen always on, Private DNS off.
@@ -424,7 +429,7 @@ console auth off: `adb emu …` works, but adb then prints nothing back.
   simulation, with its own NAT for the guest's Wi-Fi and the host's DNS
   servers as upstream). A clean stop ends it within a second, but crashes
   and launchers killed mid-start left orphans holding sockets, some still
-  pointing at the host's VPN DNS resolver. Four ignored SIGTERM; after
+  pointing at DNS servers the host had stopped using. Four ignored SIGTERM; after
   SIGKILL they stayed in state `E` (exiting) in the kernel. The script now
   reaps orphans of its own netsimd binary (parent 1, exact store path) on
   start, stop and after a crash, TERM then KILL. There is no flag to run
@@ -432,12 +437,12 @@ console auth off: `adb emu …` works, but adb then prints nothing back.
   passes netsimd options (e.g. `--idle-shutdown-timeout`).
 - **DNS-over-TLS leak:** Android's Private DNS (opportunistic by default)
   tried TLS to its DNS server, 10.0.2.3:853. That address only exists
-  inside the emulator's NAT, but the connection left the Mac from its real
+  inside the emulator's NAT, but the connection left the host from its real
   address towards 10.0.2.3. The script turns Private DNS off.
-- **DNS:** the guest resolves through the emulator, which uses the Mac's
-  resolvers at boot (the host's VPN DNS or the router).
+- **DNS:** the guest resolves through the emulator, which uses the host's
+  resolvers as they were at boot.
 - **Firewall:** didn't get in the way. The guest's packets reach `tunnel
-  serve` and `dumbpipe` from the Mac's own addresses, and every in-app run
+  serve` and `dumbpipe` from the host's own addresses, and every in-app run
   was direct (below).
 
 ### Results
@@ -445,7 +450,7 @@ console auth off: `adb emu …` works, but adb then prints nothing back.
 | Run | Result |
 |---|---|
 | direct | **20/20** (×2) |
-| `--paired` | **20/20** (×2); first tunnel 11–17 ms, all direct (iroh on the Mac) |
+| `--paired` | **20/20** (×2); first tunnel 11–17 ms, all direct (iroh on the host) |
 | `--paired --in-app` | **20/20** (×4, plus 19/19 with `--no-internet` and trace logs); first tunnel 12–14 ms, the rest 0 ms; all direct. Four more runs failed because of the emulator, not the app: three crashes (above), one started before the network settled |
 | `--iroh --in-app` | **20/20** (×2); 7–10 ms per connection; all direct |
 | `--ui` | **37/37** (×2, after fixing the time input; 36/37 before) |
@@ -456,7 +461,7 @@ about 5 min).
 - **Direct, but not NAT traversal.** The guest is behind QEMU's user-mode
   NAT (eth0 10.0.2.15 is mobile data, wlan0 10.0.2.16 is Wi-Fi through
   netsimd). Its UDP leaves through host sockets, so the "direct" paths iroh
-  picked were the Mac's own addresses seen from inside: its global IPv6
+  picked were the host's own addresses seen from inside: its global IPv6
   (from the guest's `fec0::` address) and its VPN address (from
   wlan0). The relay was never used. Holepunching through a real NAT still
   needs the phone. (Trace logs:
@@ -483,11 +488,11 @@ about 5 min).
 | `adb shell svc data disable/enable` | yes; with Wi-Fi also off, no default network |
 | `adb shell cmd connectivity airplane-mode enable/disable` | yes; both networks back about 4 s after disabling |
 | `cmd connectivity set-chain3-enabled true` + `set-package-networking-enabled false <pkg>` | yes for our app (its connections time out; checked with `run-as … nc`); refused for system apps. Not checked whether it also blocks the app's loopback proxy |
-| `adb emu network delay …` / `network speed …` | accepted (status shows the values), but **no effect**: TCP connects to the Mac and to 1.1.1.1 and a 2 MB download took the same time with `delay 500`, `gprs` or `edge` |
+| `adb emu network delay …` / `network speed …` | accepted (status shows the values), but **no effect**: TCP connects to the host and to 1.1.1.1 and a 2 MB download took the same time with `delay 500`, `gprs` or `edge` |
 | ICMP (`ping`) | not useful: 10.0.2.2 answers locally, outside addresses give garbage |
 
 So Wi-Fi to mobile data handover can be scripted, but both networks NAT
-through the same Mac, so it's a change of interface and address, not of
+through the same host, so it's a change of interface and address, not of
 path. Latency and bandwidth shaping need something else (e.g. a shaping
 proxy, or `tc` on a rooted guest).
 
@@ -871,7 +876,7 @@ packet to all of them and the first answer wins. Links stay short. The FFI
 takes the directory (`Tunnel(master, noBackupFilesDir)`), `tunnel socks`
 has `--data-dir`.
 
-| `tunnel socks` restarted, saved short link (desktop, n0 relay, server on the same Mac; 3 runs) | connect | first request |
+| `tunnel socks` restarted, saved short link (desktop, n0 relay, server on the same host; 3 runs) | connect | first request |
 |---|---|---|
 | without `--data-dir` (as before) | 452–527 ms, relay first | 481–570 ms |
 | with `--data-dir` | 18–22 ms, direct | 48–53 ms |
@@ -882,14 +887,14 @@ without can't connect at all.
 
 - **They help only where a cold direct dial gets through:** the same LAN,
   a VPN, IPv6 without a stateful firewall. An address that only worked
-  through hole-punching (NAT, the Mac's stealth firewall for its global
+  through hole-punching (NAT, the host's stealth firewall for its global
   IPv6) doesn't answer a cold dial; the relay wins then, as before.
-- The Mac's IPv6 privacy addresses rotate, so entries go stale; the cap
+- The host's IPv6 privacy addresses rotate, so entries go stale; the cap
   of 4 lets new ones push them out.
 
 ### Streams after a network change
 
-Emulator, a page polling the Mac every 500 ms over the direct path while
+Emulator, a page polling the host every 500 ms over the direct path while
 Wi-Fi goes off (mobile data stays) and on again:
 
 | | before | after |
@@ -928,7 +933,7 @@ not wait for a route it can't see. Worth an upstream issue.
 
 The macOS firewall didn't get in the way: the server side was the
 already-allowed `target/debug/tunnel` path or the Nix build, and the
-emulator's traffic arrives from the Mac itself.
+emulator's traffic arrives from the host itself.
 
 ### Open points for part B
 
@@ -1038,7 +1043,7 @@ network (always restored in a `finally`: airplane off, Wi-Fi and data on,
 then it waits for Wi-Fi to be the default again) and mostly waits on
 timeouts. Two apps poll the test app every 500 ms (`/poll`, new; the
 server notes arrival times, `GET /ticks`): app (minimal-ui, the bar) and
-other (standalone). Times are measured on the Mac from the action to the
+other (standalone). Times are measured on the host from the action to the
 marker in logcat or the UI dump, so they include up to about a second of
 polling. The poll page changes nothing on screen: content that keeps
 changing never lets uiautomator see the window idle, and every dump fails.
@@ -1086,7 +1091,7 @@ the emulator.
   silence watcher noticed; the re-dial then went through the relay
   first.
 - The emulator doesn't do real handovers (both networks NAT through the
-  Mac); the phone wasn't connected, so the suite hasn't run there yet.
+  host); the phone wasn't connected, so the suite hasn't run there yet.
 
 ### Results
 
@@ -1203,4 +1208,4 @@ streams.
 
 ## Next
 
-- In-app scanner, identity header (TARGET.md sequence, step 7).
+- In-app scanner, identity header. (Now tracked in [roadmap.md](../roadmap.md).)

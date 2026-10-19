@@ -1,0 +1,100 @@
+# Roadmap and known limitations
+
+Kith is pre-alpha. This lists what's missing and what's known to be wrong,
+in no particular order within each group.
+
+## Servers and app authors
+
+- **Identity header for upstream apps.** `kith serve` doesn't tell the app
+  behind it which phone sent a request. Planned: an optional header with the
+  phone's id (removing any the browser sent). Apps embedding `kith-server`
+  already get it.
+- **Subdomain origins:** several apps under one endpoint
+  (`notes.<id>.alt`). The stream header reserves a field for it.
+- **npm package for [`web/kith.d.ts`](../web/kith.d.ts)**, so apps don't
+  have to copy it.
+- Running `kith serve` as a background service could be easier.
+- Rotating a server's key, and moving a phone's identity to a new phone,
+  aren't supported (pairing the new phone works).
+
+## Phone app
+
+- **In-app QR scanner.** Adding an app needs the system camera app (which
+  opens `kith://add` links) or pasting. A built-in scanner shouldn't depend
+  on Google's barcode library, so phones without Google services keep
+  working.
+- **Browser features:** permission prompts (camera, microphone, location,
+  notifications), downloads, Web Share, the colour picker, HTTP
+  authentication, the long-press menu on links and images, element
+  fullscreen.
+- **32-bit ARM** (`armeabi-v7a`) isn't built; only `arm64-v8a` and
+  `x86_64`.
+- **No minification** (R8) of the app's code yet.
+- UI strings are in the Kotlin code rather than in resources, so the app
+  can't be translated yet.
+- In dark mode, launching shows a light flash before the first frame.
+- An app's icon isn't refreshed when the app changes the image but keeps
+  its URL.
+- Once the user has typed a name for an app, the manifest's name never
+  replaces it, and there's no way to rename an app after adding it.
+- After process death, a window's restored session can be up to 10 s
+  behind (GeckoView saves session state at most every 10 s).
+- Recovery after a server comes back waits for the tunnel's next background
+  dial (up to 30 s apart). "Not paired" is only checked again on Try again,
+  every four minutes while the offline screen is showing, or when the
+  tunnel's three-minute cache runs out.
+- The status pill covers a strip at the top of the page while shown.
+
+## Known issues
+
+- **Server restarts:** for about 2 s after a server restarts, page loads
+  can fail, because the old server refuses the phone's immediate redial.
+- **Unpaired peers make the server read its store.** Every connection is
+  checked against the store (a file read with `FileStore`), including from
+  phones that aren't paired. A cache and a cap on pairing connections are
+  planned.
+- Rare races: removing an app and adding it again quickly; a "last seen"
+  time can be lost; an add link that was already used can be handled again
+  when its task is restored from Recents after a reboot.
+
+## Upstream
+
+- **iroh on Android notices network changes late.** iroh's netwatch can't
+  open a netlink socket in an Android app ("Permission denied"), so it never
+  sees a default route and waits its full 5 s before telling QUIC about a
+  network change. Kith's own watcher works around it (3 s or 8 s, see
+  [design.md](design.md#connection-state)). A fix would read the default
+  network from `ConnectivityManager`. Worth reporting.
+- **iroh can fail to rebind after a network change** (`EADDRINUSE` when
+  netwatch rebinds the same port), leaving that endpoint unable to send
+  until the next major network change. Worth reporting; Kith could also
+  replace an endpoint whose dials fail after a network change.
+- Gecko's insecure-form-submission check ignores
+  `dom.securecontext.allowlist`, which is why Kith turns the warning off
+  globally. Worth reporting, as is a suffix pref for `.alt` like the one
+  for `.onion`.
+- dumbpipe accepts only one stream per connection, so open mode costs a
+  QUIC connection per browser connection. Accepting several would be
+  backwards compatible.
+
+## Distribution
+
+- **F-Droid** is blocked: GeckoView comes prebuilt from maven.mozilla.org,
+  and it pulls in Google Play services libraries.
+- **Release builds differ between macOS and Linux** in the Rust library's
+  symbol order (same contents). Releases are built on x86_64 Linux; verify
+  them there.
+
+## Build and tests
+
+- On NixOS, AGP's downloaded `aapt2` doesn't run (see
+  [building.md](building.md#nixos)).
+- The emulator is Apple Silicon only, and CI has no device checks. A Linux
+  emulator in CI would let them run there.
+- Test gaps: the SOCKS server's handshake timeout, non-UTF-8 hostnames and
+  commands other than `CONNECT`; a server whose phone stalls before sending
+  the stream header or the pairing request.
+- The app's manifest parsers have no JVM unit tests; they're covered by the
+  device checks.
+- The `--network` suite has run only on the emulator, not over real
+  networks (Wi-Fi to cellular handover, NAT traversal, relay paths).

@@ -1,101 +1,202 @@
 # Kith
 
-Load web apps in GeckoView at `http://<name>.alt`, with all traffic carried
-over iroh. See [brief.md](brief.md) for the original design,
-[TARGET.md](TARGET.md) for where we're heading and
-[e2e/FINDINGS.md](e2e/FINDINGS.md) for what the checks have shown so far.
+Kith puts web apps that run on your own machines onto Android phones, without
+DNS, open ports or certificates. A server is reached by its public key over
+[iroh](https://iroh.computer) (QUIC, peer to peer, with NAT traversal and
+relays as a fallback). On the phone, the Kith app shows each server's web
+app in its own window, loaded at `http://<endpoint id>.alt`.
 
-## Layout
+A phone gets access by pairing: the server prints an invite as a QR code or
+`kith://add` link, the phone opens it, and from then on the server knows that
+phone by a key of its own. Or, in open mode, the phone adds any
+[dumbpipe](https://github.com/n0-computer/dumbpipe) listener by its ticket.
 
-| Path | What |
-|---|---|
-| `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector` (the tests also use a plain TCP one). `IrohConnector` reaches `<endpoint id>.alt` over iroh in Kith paired mode, dumbpipe, or picks automatically, with a separate phone identity per server; it tracks each server's connection state, fails fast for unreachable ones and remembers their direct addresses. |
-| `crates/kith-proto` | Kith paired mode wire format, invite tokens, `kith://add` links, phone-side `pair`/`connect`. |
-| `crates/kith-server` | Server SDK for paired mode: allowed phones and invites (memory or JSON file), iroh protocol handlers, an axum listener exposing the phone's id, forwarding to a TCP port, invite links and QR codes. Examples in `examples/`: `axum.rs` (an axum app that greets the phone by id) and `proxy.rs` (a local web app behind Kith). |
-| `crates/tunnel-cli` | `kith` binary: `kith socks` (browser-side proxy: `--add <kith link or ticket>`) and `kith serve` (paired-mode server in front of a local port, `--invite` to print one at startup, plus `invite`, `clients`, `remove`). |
-| `crates/tunnel-ffi` | uniffi bindings for Android: `Tunnel` runs the SOCKS proxy and iroh in the app (`addLink`, `proxyConfig`, `networkChanged`, per-app connection `state` with a listener, `retry`), logs to logcat. |
-| `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
-| `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
-| `extension/` | Built-in WebExtension: routes `*.alt` to the SOCKS proxy (fails closed until configured), refuses requests to an app from anything but that app's own pages (the tunnel attaches the phone's identity to every request), gives app pages `window.kith` (their server's connection state) and sets Gecko prefs through a privileged experiment API. |
-| `web/kith.d.ts` | The page-facing API, `window.kith`: types and the contract (states, `change`, `online`/`offline`, what happens to streams). |
-| `e2e/check.py` | Check runner. The test app sits behind two `kith serve` endpoints (`--open`: `dumbpipe listen-tcp`, added by ticket). `desktop` mode: Firefox + real extension, with `kith socks` as the proxy (Phase 1A). `device` mode: the app on a USB phone, running the tunnel itself (Phases 1B and 3). `--ui` drives the app's own screens; `--network` checks the connection status (the app's and `window.kith`) while it breaks the device's network (and restores it). |
-| `android/` | GeckoView 158 app. Gradle builds the Rust library with cargo-ndk, generates the Kotlin bindings, and bundles `extension/` into assets. |
-| `scripts/` | `check-reproducible.sh` (docs/releasing.md); `update-licenses.sh` regenerates the APK's licence notices (`android/app/src/main/assets/licenses/`, shown under About Kith) from `scripts/licenses/`. |
-| `design/` | The logo: `logo.py` writes `kith-icon.svg`, `kith-mark.svg` and the Android launcher icon layers (run `python3 design/logo.py` after changing it). |
+The page runs in GeckoView (Firefox's engine) as on a normal secure origin:
+service workers, WebCrypto, `Secure` cookies, WebSockets and request bodies
+all work, with every request carried over iroh. The name is from "kith and
+kin": apps from people you know.
 
-## Serving an app
+```
+ Phone                                                Your machine
+┌───────────────────────────────────┐               ┌──────────────────────┐
+│ Kith app (GeckoView)              │   iroh: QUIC, │ kith serve           │
+│   http://<id>.alt ─► built-in     │   direct or   │   ─► 127.0.0.1:3000  │
+│   extension ─► tunnel (SOCKS5) ───┼──── relayed ─►│ or your Rust app     │
+└───────────────────────────────────┘               │ with kith-server     │
+                                                    └──────────────────────┘
+```
 
-Put a local web app on phones with one command. Once the server is
-reachable it prints a QR code and `kith://add` link (one phone, valid for a
-day) and keeps serving; scan it with the phone or paste the link into the
-app. Keep `./state`: its key is the app's identity.
+## Status
+
+Pre-alpha. The APIs, the protocol and the link format may still change, and
+a change to the link format or hostnames can mean adding apps again. The app
+runs on Android 8.0 or later on arm64 and x86_64 devices; 32-bit ARM isn't
+supported. See [docs/roadmap.md](docs/roadmap.md) for what's missing.
+
+## Quick start
+
+### 1. Install the app
+
+APKs will be published on [GitHub Releases](https://github.com/hansihe/kith/releases).
+Until there is one, build it from source ([docs/building.md](docs/building.md)):
+
+```sh
+nix develop
+cd android && ./gradlew installDebug
+```
+
+The debug build is debuggable (over adb, its data can be read and it logs
+page URLs) and has test hooks for the e2e checks. For everyday use, build a
+release APK signed with your own key
+([docs/releasing.md](docs/releasing.md#signing-locally)).
+
+### 2. Serve a web app
+
+Run your web app on a local port, then put Kith in front of it:
 
 ```sh
 kith serve --upstream 127.0.0.1:3000 --state ./state --invite
 ```
 
-(`kith` is `nix run .#kith --` or `cargo run -p tunnel-cli --`.) More
-invites while it runs: `kith serve invite --state ./state --qr`. Both take
-`--label`, `--expires 12h` (default `1d`, or `never`), `--uses 3`, `--light`
-(QR code for dark text on a light background) and `--full`. Links carry only the server's id and relay,
-so phones need internet to add the app; `--full` adds the server's direct
-addresses for phones on the same network without internet, at the cost of a
-bigger code that shows those addresses. `kith serve clients` and `kith
-serve remove` manage paired phones.
+`kith` is `nix run .#kith --`, `cargo run -p tunnel-cli --`, or installed
+with `cargo install --locked --path crates/tunnel-cli`.
 
-Apps written in Rust can embed the server instead
-([`crates/kith-server`](crates/kith-server/src/lib.rs), see its
-[examples](crates/kith-server/examples)):
+Once the server is reachable it prints a QR code and a link on stderr, and
+keeps serving:
+
+```
+█████████████████████████████████████████
+████ ▄▄▄▄▄ ██ ▀▄▀▄█▀ ▀▄▄█▀█▀ ▄▀▀▄ ▄ ▀▀▀ ...
+...
+Invite (1 use, expires 2026-10-21 09:00Z): scan the code, or open the link on the phone:
+kith://add?ticket=endpoint...&invite=...
+```
+
+On stdout it prints the server's id and the app's host as one JSON line.
+
+### 3. Add it on the phone
+
+Scan the QR code with the phone's camera app and open the link, or copy the
+link and paste it into Kith (Add app). Kith shows the app's name and a
+fingerprint; confirm, and the app opens.
+
+- **Keep `./state`.** Its `secret.key` is the app's identity and its origin
+  on the phone: lose it and every phone has to be invited again, with empty
+  storage.
+- An invite works for one phone for a day by default. More:
+  `kith serve invite --state ./state --qr` while the server runs, with
+  `--uses 3`, `--expires 12h` (or `never`), `--label "Anna's phone"`, and
+  `--light` for a QR code on a light terminal.
+- Links carry only the server's id and relay URL, so adding needs internet.
+  `--full` adds the server's direct addresses, for phones on the same
+  network without internet; it makes the code bigger and shows those
+  addresses to whoever sees it.
+- `kith serve clients --state ./state` lists paired phones;
+  `kith serve remove --state ./state <id>` removes one (a running server
+  disconnects it within seconds).
+- Your app gets requests with `Host: <id>.alt`. Frameworks that check the
+  host must accept it. See [docs/web-apps.md](docs/web-apps.md) for what
+  else matters to web apps.
+
+### Embedding the server in a Rust app
+
+[`crates/kith-server`](crates/kith-server) is the server side as a library:
+it plugs into your own iroh endpoint, serves an axum app without a TCP
+port, and tells each request which phone sent it. Its
+[README](crates/kith-server/README.md) has an example, and
+[`examples/`](crates/kith-server/examples) has two complete ones:
 
 ```sh
 cargo run -p kith-server --features qr --example axum -- ./state-axum
 cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state-proxy
 ```
 
-## Usage
+### Open mode with dumbpipe
 
-Everything is pinned by the flake (Rust 1.99.1, Android SDK 37.2, NDK r29,
-JDK 21, Firefox 158, geckodriver, dumbpipe).
+Anything [dumbpipe](https://github.com/n0-computer/dumbpipe) serves can be
+added without pairing:
 
 ```sh
-nix develop                      # or `direnv allow`
-cargo test --workspace
-
-# Run the browser check suite in desktop Firefox 158 (headless).
-nix run .#desktop-check
-nix run .#desktop-check -- --headed --keep-open   # watch it
-nix run .#desktop-check -- --open                 # through dumbpipe endpoints
-
-# Android: build and install, then run the suite on a USB-connected phone.
-(cd android && ./gradlew installDebug)
-nix run .#device-check
-nix run .#device-check -- --open
-
-# Android without the phone: an emulator (Apple Silicon only; state in .emulator/).
-nix run .#emulator                   # boots headless, prints emulator-5554
-adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
-nix run .#device-check -- --serial emulator-5554
-nix run .#device-check -- --serial emulator-5554 --ui
-nix run .#device-check -- --serial emulator-5554 --network   # servers killed, airplane mode, Wi-Fi off, not paired
-nix run .#emulator -- --window       # visible window (stop it first if running)
-nix run .#emulator -- stop           # or: status; start --wipe resets the data
-
-# Serve a local web app in paired mode and pair a proxy with it by hand.
-cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state --invite
-cargo run -p tunnel-cli -- serve invite --state ./state --qr   # another kith://add link
-cargo run -p tunnel-cli -- socks --identity ./phone.key --data-dir ./phone-data --add '<link>'
-
-# Browse any app served by dumbpipe through the proxy by hand.
-dumbpipe listen-tcp --host 127.0.0.1:3000         # prints a ticket
-cargo run -p tunnel-cli -- socks --add <ticket>   # prints port, credentials, host
-curl --proxy socks5h://<username>:<password>@127.0.0.1:<port> http://<host>/
+dumbpipe listen-tcp --host 127.0.0.1:3000
 ```
 
-Note that flakes only see files tracked by git, so `git add` new files before
-using `nix run`/`nix build`.
+Paste the ticket it prints into Kith (Add app). There's no access control:
+anyone with the ticket or endpoint id can connect. Use it for demos and
+things that are fine to be public.
 
-Releases: [docs/releasing.md](docs/releasing.md) (signing, reproducible
-builds, building without Nix).
+## How it works
+
+Kith's built-in WebExtension sends every request for `*.alt` to a SOCKS5
+proxy inside the app. The proxy (Rust) carries each TCP connection as a QUIC
+stream to the server whose public key is in the hostname, using a separate
+iroh endpoint and key for each server. It doesn't parse HTTP. A Gecko pref
+makes those `http://` hosts secure contexts; iroh provides the encryption.
+The tunnel tracks each server's connection, fails fast when a server is
+offline and redials in the background, and pages can follow it through
+`window.kith`.
+
+More: [docs/design.md](docs/design.md) (design), [docs/protocol.md](docs/protocol.md)
+(wire format), [docs/web-apps.md](docs/web-apps.md) (for web app authors).
+
+## Security model
+
+- **The phone's identity.** Each phone has one master secret, kept
+  encrypted with an Android Keystore key and never backed up. Its key for a
+  server is derived from that secret and the server's id, so different
+  servers can't tell they're talking to the same phone. A paired server
+  sees that key, verified by iroh on every connection; it identifies the
+  phone (an install of Kith), not a person. Clearing Kith's data means
+  pairing again.
+- **Who gets in.** In paired mode, only phones that redeemed an invite (one
+  use and one day by default; only a hash is stored) are allowed, and the
+  server's list shows them. In open mode, anyone who knows the endpoint id.
+- **Apps can't use each other's identity.** The phone's identity goes with
+  every request to a server, so the extension refuses requests to an app
+  from anything but that app's own pages and workers: other apps' pages,
+  their frames, and pages outside `.alt` can't reach it, redirects included.
+  Each app is its own origin and site, so cookies and storage are separate.
+- **Servers should still check `Origin`** (or `Sec-Fetch-Site`) on
+  state-changing requests, as for CSRF in any web app: other clients, such
+  as `kith socks` on a desktop, don't refuse cross-site requests.
+- **Pages can leave the app.** The window never navigates away from its
+  app, but links to other sites, `mailto:`, `tel:` and other apps' links are
+  handed to Android, which opens the browser or the app that handles them.
+- **Relays** (n0's public iroh relays by default) forward end-to-end
+  encrypted QUIC packets. They see the endpoint ids, IP addresses, timing
+  and volume, not the content.
+- **The server's key is the app.** Whoever has `secret.key` can act as the
+  app to every paired phone. Keep the state directory private.
+
+Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| [`android/`](android) | The Android app (Kotlin, Compose, GeckoView 158). Gradle builds the Rust library, generates its bindings and bundles `extension/`. |
+| [`extension/`](extension) | The built-in WebExtension: proxies `*.alt` (failing closed until configured), refuses cross-app requests, provides `window.kith`, sets Gecko prefs. |
+| [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing. |
+| [`crates/kith-server`](crates/kith-server) | Server SDK: allowed phones and invites, axum integration, `proxy_to_tcp`, QR codes. |
+| [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy and the iroh connector with per-server connection state. |
+| [`crates/tunnel-ffi`](crates/tunnel-ffi) | uniffi bindings of the tunnel for the app. |
+| [`crates/tunnel-cli`](crates/tunnel-cli) | The `kith` binary: `kith serve` and `kith socks`. |
+| [`crates/testapp`](crates/testapp) | The test app the e2e checks load. |
+| [`crates/uniffi-bindgen`](crates/uniffi-bindgen) | uniffi-bindgen built from the workspace, so versions match. |
+| [`web/kith.d.ts`](web/kith.d.ts) | The page API, `window.kith`: types and contract. |
+| [`e2e/`](e2e) | The end-to-end check runner and the emulator script. |
+| [`scripts/`](scripts) | Reproducibility check, licence notice generation. |
+| [`design/`](design) | The logo and its generator. |
+| [`docs/`](docs) | Design, protocol, guides; [`docs/history/`](docs/history) has the original brief and development notes. |
+
+## Building and testing
+
+- [docs/building.md](docs/building.md): Nix dev shells, building without
+  Nix, the APK, the CLI.
+- [docs/testing.md](docs/testing.md): Rust tests, the end-to-end checks in
+  desktop Firefox and on a device or emulator.
+- [docs/releasing.md](docs/releasing.md): signing, reproducible builds,
+  licence notices.
+- [CONTRIBUTING.md](CONTRIBUTING.md): what to run before a pull request.
 
 ## License
 

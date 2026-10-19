@@ -151,7 +151,7 @@ else
     echo "creating AVD $avd ($KITH_SYSTEM_IMAGE, Pixel 8 profile)" >&2
     echo no | emu_env avdmanager create avd -n "$avd" -k "$KITH_SYSTEM_IMAGE" -d pixel_8 >/dev/null
     # GeckoView wants more than the default 2 GB. 1080x2400 at 420 dpi is
-    # close to a typical recent phone (1080x2340, 416 dpi).
+    # close to many current phones (e.g. 1080x2340 at 416 dpi).
     sed -i.orig \
       -e 's/^hw.ramSize=.*/hw.ramSize=4096/' \
       -e 's/^hw.audioInput=.*/hw.audioInput=no/' \

@@ -16,7 +16,7 @@ keystore.properties
 /e2e/out/
 # The emulator's AVD and state (nix run .#emulator)
 /.emulator/
-# Server and proxy state from the README's examples: secret keys
+# Server and proxy state from the docs' examples: secret keys
 /state*/
 /phone.key
 /phone-data/

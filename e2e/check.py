@@ -12,7 +12,6 @@ traffic bypasses the proxy) is done here by navigation.
   desktop  Firefox via geckodriver, with `kith socks` here as the proxy. The
            extension is loaded as a temporary add-on with the proxy config
            baked into config.js, and the runner sets the prefs the app sets.
-           (Phase 1A)
   device   The installed Android app (GeckoView) on a USB-connected phone.
            The app runs the proxy and iroh itself and gets the links as the
            `add` intent extra; it passes the proxy config to the built-in
@@ -21,7 +20,7 @@ traffic bypasses the proxy) is done here by navigation.
            tickets decoded here, `kith serve`'s JSON line) and are checked
            against what the app reports; tunnel counts and connect times
            come from logcat. Only the test app's port is reversed, for
-           check 9. (Phases 1B and 3)
+           check 9.
 
 Run through the flake so every tool is pinned:
 
@@ -41,7 +40,7 @@ background) and when the process is killed in the background, site data
 persisting and cleared by removal (/storage), the offline screen with the
 server stopped and its auto-retry once it is back, the not-paired screen
 after `kith serve remove` and pairing again from it, and removal.
-Screenshots go to the out dir. (Phase 3)
+Screenshots go to the out dir.
 
 The UI check also covers web app manifests (the test app serves one per
 origin, `POST /manifest`: app keeps the base minimal-ui one, other is
@@ -66,6 +65,8 @@ the test app (`/poll`), whose arrival times show stalls. It is a mode of
 its own rather than steps under --ui: it changes the device's network
 (restored at the end, also on failure) and spends most of its time waiting
 on timeouts, and --ui is long already.
+
+What each mode covers, and how to run the emulator: docs/testing.md.
 """
 
 import argparse
@@ -2259,13 +2260,13 @@ def main():
     common.add_argument("--open", dest="transport", action="store_const", const="dumbpipe",
                         default="paired",
                         help="put `dumbpipe listen-tcp` endpoints in front of the test app and add"
-                             " their bare tickets, instead of pairing with `kith serve` (Phase 2)")
+                             " their bare tickets, instead of pairing with `kith serve`")
 
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="mode", required=True)
 
-    desktop = sub.add_parser("desktop", parents=[common], help="desktop Firefox (Phase 1A)")
+    desktop = sub.add_parser("desktop", parents=[common], help="desktop Firefox")
     desktop.add_argument("--extension", required=True, type=Path)
     desktop.add_argument("--firefox", required=True)
     desktop.add_argument("--headed", action="store_true", help="show the browser window")
@@ -2275,11 +2276,11 @@ def main():
                          metavar="NAME=VALUE",
                          help="extra Firefox pref, or one overriding the app's (value parsed as JSON if possible)")
 
-    device = sub.add_parser("device", parents=[common], help="Android app on a USB device (Phase 1B)")
+    device = sub.add_parser("device", parents=[common], help="Android app on a USB device or the emulator")
     device.add_argument("--serial", help="adb serial, if several devices are connected")
     device.add_argument("--install", type=Path, metavar="APK", help="install this APK first")
     device.add_argument("--ui", action="store_true",
-                        help="drive the app list instead: add, open, restart, remove (Phase 3)")
+                        help="drive the app's own screens instead: add, open, restart, remove")
     device.add_argument("--network", action="store_true",
                         help="connection status under network trouble: servers killed, airplane mode,"
                              " Wi-Fi off, not paired (changes the device's network; restored after)")

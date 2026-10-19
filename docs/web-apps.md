@@ -1,0 +1,213 @@
+# Writing web apps for Kith
+
+Kith loads your app in GeckoView (Firefox's engine, version 158 or later) at
+`http://<endpoint id>.alt`, with every request carried over iroh to your
+server. Most web apps work unchanged. This page covers what is different.
+
+## The basics
+
+- **Origin and Host.** Your app's origin is `http://<52 characters>.alt`, and
+  every request arrives with `Host: <52 characters>.alt` (no port). Servers
+  that check the host (Vite's `server.allowedHosts`, Django's
+  `ALLOWED_HOSTS`, Rails' `config.hosts`) must accept it; apps that build
+  absolute URLs or redirects need it as their base URL. The host follows
+  from the server's key, so it stays the same as long as you keep the key.
+- **Secure context.** The host is on Gecko's secure-context allowlist, so
+  `window.isSecureContext` is true over plain `http://`. Service workers,
+  WebCrypto (`crypto.subtle`), `Secure` cookies and other secure-context
+  APIs work. There is no TLS: iroh encrypts and authenticates the
+  connection.
+- **Everything over one connection.** Request bodies (JSON, binary,
+  multipart), HTML form posts, WebSockets, EventSource, `sendBeacon` and
+  streaming responses all work: the tunnel carries raw bytes and doesn't
+  parse HTTP. The e2e check page ([`crates/testapp`](../crates/testapp))
+  exercises each of these.
+- **Your own origin only.** Requests from your pages to other `.alt` apps
+  are refused, and other apps can't send requests to yours (see
+  [Identity](#identity-and-security)). Requests to the internet
+  (`https://...`) go direct, as in any browser.
+- **No URL bar.** The window never leaves your origin; see
+  [Links that leave the app](#links-that-leave-the-app).
+
+## Connection status: `window.kith`
+
+On your app's pages (and same-app frames) in Kith, `window.kith.connection`
+reports the phone's connection to your server. It's undefined everywhere
+else, so feature-detect it. The full contract, with types, is
+[`web/kith.d.ts`](../web/kith.d.ts); copy it into your project for
+TypeScript.
+
+| Property | Values |
+|---|---|
+| `state` | `"connected"`, `"idle"` (no connection because nothing used it for five minutes: not an error, the next request dials), `"connecting"`, `"unreachable"` (the phone keeps retrying in the background; don't retry from the page), `"not-paired"` (the server refuses this phone: stop retrying and say so) |
+| `path` | `"direct"` or `"relay"` while connected, else `null` |
+| `rttMs` | round trip in ms as of the last change, while connected, else `null` |
+| `generation` | which connection this is: increments with each new connection to the server |
+
+It fires `change` when `state`, `path` or `generation` changes.
+
+```js
+const connection = window.kith?.connection;
+let generation = connection?.generation;
+connection?.addEventListener("change", () => {
+  if (connection.state === "not-paired") showBanner("This phone isn't paired");
+  else if (connection.state === "unreachable") showBanner("Server offline");
+  else hideBanner();
+  if (connection.state === "connected" && connection.generation !== generation) {
+    generation = connection.generation;
+    reopenStreams(); // the old connection's streams have failed
+  }
+});
+```
+
+### `online`, `offline` and `navigator.onLine`
+
+Kith fires `offline` on `window` when `state` becomes `"unreachable"` or
+`"not-paired"`, and `online` when it is `"connected"` again. `"idle"`, path
+changes and generation changes fire neither. These events are untrusted
+(`isTrusted` is false), and the browser also fires its own when the phone's
+network goes and comes back. `navigator.onLine` is the browser's: it
+reflects the phone's network, not your server.
+
+### Streams across reconnects
+
+- When `state` leaves `"connected"`, or `generation` changes, the previous
+  connection has already been closed, and every stream on it (a fetch still
+  loading, a WebSocket, an EventSource) has already failed by the time
+  `change` fires. Rely on your streams' errors, and use `change` (connected,
+  new generation) to know when to open them again.
+- Before the phone notices that a connection died (the server crashed, or
+  the network path went away), streams can stall for **up to 8 seconds**
+  while `state` still says `"connected"`. A new stream opened meanwhile
+  gives it away within **3 seconds**. Heartbeats on long-lived streams
+  should tolerate gaps of that length.
+- A connection moving between direct and relay keeps its streams.
+- Apps served in open mode (dumbpipe) have a connection per stream:
+  `generation` stays 0.
+
+## Connection limit
+
+Gecko allows **32** concurrent connections to your host (the default is 6).
+Each is a stream on the one iroh connection, so long-lived requests
+(EventSource, long polls, WebSockets) don't block your other requests until
+you have about 30 of them open at once.
+
+## Identity and security
+
+### Which phone is this?
+
+In paired mode every phone has its own identity for your server: an iroh
+endpoint id, verified by iroh on every connection. What your app sees
+depends on how it is served:
+
+| Served by | What the app gets |
+|---|---|
+| `kith-server` embedded in a Rust app | `ClientInfo { id, app }` with each stream, and as axum `ConnectInfo<ClientInfo>`. See [crates/kith-server](../crates/kith-server/README.md). |
+| `kith serve --upstream ...` | **Nothing.** The upstream app sees plain TCP connections from `kith serve` (from `127.0.0.1` if that's where it runs) and no identity header. Use the app's own login. An identity header is on the [roadmap](roadmap.md). |
+| `dumbpipe listen-tcp` (open mode) | Nothing; anyone who knows the endpoint id can connect. |
+
+The id identifies a phone (an install of Kith), not a person. A phone has a
+different id for every server, so ids can't be matched across servers.
+Clearing Kith's data or reinstalling gives the phone new ids, and it has to
+be invited again.
+
+### Check `Origin` on state-changing requests
+
+The phone's identity comes from the connection, so it is attached to every
+request to your server, like a cookie. Kith's app refuses requests to your
+app from any page but your own, but other clients don't have to: with
+`kith socks` on a desktop, any page in a browser that uses it as its proxy
+can send requests to `.alt` hosts with that user's identity. Protect state-changing requests as
+you would against CSRF in any web app: check that `Origin` is your own
+(`http://<id>.alt`), or that `Sec-Fetch-Site` is `same-origin`, or use
+CSRF tokens.
+
+### Other notes
+
+- Relays (iroh's, run by n0 by default) forward encrypted QUIC packets. They
+  see the endpoint ids and IP addresses involved and the traffic's timing
+  and volume, not its content.
+- Anyone who has your server's secret key can impersonate your app. Keep
+  the state directory private, and back it up: losing the key means every
+  phone has to be invited again and loses the app's data.
+
+## Manifests
+
+Kith uses your [web app manifest](https://developer.mozilla.org/en-US/docs/Web/Manifest)
+for the app list, the window and launcher shortcuts. Link it from your start
+page (`<link rel="manifest" href="/manifest.webmanifest">`). Kith reads it
+when the app is added, whenever Gecko reports a changed manifest on a page
+load, and on the app's first page load after Kith starts.
+
+| Member | Used for |
+|---|---|
+| `name` | The app's name (unless the user typed one when adding). At most 60 characters; control and bidi characters are removed. |
+| `short_name` | Shortcut labels; the name if `name` is missing. At most 30 characters. |
+| `icons` | List, shortcuts and Recents. See below. |
+| `display`, `display_override` | The window's chrome: `fullscreen` (system bars hidden), `standalone` (no chrome), `minimal-ui` and `browser` (a bar with back, forward, reload, title and menu). The first supported entry of `display_override` wins, then `display`, then `browser`. Other modes are ignored. The user can override the bar per app. |
+| `theme_color` | Status bar area, the bar, the Recents card. |
+| `background_color` | Behind the connecting and offline screens, the navigation bar area, and behind an "any" icon on a shortcut. |
+| `start_url` | Where the window opens (else `/`). |
+| `orientation` | The window's orientation (the spec's values). |
+| `scope` | Stored, not enforced: the window never leaves your origin anyway. |
+
+Other members (`shortcuts`, `share_target`, `protocol_handlers`, ...) are
+ignored.
+
+Rules, since the manifest comes from the server:
+
+- URLs (`start_url`, `scope`, icons) must be on your own origin
+  (`http://<id>.alt`, port 80), or they are ignored.
+- Colours must be hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`); alpha is
+  dropped, and fully transparent counts as absent.
+- Icons: SVG is skipped, so provide PNG (or WebP). For each purpose (`any`
+  and `maskable`), Kith takes the smallest declared size of at least 192 px,
+  else the largest. At most 1 MB and 4096 px per side; stored scaled to
+  256 px. Provide a `maskable` icon for good-looking launcher shortcuts.
+- **Change an icon's URL when you change the icon.** Kith keeps the
+  downloaded file as long as the URL stays the same.
+- Kith's own fetch sends no cookies, follows at most three redirects on your
+  origin, and reads at most 512 KB of HTML and 256 KB of manifest. A manifest
+  behind a login only arrives through Gecko (when a logged-in page loads);
+  its icons then can't be downloaded.
+- Gecko doesn't pass `display_override` on; Kith reads it with its own
+  fetch, so a change to it alone shows after Kith restarts.
+
+## Links that leave the app
+
+Top-level navigations off your origin never happen inside the window:
+
+- Another saved Kith app's `http://<id>.alt` opens that app's window; an
+  unknown `.alt` host offers to add it. Other schemes on `.alt` hosts are
+  dropped.
+- Anything else (`https://` sites, `mailto:`, `tel:`, other apps' URL
+  schemes) is handed to Android, which opens the default browser or the app
+  that handles it. Schemes for local content or specific components
+  (`file:`, `content:`, `intent:`, `android-app:`, `javascript:` and
+  similar) are dropped.
+- `target="_blank"` links and `window.open` to your own origin load in the
+  same window: there is one window per app.
+- Frames may show other sites, but never another `.alt` app.
+
+## Browser features
+
+Work: `alert`, `confirm`, `prompt`, `<select>`, date and time inputs,
+`beforeunload` and repost confirmations, `<input type="file">` (files are
+copied before upload), popups (subject to the rules above).
+
+Not yet: permission prompts (camera, microphone, geolocation,
+notifications), downloads, Web Share, `<input type="color">`, HTTP
+authentication, saved logins and autofill, the long-press menu on links and
+images, and element fullscreen.
+
+The page doesn't resize for the on-screen keyboard by default (GeckoView
+follows the spec's `interactive-widget=resizes-visual`). Add
+`interactive-widget=resizes-content` to your viewport meta tag if an input
+fixed to the bottom of the page must stay visible.
+
+## Trying it
+
+Serve your app with `kith serve --upstream 127.0.0.1:<port> --state ./state
+--invite` and scan the code (see the [README](../README.md#quick-start)).
+Without a phone, `kith socks` runs the phone's proxy on your machine; see
+[testing.md](testing.md#by-hand).

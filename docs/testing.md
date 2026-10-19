@@ -1,0 +1,173 @@
+# Testing
+
+| What | Command | Time (roughly) |
+|---|---|---|
+| Rust tests, lints | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | a few minutes on a cold build |
+| Browser checks in desktop Firefox | `nix run .#desktop-check` | under a minute |
+| Browser checks in the app | `nix run .#device-check` | under a minute per suite |
+| The app's own screens | `nix run .#device-check -- --ui` | about 6 minutes |
+| Connection status under network trouble | `nix run .#device-check -- --network` | several minutes |
+| Reproducible APK | `nix develop .#android -c scripts/check-reproducible.sh` | two release builds |
+| Licence notices up to date | `nix develop .#licenses -c scripts/update-licenses.sh`, then `git status` | a few minutes |
+
+CI runs the Rust checks, `desktop-check`, a release build and the licence
+check on every push and pull request, and the reproducibility check on
+pushes to `main` ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
+The device checks need a phone or the emulator, so they run by hand.
+
+## End-to-end checks
+
+[`e2e/check.py`](../e2e/check.py) runs through the flake, so every tool is
+pinned. It starts the test app ([`crates/testapp`](../crates/testapp)) on
+the host with two servers in front of it, one per origin, so the browser
+sees two apps (`app` and `other`):
+
+- by default, two `kith serve` processes in paired mode; the browser pairs
+  through their `kith://add` links;
+- with `--open`, two `dumbpipe listen-tcp` endpoints, added by their bare
+  tickets.
+
+A Gecko browser routes `*.alt` through the tunnel and loads the check page,
+and the runner collects the results. The links are short (relay only), so
+the host and the device need internet.
+
+### The page checks
+
+| Check | What it proves |
+|---|---|
+| 1 | page and assets load |
+| 2 | `isSecureContext` is true |
+| 3a–3d | POST JSON (200 KB), PUT binary (1 MiB), multipart `fetch` (1 MiB), HTML form post |
+| 4 | WebSocket echo, text and 64 KiB binary |
+| 5 | a service worker registers and controls the page |
+| 6 | `crypto.subtle` works |
+| 7 | a `Secure` cookie round trip |
+| 8a, 8b | images, relative and absolute (no mixed-content upgrade) |
+| x | EventSource, `sendBeacon` |
+| 9 | non-`.alt` traffic bypasses the proxy (loopback, and example.com unless `--no-internet`) |
+| 10a–10c | 17 kinds of request to the other app are refused, the same to the page's own app go through, and none from a page outside `.alt` arrive |
+| 11 | `window.kith` reports the connection |
+| 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
+
+On a device, two more: the built-in extension is installed, and it set the
+prefs through its experiment API.
+
+### desktop-check
+
+```sh
+nix run .#desktop-check                          # headless Firefox, paired mode
+nix run .#desktop-check -- --open                # through dumbpipe
+nix run .#desktop-check -- --headed --keep-open  # watch it, Enter to close
+nix run .#desktop-check -- --pref name=value     # override a pref
+```
+
+Desktop Firefox (geckodriver) with the real extension, loaded as a
+temporary add-on with the proxy settings baked in, and `kith socks` on the
+host as the proxy. The runner sets the prefs the app would set. Results and
+logs go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
+
+### device-check
+
+**It clears Kith's data on the device (`pm clear`) before each run**, which
+removes saved apps and the phone's identity. Don't run it on a phone whose
+Kith apps you want to keep.
+
+```sh
+(cd android && ./gradlew installDebug)    # or --install path/to/app-debug.apk
+nix run .#device-check                    # page checks, paired mode
+nix run .#device-check -- --open          # through dumbpipe
+nix run .#device-check -- --ui            # the app's own screens
+nix run .#device-check -- --network       # connection status under network trouble
+nix run .#device-check -- --serial emulator-5554   # pick a device
+```
+
+It needs the **debug** build, over USB (or the emulator); `--serial` picks
+one if `adb devices` lists several. The app runs the tunnel itself; only the
+test app's port is reversed over adb, for check 9. Output goes to
+`e2e/out/device/`, `device-ui/` or `device-network/`, with screenshots for
+`--ui` and `--network`.
+
+- **Default:** the page checks in a debug-only test browser activity, with
+  the links passed as intent extras.
+- **`--ui`** drives the app through its own screens with uiautomator: About
+  and the licence notices; adding apps by paste and by `kith://add` link;
+  the page checks in an app window; a restart that reopens the saved app
+  without a new invite; every web dialog and a file upload; the window
+  surviving a killed content process and a killed app process; site data
+  persisting and cleared by removal; the offline screen with a server
+  stopped and its recovery; the not-paired screen after `kith serve remove`
+  and pairing again from it; manifests (names, icons, theme colours,
+  standalone, the navigation bar override); Recents labels; pinned and
+  recent shortcuts; and removal.
+- **`--network`** checks the status pill, sheet, bar dot, offline screen,
+  list and `window.kith` while it breaks things: a `kith serve` killed and
+  restarted, airplane mode, Wi-Fi off with mobile data on, Kith
+  force-stopped (the next connection must be direct, from remembered
+  addresses), and the phone removed from a server. It changes the device's
+  network settings and restores them at the end, also on failure.
+
+### Emulator
+
+Apple Silicon Macs only: the system image is arm64 (API 37.2, Google
+APIs, 16 KB pages). Everything lives in `.emulator/` in the repository.
+
+```sh
+nix run .#emulator                       # boots headless, prints emulator-5554
+adb -s emulator-5554 install -r android/app/build/outputs/apk/debug/app-debug.apk
+nix run .#device-check -- --serial emulator-5554
+nix run .#device-check -- --serial emulator-5554 --ui
+nix run .#emulator -- --window           # with a window (stop it first if running)
+nix run .#emulator -- status
+nix run .#emulator -- stop
+nix run .#emulator -- start --wipe       # reset its data
+```
+
+Every boot is a cold boot (about 10–20 s): snapshot loads crashed the
+emulator. Its "direct" paths go through the host's own addresses, so it
+doesn't test NAT traversal, and its networks all go through the host, so
+Wi-Fi to mobile data is a change of interface, not of path. Real networks,
+hole-punching and OEM quirks still need a phone.
+
+## By hand
+
+Serve an app in paired mode and use it through a proxy on the desktop
+(`kith` is `nix run .#kith --` or `cargo run -p tunnel-cli --`):
+
+```sh
+nix run .#testapp &                      # or any web app on 127.0.0.1:3000
+kith serve --upstream 127.0.0.1:3000 --state ./state --invite
+kith serve invite --state ./state --qr   # another link
+kith socks --identity ./phone.key --data-dir ./phone-data --add '<kith://add link>'
+```
+
+`kith socks` prints one JSON line with its port, credentials and hostnames.
+Then:
+
+```sh
+curl --proxy 'socks5h://<username>:<password>@127.0.0.1:<port>' 'http://<host>/'
+```
+
+Open mode works the same with `dumbpipe listen-tcp --host 127.0.0.1:3000`
+and `kith socks --add <ticket>`.
+
+## Reproducibility
+
+```sh
+nix develop .#android -c scripts/check-reproducible.sh [<commit>]
+```
+
+Builds the unsigned release APK of a commit twice, from clones at different
+paths with different `CARGO_HOME`s and target dirs, and compares them byte
+for byte. See [releasing.md](releasing.md#reproducible-builds), also for
+checking a published APK.
+
+## Licence notices
+
+```sh
+nix develop .#licenses -c scripts/update-licenses.sh
+git status android/app/src/main/assets/licenses
+```
+
+The APK ships the licences of everything it's built from. CI regenerates
+them and fails if the result differs from what's committed. See
+[releasing.md](releasing.md#licence-notices).
