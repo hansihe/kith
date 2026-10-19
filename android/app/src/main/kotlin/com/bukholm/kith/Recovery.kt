@@ -134,7 +134,7 @@ class OfflineRecovery(
                     if (foreground) wait = KEEP_TRYING_MS
                 }
                 // Dialling: its outcome comes as a state change.
-                ConnectionState.Connecting, ConnectionState.Idle, null -> show(checking = true)
+                ConnectionState.Connecting, ConnectionState.Idle -> show(checking = true)
             }
             Log.i(TAG, "OFFLINE_STATE $host ${offline?.status} wait_ms=$wait")
             val poked = if (wait == null) {

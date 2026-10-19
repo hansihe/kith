@@ -3,8 +3,10 @@ name = "kith-server"
 description = "Server side of Kith's paired mode: invites, allowed phones, streams for axum or a TCP upstream"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [features]
 default = ["axum"]

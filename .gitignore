@@ -7,10 +7,21 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
-android/app/src/main/jniLibs/
-android/app/src/main/java/uniffi/
+/local.properties
+# Release signing (docs/releasing.md): never commit these
+*.jks
+*.keystore
+keystore.properties
 # Check runner output
 /e2e/out/
 # The emulator's AVD and state (nix run .#emulator)
 /.emulator/
+# Server and proxy state from the README's examples: secret keys
+/state*/
+/phone.key
+/phone-data/
 __pycache__/
+# Editors and OS
+.idea/
+*.iml
+.DS_Store

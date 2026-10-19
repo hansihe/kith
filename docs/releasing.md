@@ -1,0 +1,164 @@
+# Releasing
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a
+`vX.Y.Z` tag is pushed: it checks the tag against the app's version, builds
+the release APK from a clean checkout, signs it with the release key from the
+repository's secrets, verifies the signature and makes a **draft** GitHub
+release with `kith-X.Y.Z.apk` and `SHA256SUMS`. Write the notes, then publish
+the draft.
+
+## Cutting a release
+
+1. In `android/app/build.gradle.kts`, set `versionName` to the new version and
+   increase `versionCode` by one (Android refuses to update to a lower or
+   equal `versionCode`). Both stay plain literals there.
+2. Commit, and push to `main`. Wait for CI, including the reproducibility
+   check.
+3. Tag that commit and push the tag:
+
+   ```sh
+   git tag -a v0.2.0 -m "Kith 0.2.0"
+   git push origin v0.2.0
+   ```
+
+4. When the Release workflow is done, review the draft release on GitHub,
+   edit the notes and publish it.
+
+If the tag doesn't match `versionName`, or a signing secret is missing, the
+workflow fails before building. Delete the tag (`git push --delete origin
+v0.2.0; git tag -d v0.2.0`), fix it and tag again.
+
+## The release key
+
+Every update must be signed with the same key: if it's lost, users have to
+uninstall the app (losing its data) to install a build signed with a new one.
+Generate it once:
+
+```sh
+keytool -genkeypair -v -keystore kith-release.jks -storetype PKCS12 \
+  -keyalg RSA -keysize 4096 -validity 10000 -alias kith \
+  -dname "CN=Kith"
+```
+
+It asks for a password. PKCS12 keystores have one password for the store and
+the key, so `KITH_KEYSTORE_PASSWORD` and `KITH_KEY_PASSWORD` are the same.
+`-validity 10000` is about 27 years.
+
+Back it up now, before using it: the `.jks` file and its password, in at
+least two places that don't depend on this machine or on GitHub (a password
+manager's file attachment, an encrypted offline drive). GitHub secrets can't
+be read back, so they are not a backup. Never commit it (`.gitignore` skips
+`*.jks`, `*.keystore` and `keystore.properties`).
+
+Note the certificate's fingerprint; it's what users and F-Droid-style
+verifiers compare against:
+
+```sh
+keytool -list -v -keystore kith-release.jks -alias kith | grep SHA256
+```
+
+## GitHub secrets
+
+The Release workflow reads these secrets (repository secrets, or secrets of
+the `release` environment, which the workflow uses; an environment can be
+limited to `v*` tags under Settings → Environments):
+
+| Secret | Value |
+|---|---|
+| `KITH_KEYSTORE_BASE64` | The `.jks` file, base64-encoded |
+| `KITH_KEYSTORE_PASSWORD` | The keystore password |
+| `KITH_KEY_ALIAS` | The key's alias (`kith` above) |
+| `KITH_KEY_PASSWORD` | The key password (the keystore password for PKCS12) |
+
+With the GitHub CLI, from the directory holding the keystore (`gh secret set`
+reads the value from stdin or prompts, so it stays out of the shell history):
+
+```sh
+base64 < kith-release.jks | tr -d '\n' | gh secret set KITH_KEYSTORE_BASE64 --repo hansihe/kith
+gh secret set KITH_KEYSTORE_PASSWORD --repo hansihe/kith
+gh secret set KITH_KEY_ALIAS --repo hansihe/kith --body kith
+gh secret set KITH_KEY_PASSWORD --repo hansihe/kith
+```
+
+Add `--env release` to each to store them in the environment instead.
+
+Optionally, set the repository *variable* `KITH_CERT_SHA256` to the
+certificate's SHA-256 fingerprint in lowercase hex without colons; the
+workflow then fails if the APK was signed with any other certificate:
+
+```sh
+gh variable set KITH_CERT_SHA256 --repo hansihe/kith --body "$(
+  keytool -exportcert -keystore kith-release.jks -alias kith | shasum -a 256 | cut -d" " -f1)"
+```
+
+## Signing locally
+
+The release build signs when these are set as environment variables (or as
+Gradle properties of the same names, e.g. in `~/.gradle/gradle.properties`):
+`KITH_KEYSTORE` (path to the `.jks`), `KITH_KEYSTORE_PASSWORD`,
+`KITH_KEY_ALIAS`, `KITH_KEY_PASSWORD`. Without them `assembleRelease` makes
+`app-release-unsigned.apk`. Signing uses APK signature schemes v2 and v3
+(minSdk 26 doesn't need v1).
+
+```sh
+cd android
+KITH_KEYSTORE=~/keys/kith-release.jks KITH_KEY_ALIAS=kith \
+  KITH_KEYSTORE_PASSWORD=... KITH_KEY_PASSWORD=... \
+  ./gradlew --no-configuration-cache assembleRelease
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs \
+  app/build/outputs/apk/release/app-release.apk
+```
+
+(`--no-configuration-cache`: otherwise Gradle keeps the passwords, encrypted,
+in `android/.gradle/`.)
+
+## Reproducible builds
+
+The unsigned release APK of a commit is the same byte for byte wherever it's
+built with the same tools: the Rust library is built with its source paths
+(checkout, `CARGO_HOME`, target dir, toolchain) remapped to fixed names, and
+the APK carries no Google dependency-info blob. Check it with
+
+```sh
+nix develop .#android -c scripts/check-reproducible.sh [<commit>]
+```
+
+which builds the commit twice, from clones at different paths with different
+`CARGO_HOME`s and target dirs, and compares the APKs (CI runs it on every push
+to `main`). If they differ, `nix run nixpkgs#diffoscope -- e2e/out/reproducible/a.apk
+e2e/out/reproducible/b.apk` shows where.
+
+To check a published APK against the source, build the tag's commit, then
+compare everything but the signature, e.g. with
+[apksigcopier](https://github.com/obfusk/apksigcopier):
+`apksigcopier compare --unsigned kith-X.Y.Z.apk app-release-unsigned.apk`.
+The tool versions matter (the Nix shells pin all of them), not where they come
+from: a build with rustup's Rust 1.99.1 and a plain SDK gave the same APK as
+the Nix shell (once, on macOS; CI checks only Nix builds). The build host's OS
+does matter: a macOS build differs from a Linux one in the Rust library's
+layout (same contents, different order). Releases are built on x86_64 Linux,
+so verify them there.
+
+## Building without Nix
+
+Nix is only the easy way to get the tools. Gradle needs:
+
+- JDK 21 (`JAVA_HOME` or `java` on `PATH`).
+- Android SDK (`ANDROID_HOME`, or `sdk.dir` in `android/local.properties`)
+  with `platforms;android-37.2`, `build-tools;37.0.0` and
+  `ndk;29.0.14206865`. AGP installs missing ones itself if the SDK is
+  writable and its licences are accepted (`sdkmanager --licenses`).
+- [rustup](https://rustup.rs): `rust-toolchain.toml` pins Rust 1.99.1 and
+  the Android targets, which rustup installs on first use.
+- [cargo-ndk](https://github.com/bbqsrc/cargo-ndk) 4.x:
+  `cargo install cargo-ndk --version ^4.1 --locked`.
+- git, and a C compiler for the host (Xcode command line tools on macOS,
+  `build-essential` on Debian/Ubuntu) for build scripts and uniffi-bindgen.
+
+Gradle runs `cargo` from `PATH`, else `~/.cargo/bin/cargo` (`$CARGO_HOME`);
+`-Pkith.cargo=/path/to/cargo` overrides it. The NDK is the one AGP picks from
+`ndkVersion`, handed to cargo-ndk as `ANDROID_NDK_HOME`. Then:
+
+```sh
+cd android && ./gradlew assembleRelease
+```

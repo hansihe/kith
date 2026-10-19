@@ -92,3 +92,11 @@ curl --proxy socks5h://<username>:<password>@127.0.0.1:<port> http://<host>/
 
 Note that flakes only see files tracked by git, so `git add` new files before
 using `nix run`/`nix build`.
+
+Releases: [docs/releasing.md](docs/releasing.md) (signing, reproducible
+builds, building without Nix).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.

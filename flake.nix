@@ -102,6 +102,22 @@
           else
             "${pkgs.firefox}/bin/firefox";
 
+        # The app's build: Gradle runs cargo-ndk and uniffi-bindgen. git: the
+        # system one (an xcrun shim on macOS) doesn't work in the shell.
+        androidPackages = [
+          rustToolchain
+          pkgs.cargo-ndk
+          androidSdk
+          pkgs.jdk21
+          pkgs.git
+        ];
+        androidEnv = {
+          ANDROID_HOME = androidHome;
+          ANDROID_SDK_ROOT = androidHome;
+          ANDROID_NDK_HOME = "${androidHome}/ndk/${ndkVersion}";
+          JAVA_HOME = pkgs.jdk21.home;
+        };
+
         checkPython = pkgs.python3.withPackages (ps: [ ps.selenium ]);
 
         # Check runner (e2e/check.py): the test app and SOCKS proxy run
@@ -179,29 +195,29 @@
 
         checks.kith = kith;
 
-        devShells.default = pkgs.mkShell {
-          packages = [
-            rustToolchain
-            pkgs.cargo-ndk
-            androidSdk
-            pkgs.jdk21
-            pkgs.geckodriver
-            pkgs.dumbpipe
-            checkPython
-            pkgs.curl
-            pkgs.websocat
-            pkgs.nixfmt
-          ];
+        devShells = {
+          default = pkgs.mkShell (
+            androidEnv
+            // {
+              packages = androidPackages ++ [
+                pkgs.geckodriver
+                pkgs.dumbpipe
+                checkPython
+                pkgs.curl
+                pkgs.websocat
+                pkgs.nixfmt
+              ];
 
-          ANDROID_HOME = androidHome;
-          ANDROID_SDK_ROOT = androidHome;
-          ANDROID_NDK_HOME = "${androidHome}/ndk/${ndkVersion}";
-          JAVA_HOME = pkgs.jdk21.home;
-          FIREFOX = firefoxBin;
+              FIREFOX = firefoxBin;
 
-          shellHook = ''
-            echo "kith dev shell: rust $(rustc --version | cut -d' ' -f2), NDK ${ndkVersion}"
-          '';
+              shellHook = ''
+                echo "kith dev shell: rust $(rustc --version | cut -d' ' -f2), NDK ${ndkVersion}"
+              '';
+            }
+          );
+
+          # Just what the app's build needs (CI, scripts/check-reproducible.sh).
+          android = pkgs.mkShell (androidEnv // { packages = androidPackages; });
         };
       }
     );
