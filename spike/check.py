@@ -12,6 +12,13 @@ become <endpoint id>.alt. With --paired, two `tunnel serve` endpoints do the
 same in Kith's paired mode: each makes an invite and the proxy pairs with it
 through the kith://add link. (Phase 2)
 
+With --in-app (device only, with --iroh or --paired), there is no proxy on
+this machine: the app runs the proxy and iroh itself and gets the tickets or
+kith://add links as the `add` intent extra. Hosts come from the servers
+(dumbpipe tickets decoded here, `tunnel serve`'s JSON line) and are checked
+against what the app reports; tunnel counts and connect times come from
+logcat. Only the test app's port is reversed, for check 9. (Phase 3)
+
   desktop  Firefox via geckodriver; the extension is loaded as a temporary
            add-on with the proxy config baked into config.js. (Phase 1A)
   device   The installed Android app (GeckoView) on a USB-connected phone,
@@ -22,10 +29,11 @@ through the kith://add link. (Phase 2)
 Run through the flake so every tool is pinned:
 
     nix run .#desktop-check -- [--iroh | --paired] [--headed] [--pref name=value ...]
-    nix run .#device-check  -- [--iroh | --paired] [--serial SERIAL] [--keep-submit-warning]
+    nix run .#device-check  -- [--iroh | --paired] [--in-app] [--serial SERIAL] [--keep-submit-warning]
 """
 
 import argparse
+import base64
 import json
 import os
 import re
@@ -44,6 +52,8 @@ DIRECT_HOSTS = ("myapp.alt", "otherapp.alt")
 PACKAGE = "dev.irohdirect.browser"
 ACTIVITY = f"{PACKAGE}/.MainActivity"
 LOG_TAG = "IrohBrowser"
+# tunnel-ffi's tracing output (the in-app proxy).
+TUNNEL_LOG_TAG = "KithTunnel"
 
 
 # --- shared -----------------------------------------------------------------
@@ -58,6 +68,35 @@ def free_port():
 def plain_text(path):
     """A log file's text without ANSI colour codes."""
     return re.sub(r"\x1b\[[0-9;]*m", "", path.read_text())
+
+
+def host_from_ticket(ticket):
+    """`tunnel_core::host_for` for an iroh endpoint ticket: "endpoint" plus
+    lowercase base32 of postcard data that starts with a variant byte and
+    the 32-byte endpoint id. The host is that id in z-base-32, plus .alt."""
+    data = ticket.removeprefix("endpoint").upper()
+    raw = base64.b32decode(data + "=" * (-len(data) % 8))
+    if raw[0] != 0:
+        raise ValueError(f"unknown ticket format {raw[0]}")
+    z32 = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", "ybndrfg8ejkmcpqxot1uwisza345h769")
+    return base64.b32encode(raw[1:33]).decode().rstrip("=").translate(z32) + ".alt"
+
+
+def tunnels_opened(log_text):
+    return log_text.count("tunnel open")
+
+
+def connect_times(log_text):
+    """Milliseconds to open each tunnel over iroh, in log order: for
+    dumbpipe a new connection, for paired mode a stream (plus the
+    connection, if none was open yet)."""
+    return [int(ms) for ms in re.findall(r"connect_ms=(\d+)", log_text)]
+
+
+def tunnel_stats(log_text):
+    """Connect times plus the path each tunnel used (direct, relay)."""
+    return {"times": connect_times(log_text),
+            "paths": re.findall(r"connect_ms=\d+ path=(\w+)", log_text)}
 
 
 def wait_for_port(port, timeout=10):
@@ -76,12 +115,16 @@ class Backend:
     server endpoints in between.
 
     transport: "direct" (TCP), "dumbpipe" or "paired".
+    in_app: no proxy here; `links` are for the app to add (iroh only).
     """
 
-    def __init__(self, out, transport="direct"):
+    def __init__(self, out, transport="direct", in_app=False):
         self.out = out
         self.transport = transport
+        self.in_app = in_app
         self.procs = []
+        self.proxy = None
+        self.socks_log = None
 
     def __enter__(self):
         self.app_port = free_port()
@@ -91,34 +134,42 @@ class Backend:
             stderr=open(self.app_log, "w")))
         wait_for_port(self.app_port)
 
+        via = {"direct": "direct TCP", "dumbpipe": "via iroh (dumbpipe)",
+               "paired": "via iroh (Kith paired mode)"}[self.transport]
         if self.transport == "dumbpipe":
-            targets = []
-            for name in ("app", "other"):
-                targets += ["--dumbpipe", self.start_dumbpipe(name)]
+            tickets = [self.start_dumbpipe(name) for name in ("app", "other")]
+            links = [(t, host_from_ticket(t)) for t in tickets]
+            targets = [a for t in tickets for a in ("--dumbpipe", t)]
         elif self.transport == "paired":
+            links = [self.start_kith_server(name) for name in ("app", "other")]
             # A fresh phone identity, so pairing really happens every run.
             identity = self.out / "identity"
             identity.unlink(missing_ok=True)
             targets = ["--identity", str(identity)]
-            for name in ("app", "other"):
-                targets += ["--add", self.start_kith_server(name)]
+            targets += [a for link, _ in links for a in ("--add", link)]
         else:
             targets = [a for host in DIRECT_HOSTS
                        for a in ("--map", f"{host}=127.0.0.1:{self.app_port}")]
 
-        self.socks_log = self.out / "socks.log"
-        socks = subprocess.Popen(
-            ["tunnel", "socks", *targets],
-            env={**os.environ, "RUST_LOG": "info,tunnel_core=debug"},
-            stdout=subprocess.PIPE, stderr=open(self.socks_log, "w"), text=True)
-        self.procs.append(socks)
-        self.proxy = json.loads(socks.stdout.readline())
-        self.app_host, self.other_host = self.proxy["hosts"]
-        self.hosts = ",".join(self.proxy["hosts"])
+        if self.in_app:
+            # The phone pairs itself, from the identity it keeps.
+            self.links = " ".join(link for link, _ in links)
+            hosts = [host for _, host in links]
+            print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), {via}")
+        else:
+            self.socks_log = self.out / "socks.log"
+            socks = subprocess.Popen(
+                ["tunnel", "socks", *targets],
+                env={**os.environ, "RUST_LOG": "info,tunnel_core=debug"},
+                stdout=subprocess.PIPE, stderr=open(self.socks_log, "w"), text=True)
+            self.procs.append(socks)
+            self.proxy = json.loads(socks.stdout.readline())
+            hosts = self.proxy["hosts"]
+            print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, {via}")
+        self.app_host, self.other_host = hosts
+        self.host_list = hosts
+        self.hosts = ",".join(hosts)
         self.page_url = f"http://{self.app_host}/?other={self.other_host}"
-        via = {"direct": "direct TCP", "dumbpipe": "via iroh (dumbpipe)",
-               "paired": "via iroh (Kith paired mode)"}[self.transport]
-        print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, {via}")
         print(f"app host: {self.app_host}")
         return self
 
@@ -142,7 +193,8 @@ class Backend:
 
     def start_kith_server(self, name, timeout=30):
         """Starts `tunnel serve` in front of the test app with a fresh state
-        directory, and returns a kith://add link with a one-time invite."""
+        directory, and returns a kith://add link with a one-time invite and
+        the server's host."""
         state = self.out / f"serve-{name}"
         shutil.rmtree(state, ignore_errors=True)
         log = self.out / f"serve-{name}.log"
@@ -151,7 +203,7 @@ class Backend:
             env={**os.environ, "RUST_LOG": "info,kith_server=debug"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "w"), text=True)
         self.procs.append(server)
-        json.loads(server.stdout.readline())
+        host = json.loads(server.stdout.readline())["host"]
         # The server writes its address (relay + direct addresses) once it
         # knows it; invites made before that only carry the id.
         deadline = time.time() + timeout
@@ -162,16 +214,11 @@ class Backend:
         invite = subprocess.run(
             ["tunnel", "serve", "invite", "--state", str(state), "--label", "check.py"],
             check=True, capture_output=True, text=True)
-        return invite.stdout.strip()
+        return invite.stdout.strip(), host
 
-    def tunnels_opened(self):
-        return self.socks_log.read_text().count("tunnel open")
-
-    def connect_times(self):
-        """Milliseconds to open each tunnel over iroh: for dumbpipe a new
-        connection, for paired mode a stream (plus the connection, if none
-        was open yet)."""
-        return [int(ms) for ms in re.findall(r"connect_ms=(\d+)", plain_text(self.socks_log))]
+    def socks_text(self):
+        """The Mac-side proxy's log."""
+        return plain_text(self.socks_log)
 
     def app_saw(self, pattern):
         return re.search(pattern, plain_text(self.app_log)) is not None
@@ -191,16 +238,19 @@ def check(name, ok, detail=""):
     return {"name": name, "ok": bool(ok), "detail": detail}
 
 
-def report(checks, prompts, out, extra, backend):
+def report(checks, prompts, out, extra, stats):
+    """stats: see tunnel_stats."""
     width = max(len(c["name"]) for c in checks)
     for c in checks:
         print(f"  {'PASS' if c['ok'] else 'FAIL'}  {c['name']:<{width}}  {c['detail']}")
     for text in prompts:
         print(f"  PROMPT (dismissed): {text}")
-    if times := sorted(backend.connect_times()):
-        extra = {**extra, "iroh_connect_ms": times}
-        print(f"\n{len(times)} tunnels over iroh; opening took median {times[len(times) // 2]} ms,"
-              f" max {times[-1]} ms")
+    if times := stats["times"]:
+        paths = {p: stats["paths"].count(p) for p in sorted(set(stats["paths"]))}
+        extra = {**extra, "iroh_connect_ms": times, "iroh_paths": paths}
+        ordered = sorted(times)
+        print(f"\n{len(times)} tunnels over iroh; the first took {times[0]} ms;"
+              f" median {ordered[len(times) // 2]} ms, max {ordered[-1]} ms; paths: {paths}")
     passed = sum(c["ok"] for c in checks)
     print(f"\n{passed}/{len(checks)} passed. Logs in {out}")
     (out / "results.json").write_text(
@@ -313,7 +363,8 @@ def run_desktop(args, out):
                                     f"title: {driver.title!r}"))
 
             code = report(checks, prompts, out,
-                          {"mode": "desktop", "transport": args.transport, "prefs": prefs}, backend)
+                          {"mode": "desktop", "transport": args.transport, "prefs": prefs},
+                          tunnel_stats(backend.socks_text()))
             if args.keep_open:
                 input("Press Enter to close the browser… ")
             return code
@@ -348,7 +399,8 @@ class Device:
         self.adb("shell", shlex.join(cmd))
 
     def log(self):
-        return self.adb("logcat", "-d", "-v", "brief", f"{LOG_TAG}:V", "GeckoConsole:V", "*:S")
+        return self.adb("logcat", "-d", "-v", "brief", f"{LOG_TAG}:V", f"{TUNNEL_LOG_TAG}:V",
+                        "GeckoConsole:V", "*:S")
 
     def wait_for_log(self, pattern, timeout):
         deadline = time.time() + timeout
@@ -381,23 +433,36 @@ def run_device(args, out):
 
     # Prefs set through the experiment API persist in the GeckoView profile.
     # Start from a clean profile so a pass proves they were applied at runtime.
+    # This also deletes the in-app tunnel's master secret, so the phone pairs
+    # with a fresh identity.
     dev.adb("shell", "pm", "clear", PACKAGE)
 
-    with Backend(out, transport=args.transport) as backend:
-        for port in (backend.app_port, backend.proxy["port"]):
+    with Backend(out, transport=args.transport, in_app=args.in_app) as backend:
+        ports = [backend.app_port] + ([] if args.in_app else [backend.proxy["port"]])
+        for port in ports:
             dev.adb("reverse", f"tcp:{port}", f"tcp:{port}")
-        proxy_extras = {
-            "socks_port": backend.proxy["port"],
-            "socks_user": backend.proxy["username"],
-            "socks_pass": backend.proxy["password"],
-            "hosts": backend.hosts,
-        }
-        checks, prompts = [], []
+        if args.in_app:
+            # Every launch is a new process, so the app adds the links each
+            # time; after the first, pairing finds the phone already allowed.
+            proxy_extras = {"add": backend.links}
+        else:
+            proxy_extras = {
+                "socks_port": backend.proxy["port"],
+                "socks_user": backend.proxy["username"],
+                "socks_pass": backend.proxy["password"],
+                "hosts": backend.hosts,
+            }
+        checks, prompts, stats, info = [], [], {"times": []}, {}
         try:
             # Main run: the page checks.
             print(f"device: {model}; running page checks…")
             dev.launch(url=backend.page_url, keep_submit_warning=args.keep_submit_warning,
                        **proxy_extras)
+            if args.in_app:
+                ready = wait_for_tunnel(dev, backend, checks)
+                if ready:
+                    info["tunnel_ready"] = ready
+                    print(f"in-app tunnel ready: {ready}")
             configured = dev.wait_for_log(r"CONFIGURED (\{.*\})", 60)
             log = dev.log()
             if m := re.search(r"EXTENSION_INSTALL_FAILED.*", log):
@@ -405,7 +470,9 @@ def run_device(args, out):
             if configured:
                 msg = json.loads(configured.group(1))
                 applied = msg.get("prefs", {})
-                ok = msg.get("ok") and applied.get("dom.securecontext.allowlist") == backend.hosts
+                allowlist = applied.get("dom.securecontext.allowlist") or ""
+                # Order doesn't matter; the in-app tunnel sends all its hosts.
+                ok = msg.get("ok") and set(allowlist.split(",")) == set(backend.host_list)
                 checks.append(check("1B prefs via experiment API", ok,
                                     json.dumps(applied) if msg.get("ok") else msg.get("error")))
             else:
@@ -418,7 +485,9 @@ def run_device(args, out):
                 page = backend.latest_results()
                 time.sleep(1)
             dev.save_log("main")
-            prompts += prompts_in(dev.log())
+            main_log = dev.log()
+            prompts += prompts_in(main_log)
+            stats = tunnel_stats(main_log if args.in_app else backend.socks_text())
             if page:
                 print(f"page: {page['url']}\nUA: {page['userAgent']}\n")
                 checks += page["checks"]
@@ -433,6 +502,10 @@ def run_device(args, out):
             checks.append(check("9 direct (loopback)", stop and stop.group(1) == "true" and seen,
                                 "testapp saw Host: 127.0.0.1" if seen else "no direct request seen"))
             dev.save_log("direct-loopback")
+            if args.in_app:
+                # A new process: the master secret must have been read back,
+                # or pairing again would have been refused.
+                info["identity_persisted"] = "master secret loaded" in dev.log()
 
             if not args.no_internet:
                 dev.launch(url="https://example.com/", **proxy_extras)
@@ -442,24 +515,55 @@ def run_device(args, out):
                 dev.save_log("direct-internet")
 
             # Fail closed: no config ever reaches the extension, so *.alt
-            # loads must error rather than go direct.
-            before = backend.tunnels_opened()
-            dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True)
+            # loads must error rather than go direct. In-app, the tunnel
+            # still runs, so this also shows the extension, not a missing
+            # proxy, is what holds the request back.
+            before = 0 if args.in_app else tunnels_opened(backend.socks_text())
+            dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True,
+                       **({"add": backend.links} if args.in_app else {}))
             failed = dev.wait_for_log(
                 rf"(LOAD_ERROR uri=http://{re.escape(backend.app_host)}/\?failclosed.*"
                 r"|PAGE_STOP url=\S*failclosed success=false)",
                 60)
-            leaked = backend.tunnels_opened() != before or backend.app_saw(r"failclosed")
-            checks.append(check("1B fail closed without config", failed and not leaked,
-                                (failed.group(1) if failed else "load didn't fail")
-                                + ("; but a request got through" if leaked else "")))
+            detail = failed.group(1) if failed else "load didn't fail"
+            ok = bool(failed)
+            if args.in_app:
+                running = dev.wait_for_log(r"TUNNEL_READY", 30)
+                after = tunnels_opened(dev.log())
+                if not running:
+                    ok = False
+                    detail += "; in-app tunnel never became ready"
+            else:
+                after = tunnels_opened(backend.socks_text())
+            leaked = after != before or backend.app_saw(r"failclosed")
+            if leaked:
+                detail += "; but a request got through"
+            checks.append(check("1B fail closed without config", ok and not leaked, detail))
             dev.save_log("fail-closed")
         finally:
             dev.adb("reverse", "--remove-all", check=False)
 
         return report(checks, prompts, out,
-                      {"mode": "device", "transport": args.transport, "model": model,
-                       "keep_submit_warning": args.keep_submit_warning}, backend)
+                      {"mode": "device", "transport": args.transport, "in_app": args.in_app,
+                       "model": model, "keep_submit_warning": args.keep_submit_warning, **info},
+                      stats)
+
+
+def wait_for_tunnel(dev, backend, checks, timeout=90):
+    """Waits for the in-app tunnel to add every link. Returns the marker
+    line, or None after adding a failed check (only on failure, so a pass
+    has the same checks as the other modes)."""
+    m = dev.wait_for_log(r"(TUNNEL_READY port=(\d+) hosts=\[(.*)\]|TUNNEL_ADD_FAILED.*)", timeout)
+    if not m or not m.group(1).startswith("TUNNEL_READY"):
+        checks.append(check("3 in-app tunnel ready", False,
+                            m.group(1) if m else f"no TUNNEL_READY within {timeout} s"))
+        return None
+    hosts = m.group(3).split(",")
+    if hosts != backend.host_list:
+        checks.append(check("3 in-app tunnel ready", False,
+                            f"app reports hosts {hosts}, servers say {backend.host_list}"))
+        return None
+    return m.group(1)
 
 
 def main():
@@ -494,9 +598,15 @@ def main():
     device.add_argument("--install", type=Path, metavar="APK", help="install this APK first")
     device.add_argument("--keep-submit-warning", action="store_true",
                         help="leave security.warn_submit_secure_to_insecure at its default")
+    device.add_argument("--in-app", action="store_true",
+                        help="the app runs the proxy and iroh itself; needs --iroh or --paired (Phase 3)")
 
     args = ap.parse_args()
+    in_app = getattr(args, "in_app", False)
+    if in_app and args.transport == "direct":
+        ap.error("--in-app needs --iroh or --paired (the in-app proxy only speaks iroh)")
     suffix = {"direct": "", "dumbpipe": "-iroh", "paired": "-paired"}[args.transport]
+    suffix += "-in-app" if in_app else ""
     out = (args.out / (args.mode + suffix)).resolve()
     out.mkdir(parents=True, exist_ok=True)
     return run_desktop(args, out) if args.mode == "desktop" else run_device(args, out)

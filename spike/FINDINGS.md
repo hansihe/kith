@@ -209,7 +209,42 @@ or expect relay timings.
 - Used-up and expired invites stay in the store (so pairing reports why);
   nothing prunes them yet.
 
+## Phase 3, step 1: the tunnel in the app
+
+`tunnel-ffi` wraps the proxy in one uniffi object (`Tunnel`: tokio runtime,
+`IrohConnector::with_n0`, SOCKS5 on 127.0.0.1 with random credentials). The
+app starts it once per process from a master secret kept with the Android
+Keystore, adds the `add` intent extra's links (pairing where they carry an
+invite), sends the extension the in-app proxy and every host, then loads the
+page. Runner: `--in-app` with `--iroh` or `--paired`; the Mac only runs the
+test app and the servers.
+
+| Run | Result |
+|---|---|
+| physical phone, `--paired --in-app` (7 runs) | **20/20** each; first tunnel 24–39 ms, the rest 0 ms; all direct |
+| physical phone, `--iroh --in-app` (4 runs) | **20/20** each; first tunnel 11–24 ms (the first run's 0 ms was a logging gap, since fixed) |
+| physical phone direct, `--paired`, `--iroh` (regression) | 20/20 each |
+
+- **DNS:** iroh 1.3 reads Android's DNS servers through JNI
+  (`ConnectivityManager`), but only once `ndk_context` is set; without it,
+  it falls back to public resolvers. The app calls
+  `KithNative.installContext` (one JNI export in tunnel-ffi) first; the
+  trace log shows the network's own servers being used.
+- **Network changes:** a default-network callback calls
+  `Tunnel.networkChanged()`, which calls `Endpoint::network_change` on every
+  open endpoint. Turning Wi-Fi off moved the live connection to the relay
+  over mobile data (new streams still 0 ms); turning it back on, the old
+  connection timed out and a new one was direct in 142 ms.
+- **Pairing persists:** every launch re-adds the links; after the first,
+  the server finds the phone already allowed, which only works because the
+  master secret was read back.
+- **Logs:** tracing goes to logcat as `KithTunnel` (`adb shell setprop
+  debug.kith.log <filter>` overrides the filter). Stream lines now say
+  `path=direct|relay`. iroh 1.3's `Builder::bind` holds a span guard across
+  an await, so some lines carry another endpoint's `endpoint{id=…}` prefix.
+- **Size:** libtunnel_ffi.so is 14.8 MB (arm64) and 16.2 MB (x86_64)
+  stripped, up from 0.4 MB; the debug APK's contents grew 30 MB.
+
 ## Next
 
-- Phase 3: iroh in the app (tunnel-core through tunnel-ffi), the app list
-  and adding apps by link.
+- Phase 3: the app list and adding apps by link.

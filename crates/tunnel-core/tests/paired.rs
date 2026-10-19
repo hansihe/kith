@@ -322,6 +322,19 @@ async fn idle_endpoint_is_closed_and_reopened() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn network_change_keeps_working() {
+    let t = TestServer::start().await;
+    let (connector, proxy, host) = paired(&t).await;
+    round_trip(proxy, &host, b"before").await;
+    assert_eq!(connector.network_change().await, 1);
+    round_trip(proxy, &host, b"after").await;
+
+    // Endpoints that are closed aren't told.
+    connector.close().await;
+    assert_eq!(connector.network_change().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn failed_pairing_leaves_nothing_registered() {
     let t = TestServer::start().await;
     let connector = connector(rand::random());

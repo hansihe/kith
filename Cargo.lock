@@ -3889,6 +3889,12 @@ dependencies = [
 name = "tunnel-ffi"
 version = "0.1.0"
 dependencies = [
+ "jni-sys 0.4.1",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "tunnel-core",
  "uniffi",
 ]
 

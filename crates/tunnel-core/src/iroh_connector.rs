@@ -241,6 +241,22 @@ impl IrohConnector {
         Some(target.state().effective_protocol())
     }
 
+    /// Tells every open endpoint that the network may have changed, so it
+    /// rebinds its sockets and looks for new paths at once (see
+    /// [`Endpoint::network_change`]). iroh can't see network changes itself
+    /// on Android; the app forwards the system's callbacks here. Harmless
+    /// when nothing changed. Returns how many endpoints were told.
+    pub async fn network_change(&self) -> usize {
+        let endpoints: Vec<Endpoint> = lock(&self.targets)
+            .values()
+            .filter_map(|t| t.state().endpoint.as_ref().map(|(_, e)| e.clone()))
+            .collect();
+        for endpoint in &endpoints {
+            endpoint.network_change().await;
+        }
+        endpoints.len()
+    }
+
     /// Closes every endpoint, waiting for peers to be told. Targets stay
     /// registered; using one again opens a new endpoint.
     pub async fn close(&self) {
@@ -389,7 +405,7 @@ impl Target {
             (state.addr.clone(), state.effective_protocol())
         };
         let result = match protocol {
-            Protocol::Dumbpipe => dumbpipe_stream(lease, addr, None).await,
+            Protocol::Dumbpipe => dumbpipe_stream(lease, addr, None, Instant::now()).await,
             Protocol::Paired | Protocol::Auto => self.kith_stream(lease, addr, protocol).await,
         };
         if result.is_err() {
@@ -471,7 +487,8 @@ impl Target {
                 Ok(Dialed::Dumbpipe(conn)) => {
                     self.forget(&session);
                     let conn = lock(&conn).take();
-                    return dumbpipe_stream(lease, addr, conn).await;
+                    // `started` covers the dial that found dumbpipe.
+                    return dumbpipe_stream(lease, addr, conn, started).await;
                 }
                 Err(e) => {
                     self.forget(&session);
@@ -483,6 +500,7 @@ impl Target {
                     debug!(
                         remote = %self.id.fmt_short(),
                         connect_ms = started.elapsed().as_millis() as u64,
+                        path = %selected_path(&conn),
                         "kith stream open"
                     );
                     return Ok(Box::new(IrohStream::new(send, recv, conn, lease)));
@@ -588,6 +606,18 @@ fn is_connection_lost(e: &OpenStreamError) -> bool {
     )
 }
 
+/// How `conn` currently reaches the peer, for logs: `direct`, `relay`, or
+/// `unknown` (a brand-new connection's path list can lag behind its
+/// handshake).
+fn selected_path(conn: &Connection) -> &'static str {
+    let paths = conn.paths();
+    match paths.iter().find(|p| p.is_selected()) {
+        Some(p) if p.is_relay() => "relay",
+        Some(_) => "direct",
+        None => "unknown",
+    }
+}
+
 /// Closes the endpoint of `generation` once it has had no leases for
 /// `idle`. Ends early if the endpoint is replaced or the target dropped.
 async fn close_when_idle(target: Weak<Target>, generation: u64, idle: Duration) {
@@ -635,13 +665,14 @@ impl Drop for Lease {
 }
 
 /// A dumbpipe stream on `conn`, or on a new connection if `None`.
+/// `started` is when opening began, for the log.
 async fn dumbpipe_stream(
     lease: Lease,
     addr: EndpointAddr,
     conn: Option<Connection>,
+    started: Instant,
 ) -> Result<BoxStream, ConnectError> {
     let id = addr.id;
-    let started = Instant::now();
     // dumbpipe accepts a single stream per connection, so every SOCKS
     // connection gets its own iroh connection.
     let conn = match conn {
@@ -662,6 +693,7 @@ async fn dumbpipe_stream(
     debug!(
         remote = %id.fmt_short(),
         connect_ms = started.elapsed().as_millis() as u64,
+        path = %selected_path(&conn),
         "dumbpipe stream open"
     );
     Ok(Box::new(IrohStream::new(send, recv, conn, lease)))

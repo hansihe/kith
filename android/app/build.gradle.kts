@@ -38,9 +38,14 @@ dependencies {
     implementation(libs.geckoview)
     // uniffi's Kotlin bindings call into the .so through JNA.
     implementation(libs.jna) { artifact { type = "aar" } }
+    implementation(libs.kotlinx.coroutines.android)
 }
 
-/** Builds tunnel-ffi for each ABI with cargo-ndk, laid out as jniLibs. */
+/**
+ * Builds tunnel-ffi for each ABI with cargo-ndk, laid out as jniLibs. Only
+ * libtunnel_ffi.so is kept: iroh and iroh-relay also declare cdylibs, which
+ * cargo-ndk would copy along.
+ */
 abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:Input abstract val abis: ListProperty<String>
     @get:Internal abstract val workspaceDir: DirectoryProperty
@@ -56,6 +61,9 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
                     listOf("-o", outputDir.get().asFile.path, "build", "--release", "-p", "tunnel-ffi"),
             )
         }
+        outputDir.get().asFile.walk()
+            .filter { it.isFile && it.name != "libtunnel_ffi.so" }
+            .forEach { it.delete() }
     }
 }
 
