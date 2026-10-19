@@ -11,14 +11,43 @@ over iroh. See [brief.md](brief.md) for the original design,
 |---|---|
 | `crates/tunnel-core` | Loopback SOCKS5 server (`CONNECT` + domain only, user/pass auth) with a pluggable `Connector`: `IrohConnector` (`<endpoint id>.alt` over iroh, dumbpipe protocol so far) or `DirectConnector` (plain TCP, for testing the browser side alone). `IrohConnector` speaks Kith paired mode, dumbpipe, or picks automatically, with a separate phone identity per server. |
 | `crates/kith-proto` | Kith paired mode wire format, invite tokens, `kith://add` links, phone-side `pair`/`connect`. |
-| `crates/kith-server` | Server SDK for paired mode: allowed phones and invites (memory or JSON file), iroh protocol handlers, an axum listener exposing the phone's id, forwarding to a TCP port. |
-| `crates/tunnel-cli` | `tunnel` binary: `tunnel socks` (browser-side proxy: `--add <kith link>`, `--dumbpipe <ticket>` or `--map host=addr`) and `tunnel serve` (paired-mode server in front of a local port, plus `invite`, `clients`, `remove`). |
+| `crates/kith-server` | Server SDK for paired mode: allowed phones and invites (memory or JSON file), iroh protocol handlers, an axum listener exposing the phone's id, forwarding to a TCP port, invite links and QR codes. Examples in `examples/`: `axum.rs` (an axum app that greets the phone by id) and `proxy.rs` (a local web app behind Kith). |
+| `crates/tunnel-cli` | `tunnel` binary: `tunnel socks` (browser-side proxy: `--add <kith link>`, `--dumbpipe <ticket>` or `--map host=addr`) and `tunnel serve` (paired-mode server in front of a local port, `--invite` to print one at startup, plus `invite`, `clients`, `remove`). |
 | `crates/tunnel-ffi` | uniffi bindings for Android: `Tunnel` runs the SOCKS proxy and iroh in the app (`addLink`, `proxyConfig`, `networkChanged`), logs to logcat. |
 | `crates/uniffi-bindgen` | Bindgen built from the workspace, so its version always matches. |
 | `crates/testapp` | Server for the check page (run it and open `/`). Results are also logged to stdout. |
 | `extension/` | Built-in WebExtension: routes `*.alt` to the SOCKS proxy (fails closed until configured) and sets Gecko prefs through a privileged experiment API. |
 | `spike/check.py` | Check runner. `desktop` mode: Firefox + real extension (Phase 1A). `device` mode: the app on a USB phone via `adb reverse` (Phase 1B). `--iroh` puts `dumbpipe listen-tcp` endpoints in front of the test app (Phase 2). |
 | `android/` | GeckoView 158 app. Gradle builds the Rust library with cargo-ndk, generates the Kotlin bindings, and bundles `extension/` into assets. |
+
+## Serving an app
+
+Put a local web app on phones with one command. Once the server is
+reachable it prints a QR code and `kith://add` link (one phone, valid for a
+day) and keeps serving; scan it with the phone or paste the link into the
+app. Keep `./state`: its key is the app's identity.
+
+```sh
+tunnel serve --upstream 127.0.0.1:3000 --state ./state --invite
+```
+
+(`tunnel` is `nix run .#tunnel --` or `cargo run -p tunnel-cli --`.) More
+invites while it runs: `tunnel serve invite --state ./state --qr`. Both take
+`--label`, `--expires 12h`, `--uses 3`, `--light` (QR code for dark text on a
+light background) and `--full`. Links carry only the server's id and relay,
+so phones need internet to add the app; `--full` adds the server's direct
+addresses for phones on the same network without internet, at the cost of a
+bigger code that shows those addresses. `tunnel serve clients` and `tunnel
+serve remove` manage paired phones.
+
+Apps written in Rust can embed the server instead
+([`crates/kith-server`](crates/kith-server/src/lib.rs), see its
+[examples](crates/kith-server/examples)):
+
+```sh
+cargo run -p kith-server --features qr --example axum -- ./state-axum
+cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state-proxy
+```
 
 ## Usage
 
@@ -52,8 +81,8 @@ nix run .#emulator -- --window       # visible window (stop it first if running)
 nix run .#emulator -- stop           # or: status; start --wipe resets the data
 
 # Serve a local web app in paired mode and pair a proxy with it by hand.
-cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state
-cargo run -p tunnel-cli -- serve invite --state ./state --qr   # prints a kith://add link
+cargo run -p tunnel-cli -- serve --upstream 127.0.0.1:3000 --state ./state --invite
+cargo run -p tunnel-cli -- serve invite --state ./state --qr   # another kith://add link
 cargo run -p tunnel-cli -- socks --identity ./phone.key --add '<link>'
 
 # Browse any app served by dumbpipe through the proxy by hand.

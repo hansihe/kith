@@ -11,6 +11,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use data_encoding::HEXLOWER_PERMISSIVE;
+use kith_server::{InviteOptions, LinkStyle, QrStyle};
 use tracing::{info, warn};
 use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
@@ -69,7 +70,7 @@ enum Command {
     /// invite get in.
     ///
     /// Prints one JSON line with the server's id and hostname on stdout;
-    /// logs go to stderr.
+    /// logs (and the invite of --invite) go to stderr.
     Serve(Serve),
 }
 
@@ -85,25 +86,83 @@ struct Serve {
     /// is the app's identity: keep this directory and back it up.
     #[arg(long, required = true)]
     state: Option<PathBuf>,
+    /// Print an invite (QR code and link) on stderr once the server is
+    /// reachable, and keep serving. Takes the options below, as `tunnel
+    /// serve invite` does; it expires after 1d unless --expires says
+    /// otherwise.
+    #[arg(long)]
+    invite: bool,
+    #[command(flatten)]
+    invite_args: InviteArgs,
+}
+
+/// Options of an invite, for `tunnel serve invite` and `tunnel serve
+/// --invite`.
+#[derive(Args)]
+struct InviteArgs {
+    /// Shown in `tunnel serve clients` for phones paired with it.
+    #[arg(long)]
+    label: Option<String>,
+    /// Validity, e.g. 30m, 12h, 1d. Default: none for `tunnel serve
+    /// invite`, 1d for `tunnel serve --invite`.
+    #[arg(long, value_parser = serve::parse_duration)]
+    expires: Option<Duration>,
+    /// How many phones can use it. Default: 1.
+    #[arg(long)]
+    uses: Option<u32>,
+    /// Print the QR code for dark text on a light background (default:
+    /// light text on dark).
+    #[arg(long)]
+    light: bool,
+    /// Put the server's direct addresses (LAN, VPN, IPv6) in the link too,
+    /// so phones on the same network can add it without internet. Makes
+    /// the QR code bigger and shows those addresses to whoever sees the
+    /// link; by default it only has the server's id and relay.
+    #[arg(long)]
+    full: bool,
+}
+
+impl InviteArgs {
+    fn is_empty(&self) -> bool {
+        self.label.is_none()
+            && self.expires.is_none()
+            && self.uses.is_none()
+            && !self.light
+            && !self.full
+    }
+
+    fn into_invite(self, default_expiry: Option<Duration>, qr: bool) -> serve::Invite {
+        serve::Invite {
+            options: InviteOptions {
+                label: self.label,
+                expires_in: self.expires.or(default_expiry),
+                uses: self.uses.unwrap_or(1),
+                link: if self.full {
+                    LinkStyle::Full
+                } else {
+                    LinkStyle::Short
+                },
+            },
+            qr: qr.then_some(if self.light {
+                QrStyle::Light
+            } else {
+                QrStyle::Dark
+            }),
+        }
+    }
 }
 
 #[derive(Subcommand)]
 enum ServeCommand {
     /// Create an invite and print its `kith://add?...` link. Works while
-    /// the server runs.
+    /// the server runs (it waits for a server that is starting to reach
+    /// its relay), or with the address it last had.
     Invite {
         /// State directory of the server.
         #[arg(long)]
         state: PathBuf,
-        /// Shown in `tunnel serve clients` for phones paired with it.
-        #[arg(long)]
-        label: Option<String>,
-        /// Validity, e.g. 30m, 12h, 1d. Default: no expiry.
-        #[arg(long, value_parser = serve::parse_duration)]
-        expires: Option<Duration>,
-        /// How many phones can use it.
-        #[arg(long, default_value_t = 1)]
-        uses: u32,
+        #[command(flatten)]
+        args: InviteArgs,
         /// Also print the link as a QR code (on stderr).
         #[arg(long)]
         qr: bool,
@@ -192,25 +251,24 @@ async fn main() -> anyhow::Result<()> {
             command: None,
             upstream: Some(upstream),
             state: Some(state),
-        }) => serve::run(upstream, &state).await,
+            invite,
+            invite_args,
+        }) => {
+            anyhow::ensure!(
+                invite || invite_args.is_empty(),
+                "--label, --expires, --uses, --light and --full need --invite"
+            );
+            let invite =
+                invite.then(|| invite_args.into_invite(Some(serve::STARTUP_INVITE_EXPIRY), true));
+            serve::run(upstream, &state, invite).await
+        }
         Command::Serve(Serve {
             command: Some(command),
             ..
         }) => match command {
-            ServeCommand::Invite {
-                state,
-                label,
-                expires,
-                uses,
-                qr,
-            } => {
-                let options = serve::Invite {
-                    label,
-                    expires,
-                    uses,
-                    qr,
-                };
-                serve::invite(&state, options).await
+            ServeCommand::Invite { state, args, qr } => {
+                anyhow::ensure!(qr || !args.light, "--light needs --qr");
+                serve::invite(&state, args.into_invite(None, qr)).await
             }
             ServeCommand::Clients { state } => serve::clients(&state).await,
             ServeCommand::Remove { state, client } => serve::remove(&state, &client).await,

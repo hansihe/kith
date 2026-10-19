@@ -48,8 +48,8 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
 
 **Paired mode** adds three things on top of a bare ticket:
 
-1. **Invites.** `tunnel serve invite` prints a QR code with the endpoint id and
-   a one-time token. The phone presents the token on its first connection and
+1. **Invites.** `tunnel serve invite` prints a QR code with the endpoint id,
+   its relay URL and a one-time token. The phone presents the token on its first connection and
    the server adds the phone's identity to its allowed list. After that the
    phone just connects; iroh authenticates both ends on every connection.
    Revoking a phone means removing it from the list. The explicit list is a
@@ -63,7 +63,12 @@ The protocol is chosen by ALPN when connecting, so one server can offer both.
    one is optional.
 
 **Adding an app:** `kith://add?ticket=<ticket>[&invite=<token>]`, as a QR
-code or pasted. With an invite we pair; without one the phone offers both
+code or pasted. The ticket carries the endpoint id and relay URL only, so the
+code stays small and a shared link doesn't reveal the server's LAN, VPN or
+IPv6 addresses; the phone comes in through the relay and moves to a direct
+path from there, so adding an app needs internet. Direct addresses go in on
+request (`--full`, `LinkStyle::Full`), for phones on the same network
+without internet. With an invite we pair; without one the phone offers both
 `kith/0` and `DUMBPIPEV0` in a single connection attempt and the server picks.
 A bare dumbpipe ticket pastes too.
 
@@ -99,8 +104,9 @@ phone's master secret and the server's endpoint id.
 - `kith-server` (the SDK, below).
 - Client side in `tunnel-core`: paired mode in `IrohConnector` (one cached
   connection per app, reconnecting) and `pair()`.
-- `tunnel` CLI: `tunnel serve --upstream 127.0.0.1:3000 --state ./state`,
-  `tunnel serve invite [--label] [--expires] [--uses] [--qr]`, `tunnel serve clients`, `tunnel serve remove`, and `tunnel socks --add <link> --identity <file>`.
+- `tunnel` CLI: `tunnel serve --upstream 127.0.0.1:3000 --state ./state
+  [--invite]` (`--invite` prints one at startup, valid for a day by default),
+  `tunnel serve invite [--label] [--expires] [--uses] [--full] [--qr [--light]]`, `tunnel serve clients`, `tunnel serve remove`, and `tunnel socks --add <link> --identity <file>`.
 
 The ALPNs and the link scheme are constants in `kith-proto`, so they are a
 one-line change until the first release. The Android application id
@@ -122,7 +128,7 @@ one-line change until the first release. The Android application id
   |---|---|---|
   | Server secret key | server | **The key is the origin.** Lose or rotate it and every phone sees a new app with empty storage and no pairing. The crate must make storing it hard to forget. |
   | Allowed phones | server | id, label, added, last seen |
-  | Invites | server | token hash (not the token), expiry, uses left; redeeming is one atomic check-and-consume |
+  | Invites | server | token hash (not the token), expiry, uses left; redeeming is one atomic check-and-consume; deleted a week after they expire or are used up |
   | Phone master secret | phone | encrypted with the Android Keystore; per-server identities are derived from it |
   | App list, cached manifests | phone | ordinary app storage |
 

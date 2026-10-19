@@ -5,21 +5,20 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Context;
 use async_trait::async_trait;
+use iroh::EndpointId;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, RouterBuilder};
-use iroh::{Endpoint, EndpointId};
 use kith_proto::close_code::{NOT_PAIRED, PROTOCOL_ERROR, SERVER_ERROR, UNAVAILABLE};
 use kith_proto::{
-    ALPN, AddLink, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse, StreamHeader,
-    Welcome, read_frame, write_frame,
+    ALPN, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse, StreamHeader, Welcome,
+    read_frame, write_frame,
 };
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
-use crate::store::{ClientRecord, InviteRecord, Store, now};
+use crate::store::{ClientRecord, Store, now};
 use crate::stream::{ClientInfo, KithListener, KithStream};
 
 /// How long a phone has to send a stream header, or its pairing request.
@@ -169,11 +168,6 @@ impl KithServer {
             .take()
             .expect("KithServer::listener can only be taken once");
         KithListener { rx }
-    }
-
-    /// Creates an invite in the store; see [`create_invite`].
-    pub async fn create_invite(&self, options: InviteOptions) -> anyhow::Result<InviteToken> {
-        create_invite(self.store(), options).await
     }
 
     /// Removes a phone from the allowed list and closes its live
@@ -416,57 +410,4 @@ impl ProtocolHandler for PairProtocol {
         self.0.serve_pairing(connection).await;
         Ok(())
     }
-}
-
-/// Options for [`create_invite`].
-#[derive(Debug, Clone)]
-pub struct InviteOptions {
-    /// Copied to the phones that redeem it, e.g. "Anna's phone".
-    pub label: Option<String>,
-    /// `None`: never expires.
-    pub expires_in: Option<Duration>,
-    /// How many phones can redeem it. Default 1.
-    pub uses: u32,
-}
-
-impl Default for InviteOptions {
-    fn default() -> Self {
-        Self {
-            label: None,
-            expires_in: None,
-            uses: 1,
-        }
-    }
-}
-
-/// Creates an invite in `store` and returns its token, which is not stored
-/// anywhere: show it (see [`invite_link`]) and forget it. Works without a
-/// running server, e.g. from a CLI sharing a [`FileStore`](crate::FileStore).
-pub async fn create_invite(
-    store: &dyn Store,
-    options: InviteOptions,
-) -> anyhow::Result<InviteToken> {
-    anyhow::ensure!(options.uses > 0, "an invite needs at least one use");
-    let token = InviteToken::generate();
-    let created_at = now();
-    let expires_at = options
-        .expires_in
-        .map(|d| created_at.saturating_add(d.as_secs()));
-    store
-        .create_invite(InviteRecord {
-            token_hash: token.hash(),
-            label: options.label,
-            created_at,
-            expires_at,
-            uses_left: options.uses,
-        })
-        .await
-        .context("storing invite")?;
-    Ok(token)
-}
-
-/// The link that adds this server to a phone and pairs it: the endpoint's
-/// current address (id, relay, direct addresses) plus the token.
-pub fn invite_link(endpoint: &Endpoint, token: InviteToken) -> AddLink {
-    AddLink::new(endpoint.addr(), Some(token))
 }

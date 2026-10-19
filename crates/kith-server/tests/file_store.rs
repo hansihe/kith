@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use iroh::SecretKey;
-use kith_server::{FileStore, InviteOptions, InviteRecord, PairError, Store, create_invite};
+use kith_server::{
+    FileStore, InviteOptions, InviteRecord, PairError, SPENT_INVITE_RETENTION, Store, create_invite,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn persists_across_reopen() {
@@ -89,6 +91,7 @@ async fn two_instances_race_for_a_single_use_invite() {
             created_at: 0,
             expires_at: None,
             uses_left: 1,
+            used_up_at: None,
         })
         .await
         .unwrap();
@@ -140,6 +143,51 @@ async fn concurrent_writers_lose_nothing() {
     }
     let store = FileStore::open(&path).unwrap();
     assert_eq!(store.list_invites().await.unwrap().len(), 40);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn spent_invites_are_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clients.json");
+    let store = FileStore::open(&path).unwrap();
+    let day = 86_400;
+    let retention_days = SPENT_INVITE_RETENTION.as_secs() / day;
+
+    // A startup invite a day for 30 days, each valid for a day: only those
+    // that expired within the retention period (and today's) are kept.
+    for d in 0..30u64 {
+        store
+            .create_invite(InviteRecord {
+                token_hash: [d as u8; 32],
+                label: None,
+                created_at: d * day,
+                expires_at: Some((d + 1) * day),
+                uses_left: 1,
+                used_up_at: None,
+            })
+            .await
+            .unwrap();
+    }
+    let kept: Vec<_> = store
+        .list_invites()
+        .await
+        .unwrap()
+        .iter()
+        .map(|i| i.created_at / day)
+        .collect();
+    assert_eq!(kept, (29 - retention_days..30).collect::<Vec<_>>());
+
+    // Redeeming prunes too, and writes the result even when refused.
+    let phone = SecretKey::generate().public();
+    assert_eq!(
+        store
+            .redeem_invite([29; 32], phone, 60 * day)
+            .await
+            .unwrap(),
+        Err(PairError::Unknown)
+    );
+    let reopened = FileStore::open(&path).unwrap();
+    assert!(reopened.list_invites().await.unwrap().is_empty());
 }
 
 #[test]

@@ -6,8 +6,10 @@
 //! - `secret.key`: the server's key, and so its identity and browser
 //!   origin. Losing it unpairs every phone.
 //! - `store.json`: allowed phones and outstanding invites ([`FileStore`]).
-//! - `addr`: the server's current address as a ticket, kept up to date
-//!   while it runs, so `tunnel serve invite` can print a complete link.
+//! - `addr`: the server's current address as a ticket (relay URL and
+//!   direct addresses), kept up to date while it runs, so `tunnel serve
+//!   invite` can print a link. It stays local; links only carry the relay
+//!   URL unless asked for `--full`.
 
 use std::fs;
 use std::io;
@@ -18,15 +20,14 @@ use std::time::Duration;
 
 use anyhow::Context;
 use kith_server::{
-    ClientRecord, FileStore, InviteOptions, KithServer, Store, create_invite,
-    load_or_create_secret_key, proxy_to_tcp, render_qr,
+    ClientRecord, FileStore, InviteOptions, KithServer, LinkStyle, QrStyle, REACHABLE_TIMEOUT,
+    Store, create_invite, invite_link, load_or_create_secret_key, proxy_to_tcp, render_qr,
 };
 use tracing::{debug, info, warn};
 use tunnel_core::iroh::endpoint::presets;
 use tunnel_core::iroh::protocol::Router;
 use tunnel_core::iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
-use tunnel_core::kith_proto::AddLink;
 use tunnel_core::{host_for, id_from_host};
 
 const KEY_FILE: &str = "secret.key";
@@ -37,8 +38,14 @@ const ADDR_FILE: &str = "addr";
 /// store, so `tunnel serve remove` takes effect without a restart.
 const REVALIDATE_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Runs the server until ctrl-c or SIGTERM.
-pub async fn run(upstream: SocketAddr, state: &Path) -> anyhow::Result<()> {
+/// How long the invite of `tunnel serve --invite` is valid unless
+/// `--expires` says otherwise: time enough to get it to a phone, and a
+/// server restarted every day doesn't collect usable invites.
+pub const STARTUP_INVITE_EXPIRY: Duration = Duration::from_secs(86_400);
+
+/// Runs the server until ctrl-c or SIGTERM. With `invite`, prints one on
+/// stderr once phones can reach the server.
+pub async fn run(upstream: SocketAddr, state: &Path, invite: Option<Invite>) -> anyhow::Result<()> {
     let key_path = state.join(KEY_FILE);
     let key = load_or_create_secret_key(&key_path)
         .with_context(|| format!("server key {}", key_path.display()))?;
@@ -60,6 +67,8 @@ pub async fn run(upstream: SocketAddr, state: &Path) -> anyhow::Result<()> {
     );
     info!(%id, %upstream, state = %state.display(), "serving");
 
+    let invite_task =
+        invite.map(|invite| tokio::spawn(startup_invite(server.clone(), endpoint.clone(), invite)));
     let addr_task = tokio::spawn(publish_addr(endpoint, state.join(ADDR_FILE)));
     let revalidate_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(REVALIDATE_INTERVAL);
@@ -75,6 +84,9 @@ pub async fn run(upstream: SocketAddr, state: &Path) -> anyhow::Result<()> {
     info!("shutting down");
     addr_task.abort();
     revalidate_task.abort();
+    if let Some(task) = invite_task {
+        task.abort();
+    }
     router.shutdown().await.context("shutting down")?;
     Ok(())
 }
@@ -82,6 +94,46 @@ pub async fn run(upstream: SocketAddr, state: &Path) -> anyhow::Result<()> {
 fn open_store(state: &Path) -> anyhow::Result<FileStore> {
     let path = state.join(STORE_FILE);
     FileStore::open(&path).with_context(|| format!("store {}", path.display()))
+}
+
+/// Prints an invite on stderr once phones can reach the server. A short
+/// link only works through the relay, so without internet this waits for
+/// it as long as it takes; a full link is printed after
+/// [`REACHABLE_TIMEOUT`] either way.
+async fn startup_invite(server: KithServer, endpoint: Endpoint, invite: Invite) {
+    if invite.options.link == LinkStyle::Short
+        && tokio::time::timeout(REACHABLE_TIMEOUT, endpoint.online())
+            .await
+            .is_err()
+    {
+        warn!("not connected to a relay yet; the invite follows once the server is online");
+        endpoint.online().await;
+    }
+    let (uses, expires_in) = (invite.options.uses, invite.options.expires_in);
+    match server.invite(&endpoint, invite.options).await {
+        Ok(created) => {
+            let qr = created.qr_with(invite.qr.unwrap_or_default());
+            let expiry = expires_in.map_or_else(
+                || "never expires".to_owned(),
+                |d| format!("expires {}", format_time(now().saturating_add(d.as_secs()))),
+            );
+            let uses = if uses == 1 {
+                "1 use".to_owned()
+            } else {
+                format!("{uses} uses")
+            };
+            eprintln!(
+                "{qr}\nInvite ({uses}, {expiry}): scan the code, or open the link on the phone:\n{created}\n"
+            );
+        }
+        Err(e) => warn!("no invite: {e:#}; make one with `tunnel serve invite`"),
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Keeps `path` holding the endpoint's current address as a ticket.
@@ -109,31 +161,28 @@ fn write_atomically(path: &Path, contents: &str) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// Options of `tunnel serve invite`.
+/// An invite to make: for `tunnel serve invite`, or `tunnel serve
+/// --invite` (which always prints the QR code).
 pub struct Invite {
-    pub label: Option<String>,
-    pub expires: Option<Duration>,
-    pub uses: u32,
-    pub qr: bool,
+    pub options: InviteOptions,
+    /// Print the link as a QR code too, for this kind of terminal.
+    pub qr: Option<QrStyle>,
 }
 
-/// Creates an invite and prints its link (and optionally a QR code).
-pub async fn invite(state: &Path, options: Invite) -> anyhow::Result<()> {
+/// Creates an invite and prints its link (and optionally a QR code). The
+/// link needs the server's relay, so this waits for a server that is
+/// starting.
+pub async fn invite(state: &Path, invite: Invite) -> anyhow::Result<()> {
     let id = server_id(state)?;
+    let style = invite.options.link;
+    // Before creating the invite, so a failure leaves none behind.
+    let addr = current_addr(state, id, style).await?;
     let store = open_store(state)?;
-    let token = create_invite(
-        &store,
-        InviteOptions {
-            label: options.label,
-            expires_in: options.expires,
-            uses: options.uses,
-        },
-    )
-    .await?;
-    let link = AddLink::new(current_addr(state, id), Some(token));
+    let token = create_invite(&store, invite.options).await?;
+    let link = invite_link(addr, token, style);
     println!("{link}");
-    if options.qr {
-        eprintln!("{}", render_qr(&link));
+    if let Some(qr) = invite.qr {
+        eprintln!("{}", render_qr(&link, qr));
     }
     Ok(())
 }
@@ -151,29 +200,50 @@ fn server_id(state: &Path) -> anyhow::Result<EndpointId> {
     Ok(load_or_create_secret_key(&path)?.public())
 }
 
-/// The running server's address from the `addr` file, or just its id.
-fn current_addr(state: &Path, id: EndpointId) -> EndpointAddr {
+/// The server's address from the `addr` file, once it has a relay URL.
+/// Waits up to [`REACHABLE_TIMEOUT`] for a server that is starting; after
+/// that a short link is an error, and a full one makes do with the direct
+/// addresses.
+async fn current_addr(
+    state: &Path,
+    id: EndpointId,
+    style: LinkStyle,
+) -> anyhow::Result<EndpointAddr> {
     let path = state.join(ADDR_FILE);
-    let ticket = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| EndpointTicket::from_str(s.trim()).ok());
-    match ticket {
-        Some(ticket) if ticket.endpoint_addr().id == id => {
-            let addr = ticket.endpoint_addr().clone();
-            if addr.relay_urls().next().is_none() {
-                warn!(
-                    "the server has no relay yet, so the link only works where its direct addresses are reachable"
-                );
-            }
-            addr
+    let deadline = tokio::time::Instant::now() + REACHABLE_TIMEOUT;
+    let mut waiting = false;
+    loop {
+        let addr = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| EndpointTicket::from_str(s.trim()).ok())
+            .map(|ticket| ticket.endpoint_addr().clone())
+            .filter(|addr| addr.id == id);
+        if let Some(addr) = &addr
+            && addr.relay_urls().next().is_some()
+        {
+            return Ok(addr.clone());
         }
-        _ => {
-            warn!(
-                path = %path.display(),
-                "no current address (is `tunnel serve` running?); the link has only the server's id, so the phone relies on address lookup"
-            );
-            id.into()
+        if tokio::time::Instant::now() >= deadline {
+            return match addr {
+                Some(addr) if style == LinkStyle::Full && addr.ip_addrs().next().is_some() => {
+                    warn!(
+                        "the server has no relay, so the link only works where its direct addresses are reachable"
+                    );
+                    Ok(addr)
+                }
+                _ => Err(anyhow::anyhow!(
+                    "no relay address for the server in {} after {}s, so phones couldn't reach it; is `tunnel serve --state {}` running and online?",
+                    path.display(),
+                    REACHABLE_TIMEOUT.as_secs(),
+                    state.display()
+                )),
+            };
         }
+        if !waiting {
+            info!("waiting for the server to connect to a relay");
+            waiting = true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 

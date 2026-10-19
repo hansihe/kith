@@ -182,8 +182,9 @@ impl Store for FileStore {
         now: UnixTime,
     ) -> anyhow::Result<Result<ClientRecord, PairError>> {
         self.run(move |s| {
+            let pruned = s.prune_invites(now);
             let result = s.redeem_invite(token_hash, client, now);
-            let changed = result.is_ok();
+            let changed = pruned || result.is_ok();
             (result, changed)
         })
         .await

@@ -18,8 +18,8 @@ use kith_proto::{
     open_stream, pair,
 };
 use kith_server::{
-    ClientRecord, Hooks, InviteOptions, KithListener, KithProtocol, KithServer, MemoryStore,
-    invite_link, proxy_to_tcp,
+    ClientRecord, Hooks, InviteOptions, KithListener, KithProtocol, KithServer, LinkStyle,
+    MemoryStore, invite_link, proxy_to_tcp,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -149,8 +149,9 @@ async fn pair_then_many_streams_over_one_connection() {
             ..Default::default()
         })
         .await;
-    // The link is what the phone would scan.
-    let link: kith_proto::AddLink = invite_link(t.router.endpoint(), token)
+    // The link is what the phone would scan. Full, since there is no relay
+    // here (see tests/invite.rs for short links).
+    let link: kith_proto::AddLink = invite_link(t.router.endpoint().addr(), token, LinkStyle::Full)
         .to_string()
         .parse()
         .unwrap();

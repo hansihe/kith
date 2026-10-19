@@ -117,6 +117,15 @@ def host_from_ticket(ticket):
     return base64.b32encode(raw[1:33]).decode().rstrip("=").translate(z32) + ".alt"
 
 
+def ticket_addresses(ticket):
+    """How many addresses (relay URLs, direct addresses) an endpoint
+    ticket carries: the postcard length of its address set, right after
+    the variant byte and the id (a one-byte varint below 128)."""
+    data = ticket.removeprefix("endpoint").upper()
+    raw = base64.b32decode(data + "=" * (-len(data) % 8))
+    return raw[33]
+
+
 def tunnels_opened(log_text):
     return log_text.count("tunnel open")
 
@@ -237,14 +246,18 @@ class Backend:
         state = self.out / f"serve-{name}"
         shutil.rmtree(state, ignore_errors=True)
         host = self.run_kith_server(name)
-        # The server writes its address (relay + direct addresses) once it
-        # knows it; invites made before that only carry the id.
+        # The server writes its address once it is bound; `tunnel serve
+        # invite` then waits for its relay, since the link (short, the
+        # default) has only the id and relay URL.
         deadline = time.time() + timeout
         while not (state / "addr").exists():
             if time.time() > deadline:
                 raise RuntimeError(f"tunnel serve wrote no address (see {self.out / f'serve-{name}.log'})")
             time.sleep(0.2)
-        return self.invite(name), host
+        link = self.invite(name)
+        ticket = re.search(r"ticket=(\w+)", link).group(1)
+        print(f"{name}: invite link {len(link)} chars, {ticket_addresses(ticket)} address(es) in the ticket")
+        return link, host
 
     def run_kith_server(self, name):
         """Starts `tunnel serve` on the state directory of `name` (as it

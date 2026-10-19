@@ -207,7 +207,8 @@ or expect relay timings.
 - A phone that isn't paired dials again on every CONNECT to learn that; a
   short negative cache would make "not paired" fail fast.
 - Used-up and expired invites stay in the store (so pairing reports why);
-  nothing prunes them yet.
+  nothing prunes them yet. (Pruned since; see
+  [Server SDK: invites, short links](#server-sdk-invites-short-links-examples).)
 
 ## Phase 3, step 1: the tunnel in the app
 
@@ -697,6 +698,73 @@ accounts or personal data are in them.
 - **AppActivity is still about 545 lines.** The bar, screens, icons,
   shortcuts and dialogs are in their own files; the session and recovery
   logic remain.
+
+## Server SDK: invites, short links, examples
+
+- `KithServer::invite(&endpoint, options)` waits for the endpoint to be
+  online (connected to its home relay, with the relay URL in its address),
+  up to 30 s (`REACHABLE_TIMEOUT`), then stores the invite and returns an
+  `Invite` (token, link, `qr()`/`qr_with(QrStyle)`, `Display`). A short
+  link that can't be reached fails with an error; a full one falls back to
+  the direct addresses with a warning. It waits before storing, so a failure
+  leaves no invite behind. `tunnel serve --invite` prints one at startup (one
+  use, valid for a day); `tunnel serve invite` waits up to 30 s for the
+  `addr` file to have a relay.
+- **Short links by default:** the ticket carries the id and relay URL only;
+  `--full` (`LinkStyle::Full`) adds the direct addresses. The `addr` file
+  stays full: it is local, and `--full` needs it.
+
+  | Link | Characters | Terminal QR (cells) |
+  |---|---|---|
+  | before, and `--full` now (relay + 5 direct addresses here) | 270–271 | 73×37 (version 12) |
+  | short (default) | 174 | 61×31 (version 9) |
+  | saved by the phone (no invite): short / full | 140 / 236 | |
+
+- **Phone side needed no change.** `IrohConnector` treats a ticket's
+  addresses as dial hints, `AddLink` parsing and the app's saved link don't
+  care which are there, and dumbpipe tickets are separate. n0's address
+  lookup publishes only the relay URL too (iroh's default
+  `AddrFilter::relay_only`), so the link holds what lookup would find.
+
+| Run | Result |
+|---|---|
+| `tests/invite.rs` (local relay, no internet) | short link has id + relay only; pairs through the relay; the connection then selects a direct path |
+| desktop `--paired` | **18/18** (×3); links 174 characters, one address; 5/5 tunnels direct, first 11–14 ms |
+| desktop `--iroh` (dumbpipe) | **18/18**, direct |
+| emulator `--paired --in-app` | **20/20**; 6/6 tunnels direct, first 13 ms |
+| emulator `--ui` (adds by paste and `kith://add` link) | **56/56** |
+
+- **The cost: reconnects start on the relay.** Adding is fast: the pairing
+  connection already hole-punches, so the first `kith/0` connection was
+  direct (13–24 ms in `--ui`). But a phone that starts fresh (app restart,
+  or its endpoint closed after 5 idle minutes) has only the saved link.
+  With a short one it dials the relay and moves to direct once hole-punching
+  succeeds. Desktop, same paired server, a fresh `tunnel socks` each time
+  (3 runs each): a short saved link connected in 449–453 ms (first request
+  about 520 ms), a full one in 14–17 ms (69–84 ms); a request 3 s later was
+  direct in both cases. In `--ui` on the emulator, after the restart 12 of
+  37 stream opens were on the relay (150–820 ms each), the rest
+  direct. A fix that leaks nothing: the phone remembers the direct addresses
+  it learned for each server in its own storage and dials them next time,
+  next to the relay.
+- **Examples** (`crates/kith-server/examples/`): `axum` and `proxy` each
+  printed a 174-character link and a 61×31 QR code about 1.8 s after
+  starting, served a CLI phone (`Hello, phone <id>` and the upstream page)
+  over a direct path, and exited cleanly on ctrl-c. The emulator added the
+  axum example through a `kith://add` VIEW intent and showed the greeting,
+  but its connection stayed on the relay (connect 235–275 ms), while the
+  Nix-built `tunnel serve` under the same conditions (fresh server, added at
+  once or after 20 s) was direct (15–16 ms). That fits the
+  [macOS firewall](#macos-firewall) holding back the new, unlisted example
+  binaries; not pursued.
+- **Pruning:** an invite is deleted a week (`SPENT_INVITE_RETENTION`) after
+  it expired or its last use was taken (new field `used_up_at`; old records
+  count from creation). Until then pairing still says why it was refused,
+  and a phone that lost the reply can retry. The built-in stores prune when
+  an invite is created or redeemed; FileStore then writes back even for a
+  refused redemption. The `Store` trait is unchanged;
+  `InviteRecord::is_prunable` is there for other stores. With a startup
+  invite a day, the file holds at most about eight.
 
 ## Next
 

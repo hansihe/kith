@@ -2,20 +2,37 @@
 //!
 //! - Plugs into the app's own iroh endpoint as two protocol handlers (see
 //!   [`KithServer::register`]), so the node can run other protocols too.
-//! - Phones pair by redeeming an invite ([`KithServer::create_invite`],
-//!   [`invite_link`]) and are kept on an allowed list in a [`Store`]
+//! - Phones pair by redeeming an invite ([`KithServer::invite`], which
+//!   waits until phones can reach the endpoint and returns the
+//!   `kith://add` link, or [`create_invite`] and [`invite_link`] without a
+//!   running server) and are kept on an allowed list in a [`Store`]
 //!   ([`FileStore`] by default, [`MemoryStore`] for tests, or the app's
 //!   own). [`Hooks`] let the app approve phones itself.
 //! - Each browser connection arrives as a [`KithStream`] with the phone's
 //!   verified identity ([`ClientInfo`]), from a [`KithListener`]: serve it
 //!   with axum directly (feature `axum`, on by default) or forward it to a
 //!   local TCP port with [`proxy_to_tcp`].
+//! - Feature `qr`: invite links as terminal QR codes (`Invite::qr`,
+//!   `render_qr`).
 //!
 //! The server's identity is its key: see [`load_or_create_secret_key`].
+//!
+//! # Examples
+//!
+//! In this crate's `examples/` directory. Both need the `qr` feature and
+//! keep their state in a directory given as an argument; they print an
+//! invite QR code and serve until ctrl-c.
+//!
+//! - `axum.rs`: an axum app that greets each phone by its id.
+//!   `cargo run -p kith-server --features qr --example axum -- ./state`
+//! - `proxy.rs`: an existing local web app behind Kith (what `tunnel
+//!   serve` does).
+//!   `cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state`
 
 #[cfg(feature = "axum")]
 mod axum;
 mod file_store;
+mod invite;
 mod key;
 mod proxy;
 #[cfg(feature = "qr")]
@@ -25,14 +42,13 @@ mod store;
 mod stream;
 
 pub use file_store::FileStore;
+pub use invite::{Invite, InviteOptions, LinkStyle, REACHABLE_TIMEOUT, create_invite, invite_link};
 pub use key::load_or_create_secret_key;
 pub use proxy::proxy_to_tcp;
 #[cfg(feature = "qr")]
-pub use qr::render_qr;
-pub use server::{
-    Hooks, InviteOptions, KithProtocol, KithServer, PairProtocol, create_invite, invite_link,
-};
-pub use store::{ClientRecord, InviteRecord, MemoryStore, Store, UnixTime};
+pub use qr::{QrStyle, render_qr};
+pub use server::{Hooks, KithProtocol, KithServer, PairProtocol};
+pub use store::{ClientRecord, InviteRecord, MemoryStore, SPENT_INVITE_RETENTION, Store, UnixTime};
 pub use stream::{ClientInfo, KithListener, KithStream};
 
 // Re-exported so apps use the exact versions this crate was built with.

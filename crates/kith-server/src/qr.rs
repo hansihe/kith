@@ -4,17 +4,31 @@ use kith_proto::AddLink;
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 
+/// The terminal a QR code is printed on, so its modules come out the right
+/// way round: a scanner wants dark modules on a light background, and
+/// [`render_qr`] can only draw blocks in the text colour.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QrStyle {
+    /// Light text on a dark background (the common case): dark modules are
+    /// drawn as spaces and light ones as blocks.
+    #[default]
+    Dark,
+    /// Dark text on a light background: dark modules are drawn as blocks.
+    Light,
+}
+
 /// Renders `link` as a QR code of Unicode half blocks (two modules per
-/// character cell), with a quiet zone, for printing to a terminal.
-///
-/// Dark modules are drawn as spaces and light ones as blocks in the text
-/// colour, so the code comes out right on a terminal with light text on a
-/// dark background (the common case).
-pub fn render_qr(link: &AddLink) -> String {
+/// character cell), with a quiet zone, for printing to a terminal of the
+/// given style.
+pub fn render_qr(link: &AddLink, style: QrStyle) -> String {
     let code = QrCode::new(link.to_string()).expect("an add link fits in a QR code");
+    let (dark, light) = match style {
+        QrStyle::Dark => (Dense1x2::Light, Dense1x2::Dark),
+        QrStyle::Light => (Dense1x2::Dark, Dense1x2::Light),
+    };
     code.render::<Dense1x2>()
-        .dark_color(Dense1x2::Light)
-        .light_color(Dense1x2::Dark)
+        .dark_color(dark)
+        .light_color(light)
         .quiet_zone(true)
         .build()
 }
@@ -27,16 +41,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn renders() {
+    fn renders_both_styles() {
         let addr = EndpointAddr::new(SecretKey::generate().public())
             .with_ip_addr("192.0.2.1:4433".parse().unwrap());
-        let qr = render_qr(&AddLink::new(addr, Some(InviteToken::generate())));
-        let lines: Vec<_> = qr.lines().collect();
+        let link = AddLink::new(addr, Some(InviteToken::generate()));
+        let dark = render_qr(&link, QrStyle::Dark);
+        let lines: Vec<_> = dark.lines().collect();
         assert!(lines.len() > 10);
         assert!(
             lines
                 .iter()
                 .all(|l| l.chars().count() == lines[0].chars().count())
         );
+        // The quiet zone is light: blocks on a dark terminal, spaces on a
+        // light one.
+        assert!(lines[0].chars().all(|c| c == '█'), "{:?}", lines[0]);
+        let light = render_qr(&link, QrStyle::Light);
+        assert!(light.lines().next().unwrap().chars().all(|c| c == ' '));
+        assert_eq!(light.lines().count(), lines.len());
     }
 }
