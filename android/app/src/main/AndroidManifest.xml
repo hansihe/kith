@@ -1,15 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- iroh: UDP/QUIC, relays over HTTPS, DNS. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Network change callbacks, and the system's DNS servers for iroh. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- No backup or device transfer: the master secret is bound to this
+         phone's Keystore and can't be restored, so a restored app list
+         (and site data) would point at pairings that no longer exist.
+         dataExtractionRules covers Android 12+, where allowBackup no longer
+         stops device-to-device transfer. -->
     <application
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"
+        tools:targetApi="31">
 
         <!-- The app list. One instance; kith://add links (QR codes scanned
              by the system camera, or tapped) come here. -->

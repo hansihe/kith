@@ -7,10 +7,12 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import uniffi.tunnel_ffi.LinkInfo
+import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.inspectLink
 
 /**
@@ -23,11 +25,19 @@ class HomeModel : ViewModel() {
         /** The paste field, with the error from the last attempt. */
         data class Paste(val text: String = "", val error: String? = null) : Step
 
-        /** What's about to be added; [name] is editable. */
+        /**
+         * What's about to be added; [name] is editable. Without an invite
+         * the server is probed first: [probe] is its answer, null while
+         * waiting (adding is allowed either way: the server may just be
+         * offline). [saved]: the app is on the list already and the link
+         * has an invite, so adding pairs it again.
+         */
         data class Confirm(
             val link: String,
             val info: LinkInfo,
             val name: String,
+            val saved: Boolean = false,
+            val probe: ProbeResult? = null,
             val adding: Boolean = false,
             val error: String? = null,
         ) : Step
@@ -40,6 +50,7 @@ class HomeModel : ViewModel() {
     var removing by mutableStateOf<SavedApp?>(null)
 
     private val openRequests = Channel<SavedApp>(Channel.BUFFERED)
+    private var probing: Job? = null
 
     /** Apps to open (the activity does the opening). */
     val open = openRequests.receiveAsFlow()
@@ -57,7 +68,10 @@ class HomeModel : ViewModel() {
     }
 
     fun dismiss() {
-        if ((step as? Step.Confirm)?.adding != true) step = null
+        if ((step as? Step.Confirm)?.adding != true) {
+            probing?.cancel()
+            step = null
+        }
     }
 
     /**
@@ -73,13 +87,30 @@ class HomeModel : ViewModel() {
             step = Step.Paste(link, Kith.describe(e))
             return
         }
-        Kith.find(info.host)?.let {
+        val saved = Kith.find(info.host)
+        if (saved != null && !info.hasInvite) {
             step = null
-            openRequests.trySend(it)
+            openRequests.trySend(saved)
             return
         }
-        Log.i(TAG, "ADD_CONFIRM host=${info.host} invite=${info.hasInvite}")
-        step = Step.Confirm(link, info, Kith.defaultName(info.endpointId))
+        Log.i(TAG, "ADD_CONFIRM host=${info.host} invite=${info.hasInvite} saved=${saved != null}")
+        step = Step.Confirm(link, info, saved?.name ?: Kith.defaultName(info.endpointId), saved = saved != null)
+        probing?.cancel()
+        if (!info.hasInvite) probe(link)
+    }
+
+    private fun probe(link: String) {
+        probing = viewModelScope.launch {
+            val result = try {
+                Kith.probe(link)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ProbeResult.Unreachable(Kith.describe(e))
+            }
+            Log.i(TAG, "ADD_PROBE ${result.label()}")
+            (step as? Step.Confirm)?.takeIf { it.link == link }?.let { step = it.copy(probe = result) }
+        }
     }
 
     fun confirm() {

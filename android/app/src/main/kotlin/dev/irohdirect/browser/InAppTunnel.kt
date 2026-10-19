@@ -5,6 +5,9 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.util.Log
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import uniffi.tunnel_ffi.Tunnel
 
 /**
@@ -14,6 +17,15 @@ import uniffi.tunnel_ffi.Tunnel
  */
 object InAppTunnel {
     private var tunnel: Tunnel? = null
+
+    private val _networkChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * Emits on every network change the tunnel is told about (a new default
+     * network, or new addresses or DNS servers on it), e.g. to retry a
+     * server that was unreachable. Emitted from a binder thread.
+     */
+    val networkChanges: SharedFlow<Unit> = _networkChanges.asSharedFlow()
 
     /**
      * Returns the running tunnel, starting it first if needed. Blocks
@@ -76,6 +88,7 @@ object InAppTunnel {
             private fun changed(why: String) {
                 Log.i(TAG, "network change: $why")
                 tunnel.networkChanged()
+                _networkChanges.tryEmit(Unit)
             }
         })
     }

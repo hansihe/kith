@@ -10,8 +10,8 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::SecretKey;
-use tunnel_core::{Protocol, host_for, id_from_host};
+use iroh::{EndpointAddr, SecretKey};
+use tunnel_core::{IrohConnector, Probe, Protocol, host_for, id_from_host};
 
 use common::{
     connector, round_trip, socks_connect, spawn_dumbpipe_listener, spawn_proxy, spawn_upstream,
@@ -81,5 +81,32 @@ async fn endpoint_without_addresses_fails_fast() {
             .await
             .expect("should fail without waiting for the CONNECT timeout");
         assert_eq!(reply, 0x04, "{protocol:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn silent_server_times_out() {
+    // A socket that never answers, so iroh would keep trying for a minute.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = EndpointAddr::new(SecretKey::generate().public())
+        .with_ip_addr(silent.local_addr().unwrap());
+    for protocol in [Protocol::Dumbpipe, Protocol::Paired, Protocol::Auto] {
+        let connector = Arc::new(
+            IrohConnector::new(rand::random(), common::local_builder)
+                .dial_timeout(Duration::from_millis(500)),
+        );
+        let host = connector.add(addr.clone(), protocol);
+        let proxy = spawn_proxy(connector.clone()).await;
+        let (_, reply) = tokio::time::timeout(Duration::from_secs(5), socks_connect(proxy, &host))
+            .await
+            .expect("should give up after the dial timeout");
+        assert_eq!(reply, 0x04, "{protocol:?}");
+        let probe = tokio::time::timeout(Duration::from_secs(5), connector.probe(addr.id))
+            .await
+            .expect("probe should give up too");
+        assert!(
+            matches!(probe, Probe::Unreachable(ref r) if r.contains("no answer")),
+            "{probe:?}"
+        );
     }
 }

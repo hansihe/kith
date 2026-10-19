@@ -46,6 +46,11 @@ pub const DUMBPIPE_HANDSHAKE: [u8; 5] = *b"hello";
 /// How long an endpoint with no open streams is kept before it is closed.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
+/// How long establishing a connection to a server may take. iroh itself
+/// keeps trying for about a minute when nobody answers; a server that is up
+/// answers in well under a second directly, or a few seconds via a relay.
+pub const DEFAULT_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How long a finished stream keeps its connection open so the peer can
 /// acknowledge the last bytes. Dropping the last handle closes the
 /// connection immediately, which could otherwise lose data still in flight.
@@ -80,6 +85,27 @@ pub enum Protocol {
     Auto,
 }
 
+/// What [`IrohConnector::probe`] found out about a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Probe {
+    /// The server answered and lets this phone in (paired mode), or is an
+    /// open (dumbpipe) server.
+    Reachable,
+    /// The server answered but doesn't know this phone.
+    NotPaired,
+    /// No usable answer, with a short reason.
+    Unreachable(String),
+}
+
+impl From<DialError> for Probe {
+    fn from(e: DialError) -> Self {
+        match e {
+            DialError::NotPaired => Self::NotPaired,
+            DialError::Unreachable(e) | DialError::Other(e) => Self::Unreachable(e.to_string()),
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AddLinkError {
     #[error(transparent)]
@@ -95,6 +121,7 @@ struct Config {
     master: [u8; 32],
     make_builder: Box<MakeBuilder>,
     idle_timeout: Duration,
+    dial_timeout: Duration,
 }
 
 /// Connects registered `*.alt` hosts to their endpoints. Unregistered hosts
@@ -124,6 +151,7 @@ impl IrohConnector {
                 master,
                 make_builder: Box::new(make_builder),
                 idle_timeout: DEFAULT_IDLE_TIMEOUT,
+                dial_timeout: DEFAULT_DIAL_TIMEOUT,
             }),
             targets: Mutex::default(),
         }
@@ -145,6 +173,20 @@ impl IrohConnector {
         Arc::get_mut(&mut self.config)
             .expect("config is only shared once targets exist")
             .idle_timeout = timeout;
+        self
+    }
+
+    /// How long dialling a server may take before it counts as unreachable
+    /// (connecting, plus the welcome in paired mode). Default
+    /// [`DEFAULT_DIAL_TIMEOUT`].
+    ///
+    /// # Panics
+    ///
+    /// If targets have been added already.
+    pub fn dial_timeout(mut self, timeout: Duration) -> Self {
+        Arc::get_mut(&mut self.config)
+            .expect("config is only shared once targets exist")
+            .dial_timeout = timeout;
         self
     }
 
@@ -210,6 +252,33 @@ impl IrohConnector {
                 Err(e)
             }
         }
+    }
+
+    /// Checks whether a server answers and lets this phone in, without
+    /// opening a stream.
+    ///
+    /// For a registered server this uses its endpoint and cached
+    /// connection: a live paired-mode connection answers at once, and a new
+    /// one is kept for the streams that follow. `addr` is only used for a
+    /// server that isn't registered (e.g. one about to be added); then a
+    /// temporary endpoint with this phone's key for that server dials it
+    /// (offering both protocols, like [`Protocol::Auto`]) and is closed
+    /// again.
+    ///
+    /// Waits as long as dialling does; callers want a timeout.
+    pub async fn probe(&self, addr: impl Into<EndpointAddr>) -> Probe {
+        let addr = addr.into();
+        let registered = lock(&self.targets).get(&addr.id).cloned();
+        let Some(target) = registered else {
+            let target = Target::new(self.config.clone(), addr, Protocol::Auto);
+            let probe = target.probe().await;
+            let endpoint = target.state().endpoint.take();
+            if let Some((_, endpoint)) = endpoint {
+                endpoint.close().await;
+            }
+            return probe;
+        };
+        target.probe().await
     }
 
     /// Unregisters an endpoint and closes this phone's endpoint for it.
@@ -405,7 +474,9 @@ impl Target {
             (state.addr.clone(), state.effective_protocol())
         };
         let result = match protocol {
-            Protocol::Dumbpipe => dumbpipe_stream(lease, addr, None, Instant::now()).await,
+            Protocol::Dumbpipe => {
+                dumbpipe_stream(lease, addr, None, Instant::now(), self.config.dial_timeout).await
+            }
             Protocol::Paired | Protocol::Auto => self.kith_stream(lease, addr, protocol).await,
         };
         if result.is_err() {
@@ -413,6 +484,52 @@ impl Target {
             self.state().learned = None;
         }
         result
+    }
+
+    /// See [`IrohConnector::probe`].
+    async fn probe(self: &Arc<Self>) -> Probe {
+        let lease = match self.lease().await {
+            Ok(lease) => lease,
+            Err(e) => return Probe::Unreachable(format!("no endpoint: {e}")),
+        };
+        let (addr, protocol) = {
+            let state = self.state();
+            (state.addr.clone(), state.effective_protocol())
+        };
+        let probe = if protocol == Protocol::Dumbpipe {
+            // Open mode lets anyone in: a connection is all there is to check.
+            match connect_dumbpipe(&lease.endpoint, addr, self.config.dial_timeout).await {
+                Ok(conn) => {
+                    conn.close(0u8.into(), b"probe");
+                    Probe::Reachable
+                }
+                Err(e) => Probe::Unreachable(e.to_string()),
+            }
+        } else {
+            let session = self.session();
+            let dialed = session
+                .get_or_init(|| self.dial(&lease.endpoint, addr, protocol))
+                .await
+                .clone();
+            match dialed {
+                // Kept: the next stream uses it.
+                Ok(Dialed::Kith(_)) => Probe::Reachable,
+                Ok(Dialed::Dumbpipe(conn)) => {
+                    // One stream per connection, and this one has no use.
+                    self.forget(&session);
+                    if let Some(conn) = lock(&conn).take() {
+                        conn.close(0u8.into(), b"probe");
+                    }
+                    Probe::Reachable
+                }
+                Err(e) => {
+                    self.forget(&session);
+                    e.into()
+                }
+            }
+        };
+        debug!(remote = %self.id.fmt_short(), ?probe, "probed");
+        probe
     }
 
     /// Takes a lease on this target's endpoint, creating the endpoint if
@@ -488,7 +605,8 @@ impl Target {
                     self.forget(&session);
                     let conn = lock(&conn).take();
                     // `started` covers the dial that found dumbpipe.
-                    return dumbpipe_stream(lease, addr, conn, started).await;
+                    let timeout = self.config.dial_timeout;
+                    return dumbpipe_stream(lease, addr, conn, started, timeout).await;
                 }
                 Err(e) => {
                     self.forget(&session);
@@ -548,7 +666,24 @@ impl Target {
         }
     }
 
+    /// [`dial_once`](Self::dial_once), giving up after the dial timeout.
     async fn dial(
+        &self,
+        endpoint: &Endpoint,
+        addr: EndpointAddr,
+        protocol: Protocol,
+    ) -> Result<Dialed, DialError> {
+        let timeout = self.config.dial_timeout;
+        match tokio::time::timeout(timeout, self.dial_once(endpoint, addr, protocol)).await {
+            Ok(result) => result,
+            Err(_) => Err(DialError::Unreachable(Arc::new(anyhow::anyhow!(
+                "no answer within {}s",
+                timeout.as_secs_f32()
+            )))),
+        }
+    }
+
+    async fn dial_once(
         &self,
         endpoint: &Endpoint,
         addr: EndpointAddr,
@@ -664,24 +799,35 @@ impl Drop for Lease {
     }
 }
 
-/// A dumbpipe stream on `conn`, or on a new connection if `None`.
-/// `started` is when opening began, for the log.
+/// A new dumbpipe connection, giving up after `timeout`.
+async fn connect_dumbpipe(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    timeout: Duration,
+) -> anyhow::Result<Connection> {
+    match tokio::time::timeout(timeout, endpoint.connect(addr, DUMBPIPE_ALPN)).await {
+        Ok(result) => Ok(result?),
+        Err(_) => anyhow::bail!("no answer within {}s", timeout.as_secs_f32()),
+    }
+}
+
+/// A dumbpipe stream on `conn`, or on a new connection (dialled within
+/// `timeout`) if `None`. `started` is when opening began, for the log.
 async fn dumbpipe_stream(
     lease: Lease,
     addr: EndpointAddr,
     conn: Option<Connection>,
     started: Instant,
+    timeout: Duration,
 ) -> Result<BoxStream, ConnectError> {
     let id = addr.id;
     // dumbpipe accepts a single stream per connection, so every SOCKS
     // connection gets its own iroh connection.
     let conn = match conn {
         Some(conn) => conn,
-        None => lease
-            .endpoint
-            .connect(addr, DUMBPIPE_ALPN)
+        None => connect_dumbpipe(&lease.endpoint, addr, timeout)
             .await
-            .map_err(|e| ConnectError::Unreachable(e.into()))?,
+            .map_err(ConnectError::Unreachable)?,
     };
     let (mut send, recv) = conn
         .open_bi()

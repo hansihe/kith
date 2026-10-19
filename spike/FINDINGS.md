@@ -286,7 +286,93 @@ Screenshots: `spike/out/*/device-ui/` (`list-empty`, `confirm`, `app`,
 - Web prompts (alert/confirm, file picker) are still logged and dismissed;
   there is no offline screen yet.
 
+## Phase 3, step 3: dialogs, file picker, offline screen
+
+App windows answer web prompts with Material 3 dialogs (`WebPrompts`):
+alert, confirm, prompt, `<select>` (single, multiple; menu is implemented
+but no web content triggers it), date, month, week, time and
+datetime-local (month and week through the date picker: any day in it),
+before-unload, repost confirmation, and the system file picker
+(`ACTION_OPEN_DOCUMENT`, `accept` types and extensions mapped to MIME
+types). Popups are allowed and then go through the window's navigation
+rule. Colour, auth, login/address/card, share and folder prompts are
+logged and dismissed. Every prompt logs `PROMPT <type> …` and
+`PROMPT_ANSWER <type> …`; open dialogs are dismissed when the page withdraws
+them or the window is destroyed.
+
+When the app's main document fails (`onLoadError` for its own origin, so
+pages a service worker serves aren't affected), a native screen covers
+Gecko's error page: monogram, "Can't reach X" / "This phone isn't paired
+with X" (with "Add invite link", which opens the paste field; a link with
+an invite for a saved app pairs it again) / "X didn't load", Retry and a
+countdown. It probes, reloads once the server answers, and retries at 2 s
+doubling to 30 s, at once on a network change, on returning to the
+foreground and on Retry. `Tunnel.probe(link)` (tunnel-core
+`IrohConnector::probe`) reuses a registered app's endpoint and live
+connection, or dials from a temporary endpoint for one being added; the
+add confirmation without an invite shows its answer and still allows
+adding. App data is excluded from backup and device transfer.
+
+| Run | Result |
+|---|---|
+| `device-check -- --ui` | **37/37** steps, 3 runs (the last 2 with the final code) |
+| `--paired --in-app` | 20/20; first tunnel 34 ms, all direct |
+| `--iroh --in-app` | 20/20; first tunnel 11 ms, all direct |
+| direct, `--paired` | 20/20 each |
+| desktop (`--pref security.warn_submit_secure_to_insecure=false`) | 18/18 |
+
+The UI check now also drives `/dialogs` on the test app (every dialog
+answered through the UI, values checked on the Mac; the system picker
+opened and cancelled; an upload through the debug build's
+`debug.kith.file_prompt` hook, SHA-256 equal on page, server and Mac),
+`/storage` (markers persist across visits; after removing and re-adding
+the app without an invite, none are left), offline (`tunnel serve`
+stopped: "Can't reach" after 30 s; restarted with the same state: the page
+loaded by itself 2 s later), and not paired (`tunnel serve remove`: the
+screen after 9 s; pairing again from its button recovers the window).
+
+Screenshots in `spike/out/device-ui/`: `dialog-alert`, `dialog-confirm`,
+`dialog-prompt`, `dialog-select`, `dialog-date`, `dialog-time`,
+`dialog-multi`, `dialog-repost`, `file-picker`, `confirm-probe`,
+`offline`, `not-paired` (plus the step 2 ones). `file-picker.png` shows
+the phone's Google accounts; `spike/out` is not committed.
+
+- **File uploads are copies.** GeckoView 158's `FilePrompt.confirm` only
+  takes files it can open by path: for `content:` URIs it reads the
+  provider's `_data` column, which most providers don't fill and which
+  points into shared storage the app can't read. Picked files are copied
+  into `cache/uploads/` (cleared at process start) and passed as `file:`
+  URIs, as Fenix does.
+- **Gecko tried https on a refused load.** Not paired makes the proxy
+  answer "not allowed"; Gecko's URI fixup then loaded `https://<id>.alt/`,
+  and the window's rule sent that to the default browser. Fixed twice: the
+  extension sets `browser.fixup.fallback-to-https=false`, and `.alt` URLs
+  with any scheme but http are never handed to another app
+  (`LEAVE_BLOCKED`).
+- **Dial timeout.** iroh keeps dialling a silent server for about a
+  minute, so the page failed after 60 s. `IrohConnector` now gives up after
+  15 s (`dial_timeout`), which also makes new requests fail sooner.
+- **localStorage and cookies are written a few seconds late.** Force-
+  stopping right after a visit lost both (IndexedDB survived). The check
+  waits for them to reach the profile; a process killed within seconds of
+  a write loses it.
+
+### Open points
+
+- "Can't reach" takes about 30 s to appear: the failed load (15 s dial
+  timeout) plus a probe that dials again (10 s). A short negative cache, or
+  reporting the dial error to the window, would make it a few seconds;
+  until then it says "Checking…".
+- A server that crashed leaves a connection that looks alive, so the probe
+  says reachable and the screen shows "didn't load" until iroh notices.
+- A probe for an app being added uses a temporary endpoint with the same
+  key as the real one; tapping Add mid-probe briefly gives two.
+- The dumbpipe probe only checks that a connection opens.
+- Typing into the time input from adb loses keys while the keyboard opens;
+  the check waits and verifies. A picture-in-picture window on the test
+  phone covered list rows, so the check taps rows near their left edge.
+
 ## Next
 
-- Phase 3, step 3: dialogs and file picker, the offline screen, and a probe
-  when adding without an invite.
+- Shortcuts as separate tasks, manifest name/icon/colours and `display`,
+  status pill, in-app scanner, identity header (TARGET.md sequence, step 5).

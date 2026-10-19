@@ -232,11 +232,11 @@ long-press menu on links and images, and full-screen video.
 3. **Phase 2, step 2: paired mode** (done; desktop 18/18, phone 20/20):
    our protocol, invites, per-server phone identities, `tunnel serve` and
    `tunnel serve invite`.
-4. **Phase 3, first usable version**: iroh in the app and the app list
-   with adding by paste or link (both done, 20/20 and a scripted UI check
-   on the phone), app list, add by paste
-   or link, endpoint-id origins, no chrome with outside links going to the
-   default browser, file picker and basic dialogs, offline screen with retry.
+4. **Phase 3, first usable version** (done; phone suites 20/20 and a
+   37-step scripted UI check): iroh in the app, app list, add by paste or
+   link, endpoint-id origins, no chrome with outside links going to the
+   default browser, web dialogs and file picker, offline and not-paired
+   screens with retry.
 5. **Next**: shortcuts as separate tasks, manifest name/icon/colours and
    `display`, status pill, in-app scanner, identity header.
 6. **Later**: permission prompts, downloads, notifications.

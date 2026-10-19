@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -64,9 +66,11 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.irohdirect.browser.HomeModel.Step
+import uniffi.tunnel_ffi.ProbeResult
 
 /**
  * The launcher: the list of saved apps, and adding apps from a pasted link
@@ -101,14 +105,17 @@ class HomeActivity : ComponentActivity() {
     private fun handle(intent: Intent) {
         val link = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
-            ACTION_ADD -> intent.getStringExtra(EXTRA_LINK)
+            ACTION_ADD -> intent.getStringExtra(EXTRA_LINK) ?: return model.startPaste()
             else -> null
         } ?: return
         model.submit(link)
     }
 
     companion object {
-        /** Add the app in [EXTRA_LINK] (a link, ticket or `.alt` host). */
+        /**
+         * Add the app in [EXTRA_LINK] (a link, ticket or `.alt` host), or
+         * without it, show the paste field (e.g. for a new invite).
+         */
         const val ACTION_ADD = "dev.irohdirect.browser.ADD"
         const val EXTRA_LINK = "link"
     }
@@ -206,13 +213,17 @@ private fun AppRow(app: SavedApp, onOpen: () -> Unit, onRemove: () -> Unit) {
 
 /** A placeholder icon: the name's initial on a colour from the endpoint id. */
 @Composable
-private fun Monogram(app: SavedApp) {
+fun Monogram(app: SavedApp, size: Dp = 40.dp) {
     val hue = (app.endpointId.hashCode().toUInt() % 360u).toFloat()
     Box(
-        Modifier.size(40.dp).clip(CircleShape).background(Color.hsl(hue, 0.45f, 0.45f)),
+        Modifier.size(size).clip(CircleShape).background(Color.hsl(hue, 0.45f, 0.45f)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(app.name.take(1).uppercase(), color = Color.White, style = MaterialTheme.typography.titleMedium)
+        Text(
+            app.name.take(1).uppercase(),
+            color = Color.White,
+            style = if (size > 48.dp) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium,
+        )
     }
 }
 
@@ -253,7 +264,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
     AlertDialog(
         onDismissRequest = model::dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("confirm_dialog"),
-        title = { Text("Add this app?") },
+        title = { Text(if (step.saved) "Pair ${step.name} again?" else "Add this app?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -266,20 +277,21 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     )
                 }
                 Text(
-                    if (step.info.hasInvite) {
-                        "Has an invite: this phone will pair with the server."
-                    } else {
-                        "No invite: works if the server is open, or already knows this phone."
+                    when {
+                        step.saved -> "Has an invite: this phone will pair with the server again."
+                        step.info.hasInvite -> "Has an invite: this phone will pair with the server."
+                        else -> "No invite: works if the server is open, or already knows this phone."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("invite_info"),
                 )
+                if (!step.info.hasInvite) ProbeInfo(step.probe)
                 OutlinedTextField(
                     value = step.name,
                     onValueChange = model::rename,
                     label = { Text("Name") },
                     singleLine = true,
-                    enabled = !step.adding,
+                    enabled = !step.adding && !step.saved,
                     modifier = Modifier.fillMaxWidth().testTag("name_field"),
                 )
                 if (step.adding) {
@@ -312,6 +324,34 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
             TextButton(onClick = model::dismiss, enabled = !step.adding) { Text("Cancel") }
         },
     )
+}
+
+/** What probing the server found, for adding without an invite. */
+@Composable
+private fun ProbeInfo(probe: ProbeResult?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (probe == null) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            when (probe) {
+                null -> "Checking the server…"
+                ProbeResult.Reachable -> "The server answered: this phone can use it."
+                ProbeResult.NotPaired ->
+                    "The server answered, but doesn't know this phone. Ask for an invite link to use it."
+                is ProbeResult.Unreachable ->
+                    "No answer from the server (${probe.reason}). It may just be offline: you can add it anyway."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = when (probe) {
+                ProbeResult.Reachable -> MaterialTheme.colorScheme.primary
+                null -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> MaterialTheme.colorScheme.error
+            },
+            modifier = Modifier.testTag("probe_result"),
+        )
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)

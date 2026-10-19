@@ -158,6 +158,10 @@ object Engine {
     /** Prefs the extension sets through its irohPrefs experiment API. */
     private fun prefs(hosts: List<String>): Map<String, Any> = buildMap {
         put("dom.securecontext.allowlist", hosts.joinToString(","))
+        // When an http load is refused (e.g. the server doesn't know this
+        // phone), Gecko would try https://<host> instead. `.alt` hosts
+        // only exist over the tunnel, as http.
+        put("browser.fixup.fallback-to-https", false)
         if (!keepSubmitWarning) put("security.warn_submit_secure_to_insecure", false)
     }
 

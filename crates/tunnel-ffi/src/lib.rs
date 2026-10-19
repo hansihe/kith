@@ -23,7 +23,8 @@ use tracing::{info, warn};
 use tunnel_core::iroh::EndpointId;
 use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, ConnectError, Credentials, IrohConnector, SocksServer, host_for, id_from_host,
+    AddLinkError, ConnectError, Credentials, IrohConnector, Probe, SocksServer, host_for,
+    id_from_host,
 };
 
 pub use logging::init_logging;
@@ -33,6 +34,9 @@ uniffi::setup_scaffolding!();
 /// How long adding an app (pairing included) may take before it counts as
 /// unreachable.
 const ADD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long [`Tunnel::probe`] waits for an answer.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long [`Tunnel::stop`] waits for peers to be told we're going.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -101,6 +105,27 @@ impl From<PairError> for PairRefusal {
             PairError::Expired => Self::Expired,
             PairError::UsedUp => Self::UsedUp,
             PairError::Denied => Self::Denied,
+        }
+    }
+}
+
+/// Whether a server answers and lets this phone in, see [`Tunnel::probe`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum ProbeResult {
+    /// It answered and lets this phone in (or is an open server).
+    Reachable,
+    /// It answered but doesn't know this phone: pair with a new invite.
+    NotPaired,
+    /// No usable answer. `reason` is short, for logs and small print.
+    Unreachable { reason: String },
+}
+
+impl From<Probe> for ProbeResult {
+    fn from(p: Probe) -> Self {
+        match p {
+            Probe::Reachable => Self::Reachable,
+            Probe::NotPaired => Self::NotPaired,
+            Probe::Unreachable(reason) => Self::Unreachable { reason },
         }
     }
 }
@@ -255,6 +280,34 @@ impl Tunnel {
             .inspect_err(|e| warn!(remote = %id.fmt_short(), "adding app failed: {e}"))?;
         info!(%host, me = %self.connector.client_id(id).fmt_short(), "app added");
         Ok(host)
+    }
+
+    /// Checks whether the server behind `link` (anything [`add_link`]
+    /// accepts, e.g. a saved app's host) answers and lets this phone in.
+    /// Reuses a registered app's endpoint and live connection; an app that
+    /// isn't registered is dialled from a temporary endpoint. Any invite in
+    /// the link is ignored. Gives up after 10 s. Only fails for a link that
+    /// doesn't parse.
+    ///
+    /// [`add_link`]: Self::add_link
+    pub async fn probe(&self, link: String) -> Result<ProbeResult, TunnelError> {
+        let addr = parse_link(&link)?.addr().clone();
+        let id = addr.id;
+        let connector = self.connector.clone();
+        let result = self
+            .handle
+            .spawn(async move {
+                match tokio::time::timeout(PROBE_TIMEOUT, connector.probe(addr)).await {
+                    Ok(probe) => probe.into(),
+                    Err(_) => ProbeResult::Unreachable {
+                        reason: format!("no answer within {}s", PROBE_TIMEOUT.as_secs()),
+                    },
+                }
+            })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?;
+        info!(remote = %id.fmt_short(), ?result, "probe");
+        Ok(result)
     }
 
     /// Unregisters an app and closes this phone's endpoint for it. Returns
@@ -414,6 +467,10 @@ mod tests {
         assert_eq!(host, host_for(id));
         assert_eq!(tunnel.hosts(), vec![host.clone()]);
         tunnel.network_changed();
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.probe("nope".into())),
+            Err(TunnelError::InvalidLink { .. })
+        ));
         assert!(tunnel.remove(host.clone()));
         assert!(!tunnel.remove(host));
         assert!(tunnel.hosts().is_empty());

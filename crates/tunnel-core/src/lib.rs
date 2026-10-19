@@ -6,7 +6,7 @@ pub mod iroh_connector;
 pub mod socks;
 
 pub use connector::{BoxStream, ConnectError, Connector, DirectConnector, HostMap};
-pub use iroh_connector::{AddLinkError, IrohConnector, Protocol, host_for, id_from_host};
+pub use iroh_connector::{AddLinkError, IrohConnector, Probe, Protocol, host_for, id_from_host};
 pub use socks::{Credentials, SocksServer};
 
 // Re-exported so users get the exact versions the connector was built with.

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>storage probe</title>
+  <style>body { font: 18px system-ui, sans-serif; margin: 2em; }</style>
+</head>
+<body>
+  <h1>Storage probe</h1>
+  <p>Reports which markers an earlier visit left (localStorage, a cookie,
+  IndexedDB), then sets them all.</p>
+  <pre id="out">Checking…</pre>
+  <script type="module">
+    const MARKER = "kith-storage-marker";
+    const out = document.getElementById("out");
+
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open("kith-probe", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("markers");
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    function idb(db, mode, fn) {
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction("markers", mode);
+        const req = fn(tx.objectStore("markers"));
+        tx.oncomplete = () => resolve(req.result);
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function run() {
+      const found = {
+        localStorage: localStorage.getItem(MARKER),
+        cookie: document.cookie.split("; ").find((c) => c.startsWith(`${MARKER}=`))?.split("=")[1] ?? null,
+        indexedDB: null,
+      };
+      const db = await openDb();
+      found.indexedDB = (await idb(db, "readonly", (s) => s.get(MARKER))) ?? null;
+
+      const value = `visit-${Date.now()}`;
+      localStorage.setItem(MARKER, value);
+      document.cookie = `${MARKER}=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+      await idb(db, "readwrite", (s) => s.put(value, MARKER));
+      db.close();
+
+      const report = { url: location.href, found, set: value };
+      out.textContent = JSON.stringify(report, null, 2);
+      await fetch("/reports/storage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(report),
+      });
+      document.title = "storage:done";
+    }
+
+    run().catch(async (e) => {
+      out.textContent = `failed: ${e}`;
+      await fetch("/reports/storage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: location.href, error: String(e) }),
+      });
+    });
+  </script>
+</body>
+</html>

@@ -21,6 +21,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PairRefusal
+import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import kotlin.coroutines.cancellation.CancellationException
@@ -70,7 +71,10 @@ object Kith {
             return
         }
         scope.launch {
-            val saved = withContext(Dispatchers.IO) { store.load() }
+            val saved = withContext(Dispatchers.IO) {
+                WebPrompts.clearUploads(this@Kith.context)
+                store.load()
+            }
             _apps.value = saved
             val started = try {
                 withContext(Dispatchers.IO) { InAppTunnel.get(this@Kith.context) }
@@ -118,8 +122,20 @@ object Kith {
     fun find(host: String): SavedApp? = apps.value?.find { it.host == host }
 
     /**
+     * Whether the server behind [link] (a link or a saved app's host)
+     * answers and lets this phone in. Gives up after 10 s.
+     */
+    suspend fun probe(link: String): ProbeResult {
+        val result = tunnel().probe(link)
+        Log.i(TAG, "PROBE ${link.take(60)} ${result.label()}")
+        return result
+    }
+
+    /**
      * Adds an app from [link] (pairing if it carries an invite) and saves
-     * it as [name]. An app that is saved already is returned as is.
+     * it as [name]. An app that is saved already is returned as is, after
+     * pairing again if the link has an invite (e.g. after the server
+     * removed this phone).
      *
      * @throws TunnelException with the reason adding failed.
      */
@@ -130,7 +146,13 @@ object Kith {
 
     private suspend fun addNow(link: String, info: LinkInfo, name: String): SavedApp {
         apps.first { it != null }
-        find(info.host)?.let { return it }
+        find(info.host)?.let { saved ->
+            if (info.hasInvite) {
+                tunnel().addLink(link)
+                Log.i(TAG, "APP_PAIRED_AGAIN host=${saved.host}")
+            }
+            return saved
+        }
         val host = tunnel().addLink(link)
         val app = SavedApp(
             host = host,
@@ -233,4 +255,11 @@ object Kith {
     }
 
     private val READY_TIMEOUT = 30.seconds
+}
+
+/** For logs: `reachable`, `not_paired` or `unreachable (<reason>)`. */
+fun ProbeResult.label(): String = when (this) {
+    ProbeResult.Reachable -> "reachable"
+    ProbeResult.NotPaired -> "not_paired"
+    is ProbeResult.Unreachable -> "unreachable ($reason)"
 }

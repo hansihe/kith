@@ -3,6 +3,11 @@
 //!
 //! The page POSTs its results to `/results`, which are logged here, so a run
 //! on a device shows up in this process's output.
+//!
+//! Two more pages for the phone app's UI check: `/dialogs` (every web
+//! dialog and a file input) and `/storage` (whether data from an earlier
+//! visit survived). They report to `/reports/<name>`, which the runner
+//! reads back from `/reports/<name>` (GET, every report so far).
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -23,6 +28,7 @@ use clap::Parser;
 use futures_util::{Stream, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tracing::info;
 
 const INDEX_HTML: &str = include_str!("../static/index.html");
@@ -30,6 +36,8 @@ const APP_JS: &str = include_str!("../static/app.js");
 const APP_CSS: &str = include_str!("../static/app.css");
 const SW_JS: &str = include_str!("../static/sw.js");
 const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
+const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
+const STORAGE_HTML: &str = include_str!("../static/storage.html");
 
 #[derive(Parser)]
 struct Args {
@@ -45,6 +53,11 @@ struct AppState {
     /// Host. Set by the runner (`POST /other-hosts`) when the browser
     /// opens `/` itself, e.g. from the phone's app list.
     other_hosts: Mutex<HashMap<String, String>>,
+    /// Where `/` sends a Host instead of the check page (`POST /landing`),
+    /// e.g. `/dialogs`, so the app window opens another page.
+    landing: Mutex<HashMap<String, String>>,
+    /// Reports from the dialog and storage pages, by name, in order.
+    reports: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 type Shared = Arc<AppState>;
@@ -62,6 +75,13 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/", get(index))
         .route("/other-hosts", post(set_other_hosts))
+        .route("/landing", post(set_landing))
+        .route("/dialogs", get(dialogs).post(dialogs))
+        .route("/storage", get(|| async { Html(STORAGE_HTML) }))
+        .route(
+            "/reports/{name}",
+            get(get_reports).post(add_report).delete(clear_reports),
+        )
         .route(
             "/app.js",
             get(|| async { asset("text/javascript", APP_JS) }),
@@ -95,13 +115,18 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The check page. Without `?other=`, redirects to add the other origin
-/// set for this host, if any.
+/// The check page. Without `?other=`, redirects to the landing page set for
+/// this host, or adds the other origin set for it, if any.
 async fn index(
     State(state): State<Shared>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
+    if query.is_empty()
+        && let Some(to) = state.landing.lock().unwrap().get(&host_of(&headers))
+    {
+        return (StatusCode::FOUND, [(header::LOCATION, to.clone())]).into_response();
+    }
     if !query.contains_key("other")
         && let Some(other) = state.other_hosts.lock().unwrap().get(&host_of(&headers))
     {
@@ -116,6 +141,66 @@ async fn set_other_hosts(
     Json(hosts): Json<HashMap<String, String>>,
 ) -> StatusCode {
     *state.other_hosts.lock().unwrap() = hosts;
+    StatusCode::NO_CONTENT
+}
+
+/// `{host: path}`; an empty path removes the host's landing page.
+async fn set_landing(
+    State(state): State<Shared>,
+    Json(hosts): Json<HashMap<String, String>>,
+) -> StatusCode {
+    let mut landing = state.landing.lock().unwrap();
+    for (host, path) in hosts {
+        if path.is_empty() {
+            landing.remove(&host);
+        } else {
+            landing.insert(host, path);
+        }
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// The dialogs page. POST too: its repost step submits a form to itself.
+async fn dialogs() -> Html<&'static str> {
+    Html(DIALOGS_HTML)
+}
+
+async fn add_report(
+    State(state): State<Shared>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Json(report): Json<Value>,
+) -> StatusCode {
+    info!(%name, "report {report}");
+    state
+        .reports
+        .lock()
+        .unwrap()
+        .entry(name)
+        .or_default()
+        .push(report);
+    StatusCode::NO_CONTENT
+}
+
+async fn get_reports(
+    State(state): State<Shared>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Json<Vec<Value>> {
+    Json(
+        state
+            .reports
+            .lock()
+            .unwrap()
+            .get(&name)
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
+async fn clear_reports(
+    State(state): State<Shared>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> StatusCode {
+    state.reports.lock().unwrap().remove(&name);
     StatusCode::NO_CONTENT
 }
 
@@ -183,7 +268,7 @@ struct UploadQuery {
 }
 
 /// Summarises a multipart body: text fields verbatim, files as size plus an
-/// FNV-1a hash the page can compute too.
+/// FNV-1a hash the page can compute too, and a SHA-256 for the runner.
 async fn upload(Query(q): Query<UploadQuery>, mut multipart: Multipart) -> Response {
     let mut fields = HashMap::new();
     let mut files = Vec::new();
@@ -205,6 +290,7 @@ async fn upload(Query(q): Query<UploadQuery>, mut multipart: Multipart) -> Respo
                 "filename": filename,
                 "size": data.len(),
                 "fnv1a": fnv1a32(&data),
+                "sha256": hex::encode(Sha256::digest(&data)),
             })),
             None => {
                 fields.insert(name, String::from_utf8_lossy(&data).into_owned());

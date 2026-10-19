@@ -13,7 +13,7 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use kith_server::{Hooks, InviteOptions, KithServer, MemoryStore, Store, proxy_to_tcp};
 use tunnel_core::kith_proto::AddLink;
-use tunnel_core::{IrohConnector, Protocol};
+use tunnel_core::{IrohConnector, Probe, Protocol};
 
 use common::{
     connector, round_trip, socks_connect, spawn_dumbpipe_listener, spawn_proxy, spawn_upstream,
@@ -343,4 +343,64 @@ async fn failed_pairing_leaves_nothing_registered() {
     let err = connector.add_link(&link).await.unwrap_err();
     assert!(err.to_string().contains("unknown invite"), "{err}");
     assert!(connector.hosts().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn probe_tells_reachable_not_paired_and_unreachable() {
+    let t = TestServer::start().await;
+
+    // Not registered yet: a temporary endpoint dials, as before adding.
+    let master = rand::random();
+    let connector = Arc::new(common::connector(master));
+    assert_eq!(connector.probe(t.addr.clone()).await, Probe::NotPaired);
+    assert!(connector.hosts().is_empty());
+
+    // Paired: the probe's connection is kept for the streams that follow,
+    // and a live one answers without dialling again.
+    let host = connector.add_link(&t.invite_link().await).await.unwrap();
+    let before = t.seen.count();
+    assert_eq!(connector.probe(t.addr.clone()).await, Probe::Reachable);
+    assert_eq!(connector.probe(t.id()).await, Probe::Reachable);
+    let proxy = spawn_proxy(connector.clone()).await;
+    round_trip(proxy, &host, b"after probing").await;
+    assert_eq!(
+        t.seen.count() - before,
+        1,
+        "probe and stream share one connection"
+    );
+
+    // The same phone, not registered (e.g. removed and about to be added
+    // again without an invite): still allowed.
+    let fresh = common::connector(master);
+    assert_eq!(fresh.probe(t.addr.clone()).await, Probe::Reachable);
+
+    // Removed from the server.
+    assert!(
+        t.server
+            .remove_client(connector.client_id(t.id()))
+            .await
+            .unwrap()
+    );
+    let mut probe = Probe::Reachable;
+    for _ in 0..50 {
+        probe = connector.probe(t.id()).await;
+        if probe != Probe::Reachable {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(probe, Probe::NotPaired);
+
+    // Open mode.
+    let dumbpipe = spawn_dumbpipe_listener(spawn_upstream().await).await;
+    assert_eq!(connector.probe(dumbpipe.clone()).await, Probe::Reachable);
+    connector.add(dumbpipe.clone(), Protocol::Dumbpipe);
+    assert_eq!(connector.probe(dumbpipe.id).await, Probe::Reachable);
+
+    // Nothing to dial: no addresses and no address lookup.
+    let nowhere = SecretKey::generate().public();
+    let probe = tokio::time::timeout(Duration::from_secs(5), connector.probe(nowhere))
+        .await
+        .expect("should fail fast");
+    assert!(matches!(probe, Probe::Unreachable(_)), "{probe:?}");
 }

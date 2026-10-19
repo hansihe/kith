@@ -11,6 +11,7 @@
 const ALLOWED_PREFS = new Set([
   "dom.securecontext.allowlist",
   "security.warn_submit_secure_to_insecure",
+  "browser.fixup.fallback-to-https",
 ]);
 
 const ExtensionError = globalThis.ExtensionUtils?.ExtensionError ?? Error;

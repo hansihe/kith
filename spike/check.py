@@ -35,12 +35,18 @@ Run through the flake so every tool is pinned:
 With --ui, the runner drives the app's own UI instead of the page-check
 browser: two `tunnel serve` servers, apps added through the paste field and
 a kith://add VIEW intent, the page checks in the app window, a restart that
-must reopen the saved app without a new invite, and removal. Screenshots go
-to the out dir. (Phase 3)
+must reopen the saved app without a new invite, every web dialog answered
+through the native dialogs (/dialogs on the test app; a file upload through
+the debug build's file prompt hook), site data persisting and cleared by
+removal (/storage), the offline screen with the server stopped and its
+auto-retry once it is back, the not-paired screen after `tunnel serve
+remove` and pairing again from it, and removal. Screenshots go to the out
+dir. (Phase 3)
 """
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -134,6 +140,9 @@ class Backend:
         self.transport = transport
         self.in_app = in_app
         self.procs = []
+        # `tunnel serve` processes by name, so the UI check can stop and
+        # restart them.
+        self.servers = {}
         self.proxy = None
         self.socks_log = None
 
@@ -209,24 +218,43 @@ class Backend:
         the server's host."""
         state = self.out / f"serve-{name}"
         shutil.rmtree(state, ignore_errors=True)
-        log = self.out / f"serve-{name}.log"
-        server = subprocess.Popen(
-            ["tunnel", "serve", "--upstream", f"127.0.0.1:{self.app_port}", "--state", str(state)],
-            env={**os.environ, "RUST_LOG": "info,kith_server=debug"},
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "w"), text=True)
-        self.procs.append(server)
-        host = json.loads(server.stdout.readline())["host"]
+        host = self.run_kith_server(name)
         # The server writes its address (relay + direct addresses) once it
         # knows it; invites made before that only carry the id.
         deadline = time.time() + timeout
         while not (state / "addr").exists():
             if time.time() > deadline:
-                raise RuntimeError(f"tunnel serve wrote no address (see {log})")
+                raise RuntimeError(f"tunnel serve wrote no address (see {self.out / f'serve-{name}.log'})")
             time.sleep(0.2)
+        return self.invite(name), host
+
+    def run_kith_server(self, name):
+        """Starts `tunnel serve` on the state directory of `name` (as it
+        is: a restart keeps its key and allowed phones) and returns its
+        host. The log is appended to."""
+        state = self.out / f"serve-{name}"
+        log = self.out / f"serve-{name}.log"
+        server = subprocess.Popen(
+            ["tunnel", "serve", "--upstream", f"127.0.0.1:{self.app_port}", "--state", str(state)],
+            env={**os.environ, "RUST_LOG": "info,kith_server=debug"},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "a"), text=True)
+        self.procs.append(server)
+        self.servers[name] = server
+        return json.loads(server.stdout.readline())["host"]
+
+    def stop_kith_server(self, name):
+        """Stops `tunnel serve` for `name` (SIGTERM: it closes its
+        connections and exits)."""
+        server = self.servers.pop(name)
+        server.terminate()
+        server.wait(timeout=15)
+
+    def invite(self, name):
+        """A new one-time kith://add link for server `name`."""
         invite = subprocess.run(
-            ["tunnel", "serve", "invite", "--state", str(state), "--label", "check.py"],
+            ["tunnel", "serve", "invite", "--state", str(self.out / f"serve-{name}"), "--label", "check.py"],
             check=True, capture_output=True, text=True)
-        return invite.stdout.strip(), host
+        return invite.stdout.strip()
 
     def socks_text(self):
         """The Mac-side proxy's log."""
@@ -647,10 +675,12 @@ class Ui:
         raise RuntimeError(f"UI: {'still' if gone else 'no'} node rid={rid} text={text}"
                            f" after {timeout} s")
 
-    def tap(self, node=None, rid=None, text=None, timeout=30, long=False):
+    def tap(self, node=None, rid=None, text=None, timeout=30, long=False, fx=0.5):
+        """Taps a node, at fraction `fx` of its width (list rows: near the
+        left, clear of a picture-in-picture window at the top right)."""
         node = node or self.wait(rid, text, timeout)
         x1, y1, x2, y2 = map(int, re.findall(r"\d+", node["bounds"]))
-        x, y = (x1 + x2) // 2, (y1 + y2) // 2
+        x, y = x1 + int((x2 - x1) * fx), (y1 + y2) // 2
         if long:
             self.dev.adb("shell", "input", "swipe", str(x), str(y), str(x), str(y), "800")
         else:
@@ -660,11 +690,42 @@ class Ui:
         # `input text` takes %s for a space.
         self.dev.adb("shell", shlex.join(["input", "text", text.replace(" ", "%s")]))
 
+    def type_slowly(self, text):
+        """One key at a time: fields that check each keystroke (the time
+        input) drop keys that arrive in one batch."""
+        for ch in text:
+            self.type(ch)
+            time.sleep(0.2)
+
+    def tap_center(self):
+        """The middle of the screen: the test pages put the control to tap
+        there, filling the window (web content isn't in the UI dump)."""
+        w, h = map(int, re.search(r"(\d+)x(\d+)", self.dev.adb("shell", "wm", "size")).groups())
+        self.dev.adb("shell", "input", "tap", str(w // 2), str(h // 2))
+
+    def wait_desc(self, desc, timeout=30):
+        """A node whose content description contains `desc`."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for n in self.dump() or []:
+                if desc in n.get("content-desc", ""):
+                    return n
+            time.sleep(0.3)
+        raise RuntimeError(f"UI: no node with description {desc!r} after {timeout} s")
+
+    def focus(self):
+        return self.dev.adb("shell", "dumpsys window | grep mCurrentFocus").strip()
+
     def screenshot(self, path):
         data = subprocess.run(self.dev.prefix + ["exec-out", "screencap", "-p"],
                               check=True, capture_output=True).stdout
         path.write_bytes(data)
         print(f"  screenshot {path}")
+
+
+def without_invite(link):
+    """A kith://add link minus its one-time invite."""
+    return re.sub(r"&invite=[^&]*", "", link)
 
 
 def short_fingerprint(host):
@@ -691,6 +752,8 @@ def run_ui(args, out):
     dev.adb("shell", "pm", "clear", PACKAGE)
     dev.adb("shell", "input", "keyevent", "KEYCODE_WAKEUP")
     dev.adb("shell", "wm", "dismiss-keyguard", check=False)
+    # A screen that dims and sleeps during the long waits eats taps.
+    dev.adb("shell", "svc", "power", "stayon", "usb", check=False)
     checks, info = [], {}
 
     def step(name, ok, detail=""):
@@ -731,6 +794,317 @@ def run_ui(args, out):
             dev.adb("logcat", "-c")
         dev.adb("shell", shlex.join(["am", "start", "-W"] + (["-S"] if stop else [])
                                     + ["-n", HOME_ACTIVITY]))
+
+
+    def landing(host, path):
+        """Where the app window's / goes on the test app ("" for the
+        check page)."""
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{backend.app_port}/landing", method="POST",
+            data=json.dumps({host: path}).encode(), headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).close()
+
+    def reports(name):
+        url = f"http://127.0.0.1:{backend.app_port}/reports/{name}"
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return json.load(r)
+
+    def clear_reports(name):
+        req = urllib.request.Request(f"http://127.0.0.1:{backend.app_port}/reports/{name}",
+                                     method="DELETE")
+        urllib.request.urlopen(req, timeout=5).close()
+
+    def wait_report(name, step_name=None, count=None, timeout=60):
+        """The first report of `step_name` (or the `count`th report)."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            got = reports(name)
+            if step_name is not None:
+                for r in got:
+                    if r.get("step") == step_name:
+                        return r["value"]
+            elif len(got) >= count:
+                return got[count - 1]
+            time.sleep(0.5)
+        raise RuntimeError(f"no {name} report {step_name or count} after {timeout} s;"
+                           f" got {reports(name)}")
+
+    def wait_title(title, timeout=60):
+        if not dev.wait_for_log(rf"(?m)TITLE {re.escape(title)}\s*$", timeout):
+            raise RuntimeError(f"page never showed {title}")
+
+    def open_fresh(host):
+        """A new process and window for `host`, opened from the list (the
+        window's task would otherwise keep its page)."""
+        dev.adb("shell", "am", "force-stop", PACKAGE)
+        home(clear_log=True)
+        for _ in range(3):
+            ui.tap(rid=f"app:{host}", fx=0.2)
+            if dev.wait_for_log(rf"APP_OPEN {re.escape(host)}", 5):
+                return
+        raise RuntimeError(f"tapping {host} didn't open it")
+
+    def dialog_checks(host):
+        landing(host, "/dialogs")
+        clear_reports("dialogs")
+        open_fresh(host)
+        wait_title("dialogs:start")
+        ui.tap_center()
+
+        ui.wait(rid="prompt_alert")
+        ui.screenshot(out / "dialog-alert.png")
+        ui.tap(rid="prompt_ok")
+        ui.wait(rid="prompt_confirm")
+        ui.screenshot(out / "dialog-confirm.png")
+        ui.tap(rid="prompt_ok")
+        ui.wait(rid="prompt_text")
+        ui.tap(rid="prompt_field")
+        dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *(["KEYCODE_DEL"] * 10))
+        ui.type("Kith tester")
+        ui.wait(text="Kith tester")
+        ui.screenshot(out / "dialog-prompt.png")
+        ui.tap(rid="prompt_ok")
+
+        wait_title("dialogs:select")
+        ui.tap_center()
+        ui.wait(rid="prompt_choice")
+        ui.screenshot(out / "dialog-select.png")
+        ui.tap(rid="choice:Banana")
+
+        def pick_day(title, day, screenshot=None, next_month=False):
+            wait_title(title)
+            ui.tap_center()
+            ui.wait(rid="prompt_date")
+            if screenshot:
+                ui.screenshot(out / screenshot)
+            if next_month:
+                ui.tap(ui.wait_desc("Change to next month"))
+            ui.tap(text=day)
+            ui.tap(rid="prompt_ok")
+
+        pick_day("dialogs:date", "October 21, 2026", "dialog-date.png")
+        pick_day("dialogs:month", "November 12, 2026", next_month=True)
+        pick_day("dialogs:week", "October 28, 2026")
+
+        wait_title("dialogs:time")
+        ui.tap_center()
+        ui.wait(rid="prompt_time")
+        for _ in range(3):
+            ui.tap(ui.wait_desc("hour"))
+            # Keys sent while the keyboard is still opening get lost.
+            time.sleep(1.5)
+            dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", "KEYCODE_DEL", "KEYCODE_DEL")
+            # Two hour digits move on to the minutes.
+            ui.type_slowly("0930")
+            nodes = ui.dump()
+            if ui.find(nodes, text="09") and ui.find(nodes, text="30"):
+                break
+        ui.screenshot(out / "dialog-time.png")
+        ui.tap(rid="prompt_ok")
+
+        pick_day("dialogs:datetime", "October 22, 2026")
+        ui.wait(rid="prompt_time")
+        ui.tap(rid="prompt_ok")
+
+        wait_title("dialogs:multi")
+        ui.tap_center()
+        ui.wait(rid="prompt_choice")
+        for label in ("Red", "Green", "Blue", "Yellow"):
+            node = ui.wait(rid=f"choice:{label}")
+            if (node.get("checked") == "true") != (label in ("Green", "Blue")):
+                ui.tap(node)
+        ui.wait(rid="choice:Blue")
+        ui.screenshot(out / "dialog-multi.png")
+        ui.tap(rid="prompt_ok")
+
+        # The system picker: open it, then back out.
+        wait_title("dialogs:file-cancel")
+        ui.tap_center()
+        deadline = time.time() + 20
+        while "documentsui" not in (picker := ui.focus()) and time.time() < deadline:
+            time.sleep(0.3)
+        time.sleep(1)  # let it draw its contents
+        ui.screenshot(out / "file-picker.png")
+        dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        wait_report("dialogs", "file-cancel", timeout=20)
+
+        # The debug hook answers with a file pushed into the app's cache.
+        upload = out / "upload.txt"
+        upload.write_bytes(os.urandom(3000).hex().encode())
+        dev.adb("push", str(upload), "/data/local/tmp/kith-upload.txt")
+        dev.adb("shell", "run-as", PACKAGE, "cp", "/data/local/tmp/kith-upload.txt", "cache/kith-upload.txt")
+        dev.adb("shell", "setprop", "debug.kith.file_prompt", "kith-upload.txt")
+        try:
+            wait_title("dialogs:file")
+            ui.tap_center()
+            sent = wait_report("dialogs", "file", timeout=30)
+        finally:
+            dev.adb("shell", "setprop", "debug.kith.file_prompt", "''")
+
+        # No user action for 6 s, then window.open: the popup blocker asks.
+        wait_report("dialogs", "popup", timeout=40)
+        wait_title("dialogs:unload")
+        ui.tap_center()
+        ui.wait(rid="prompt_beforeunload")
+        ui.tap(rid="prompt_stay")
+        wait_title("dialogs:unload-again")
+        ui.tap_center()
+        ui.wait(rid="prompt_beforeunload")
+        ui.tap(rid="prompt_leave")
+        ui.wait(rid="prompt_repost")
+        ui.screenshot(out / "dialog-repost.png")
+        ui.tap(rid="prompt_resend")
+        wait_report("dialogs", "done", timeout=30)
+        dev.save_log("ui-dialogs")
+
+        got = {r["step"]: r["value"] for r in reports("dialogs")}
+        log = dev.log()
+        info["dialog_reports"] = got
+        expect = {
+            "alert": "returned", "confirm": True, "prompt": "Kith tester", "select": "banana",
+            "date": "2026-10-21", "month": "2026-11", "week": "2026-W44", "time": "09:30",
+            "datetime": "2026-10-22T09:45", "multi": ["green", "blue"],
+        }
+        for key, want in expect.items():
+            step(f"dialog: {key}", got.get(key) == want, f"got {got.get(key)!r}, expected {want!r}")
+        step("dialog: system file picker opened, cancel reported",
+             "documentsui" in picker and got.get("file-cancel") == "cancelled", picker)
+        local = hashlib.sha256(upload.read_bytes()).hexdigest()
+        files = (sent.get("upload") or {}).get("files") or [{}]
+        step("dialog: file upload (debug hook), hash verified",
+             sent.get("sha256") == local and files[0].get("sha256") == local
+             and sent.get("size") == upload.stat().st_size and "debug hook" in log,
+             f"page {sent.get('sha256', '')[:12]}, server {files[0].get('sha256', '')[:12]},"
+             f" local {local[:12]}")
+        step("dialog: popup allowed, opened in the window",
+             re.search(r"PROMPT popup \S*phase=popup same_origin=true", log) and got.get("popup") == "loaded")
+        step("dialog: before-unload (stay, then leave)",
+             got.get("unload-stay") == "stayed" and got.get("unload-leave") == "left"
+             and "PROMPT_ANSWER beforeunload stay" in log and "PROMPT_ANSWER beforeunload leave" in log)
+        posts = plain_text(backend.app_log).count("POST /dialogs?phase=repost")
+        step("dialog: repost confirmation", got.get("repost") == "resent" and posts == 2,
+             f"{posts} POSTs")
+        landing(host, "")
+
+    def storage_checks(host, link):
+        landing(host, "/storage")
+        clear_reports("storage")
+        open_fresh(host)
+        first = wait_report("storage", count=1)
+        # localStorage and cookies reach the disk a few seconds after they
+        # are set; force-stopping before that loses them.
+        written = ""
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            written = dev.adb("shell", f"run-as {PACKAGE} grep -rl {first.get('set')} files/mozilla",
+                              check=False)
+            if "cookies.sqlite" in written and "/ls/" in written:
+                break
+            time.sleep(1)
+        info["storage_written"] = written.split()
+        open_fresh(host)
+        second = wait_report("storage", count=2)
+        info["storage_visits"] = [first, second]
+        markers = ("localStorage", "cookie", "indexedDB")
+        step("storage: markers persist across visits",
+             not any(first.get("found", {}).values())
+             and all(second.get("found", {}).get(m) == first.get("set") for m in markers),
+             json.dumps(second.get("found")))
+
+        # Remove it, then add it again without an invite: the server still
+        # allows this phone (same derived identity), so the probe says so.
+        home(clear_log=True)
+        ui.tap(rid=f"menu:{host}")
+        ui.tap(rid="remove")
+        ui.tap(rid="confirm_remove")
+        if not dev.wait_for_log(rf"APP_REMOVED host={re.escape(host)}", 20):
+            raise RuntimeError("removal never finished")
+        ui.tap(rid="add_app")
+        ui.tap(rid="paste_field")
+        ui.type(without_invite(link))
+        ui.tap(rid="paste_next")
+        ui.wait(rid="confirm_dialog")
+        deadline = time.time() + 30
+        probe = ui.wait(rid="probe_result")
+        while "Checking" in probe.get("text", "") and time.time() < deadline:
+            time.sleep(0.5)
+            probe = ui.wait(rid="probe_result")
+        ui.screenshot(out / "confirm-probe.png")
+        step("add without invite: confirmation shows the probe", "answered" in probe.get("text", "")
+             and "doesn't know" not in probe.get("text", ""), probe.get("text", ""))
+        ui.tap(rid="confirm_add")
+        if not dev.wait_for_log(rf"APP_OPEN {re.escape(host)}", 30):
+            raise RuntimeError("re-added app didn't open")
+        third = wait_report("storage", count=3)
+        step("removal cleared the app's data", not any(third.get("found", {}).values()),
+             json.dumps(third.get("found")))
+        dev.save_log("ui-storage")
+
+    def settle_offline_screen():
+        """For the screenshot: wait for the countdown between attempts."""
+        try:
+            ui.wait(text="Trying again", timeout=20)
+        except RuntimeError:
+            pass
+
+    def offline_checks(host):
+        landing(host, "/storage")
+        backend.stop_kith_server("app")
+        open_fresh(host)
+        started = time.time()
+        title = ui.wait(rid="offline_title", timeout=60)
+        while "Can't reach" not in title.get("text", "") and time.time() - started < 90:
+            time.sleep(0.5)
+            title = ui.wait(rid="offline_title", timeout=60)
+        shown = time.time() - started
+        info["offline_screen_after_s"] = round(shown, 1)
+        settle_offline_screen()
+        ui.screenshot(out / "offline.png")
+        step("offline: can't-reach screen", "Can't reach" in title.get("text", ""),
+             f"{title.get('text')!r} after {shown:.0f} s")
+
+        backend.run_kith_server("app")
+        restarted = time.time()
+        recovered = dev.wait_for_log(r"OFFLINE_RECOVERED", 60)
+        took = time.time() - restarted
+        gone = recovered and ui.wait(rid="offline_screen", gone=True, timeout=10)
+        info["offline_recovered_after_s"] = round(took, 1)
+        step("offline: page loads by itself once the server is back",
+             recovered and gone and took <= 45, f"after {took:.0f} s")
+        dev.save_log("ui-offline")
+
+    def not_paired_checks(host):
+        state = out / "serve-app"
+        phones = paired_clients(state)
+        for phone in phones:
+            subprocess.run(["tunnel", "serve", "remove", "--state", str(state), phone],
+                           check=True, capture_output=True)
+        # The running server drops removed phones within its 3 s check.
+        time.sleep(4)
+        open_fresh(host)
+        started = time.time()
+        title = ui.wait(rid="offline_title", timeout=60)
+        while "isn't paired" not in title.get("text", "") and time.time() - started < 60:
+            time.sleep(0.5)
+            title = ui.wait(rid="offline_title", timeout=60)
+        settle_offline_screen()
+        ui.screenshot(out / "not-paired.png")
+        step("not paired: screen says so", "isn't paired" in title.get("text", ""),
+             f"{title.get('text')!r} after {time.time() - started:.0f} s")
+
+        # Its action: paste a new invite; pairing again reopens the window.
+        ui.tap(rid="offline_add_invite")
+        ui.tap(rid="paste_field")
+        ui.type(backend.invite("app"))
+        ui.tap(rid="paste_next")
+        ui.wait(rid="confirm_dialog")
+        ui.tap(rid="confirm_add")
+        repaired = dev.wait_for_log(r"APP_PAIRED_AGAIN", 30)
+        recovered = dev.wait_for_log(r"OFFLINE_RECOVERED", 45)
+        step("not paired: pair again from the screen", repaired and recovered
+             and len(paired_clients(state)) == 1,
+             "recovered" if recovered else "window didn't recover")
+        dev.save_log("ui-not-paired")
 
     with Backend(out, transport="paired", in_app=True) as backend:
         app_host, other_host = backend.host_list
@@ -807,7 +1181,7 @@ def run_ui(args, out):
             loads = dev.log().count(f"APP_WINDOW_LOAD {app_host}")
             dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
             ui.wait(rid=f"app:{app_host}")
-            ui.tap(rid=f"app:{app_host}")
+            ui.tap(rid=f"app:{app_host}", fx=0.2)
             ui.wait(rid=f"app:{app_host}", gone=True)
             focus = dev.adb("shell", "dumpsys window | grep mCurrentFocus")
             step("back shows the list; reopening keeps the window",
@@ -835,7 +1209,7 @@ def run_ui(args, out):
             step("restored after restart", restored and restored.group(1) == restored.group(2) == "2",
                  restored.group(0) if restored else "no APPS_RESTORED")
             before = results_count()
-            ui.tap(rid=f"app:{app_host}")
+            ui.tap(rid=f"app:{app_host}", fx=0.2)
             page = wait_for_page(app_url, before, args.timeout)
             page_checks("page checks (after restart, no invite)", page)
             ui.screenshot(out / "app-reopened.png")
@@ -847,13 +1221,26 @@ def run_ui(args, out):
             step("server: same single paired phone", len(after) == 1 and after == clients,
                  f"before {clients}, after {after}")
 
-            # 6. Remove both (menu and long-press).
+            # 6. Web dialogs, answered through the native UI.
+            dialog_checks(app_host)
+
+            # 7. Site data: it persists, and removing the app clears it.
+            storage_checks(other_host, other_link)
+
+            # 8. Offline: the server stops, then comes back.
+            offline_checks(app_host)
+
+            # 9. Not paired: the server removed this phone; pair again from
+            # the screen's action.
+            not_paired_checks(app_host)
+
+            # 10. Remove both (menu and long-press).
             home(clear_log=True)
             ui.tap(rid=f"menu:{app_host}")
             ui.tap(rid="remove")
             ui.tap(rid="confirm_remove")
             ui.wait(rid=f"app:{app_host}", gone=True)
-            ui.tap(rid=f"app:{other_host}", long=True)
+            ui.tap(rid=f"app:{other_host}", long=True, fx=0.2)
             ui.tap(rid="remove")
             ui.tap(rid="confirm_remove")
             ui.wait(rid="empty_state")
@@ -872,6 +1259,9 @@ def run_ui(args, out):
             dev.save_log("ui-failure")
             checks.append(check("UI flow", False, str(e)))
             print(f"  FAIL  {e}")
+        finally:
+            dev.adb("shell", "setprop", "debug.kith.file_prompt", "''", check=False)
+            dev.adb("shell", "svc", "power", "stayon", "false", check=False)
 
     passed = sum(c["ok"] for c in checks)
     print(f"\n{passed}/{len(checks)} UI steps passed. Logs and screenshots in {out}")

@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dialogs</title>
+  <style>
+    html, body { margin: 0; height: 100%; font: 18px system-ui, sans-serif; }
+    /* One control at a time, filling the window, so the runner can tap the
+       middle of the screen to open it. */
+    .full {
+      position: fixed; inset: 0; width: 100vw; height: 100vh; margin: 0;
+      box-sizing: border-box; font-size: 28px; border: 0; text-align: center;
+      display: flex; align-items: center; justify-content: center;
+      background: #e8eef7;
+    }
+    [hidden] { display: none !important; }
+    #status { position: fixed; left: 0; right: 0; bottom: 0; padding: 8px;
+              font-size: 14px; background: #fff8; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <!-- The steps, in order. The title says which one is waiting
+       (dialogs:<step>); the runner watches it in logcat. -->
+  <button id="start" class="full" hidden>Start: alert, confirm, prompt</button>
+  <select id="select" class="full" hidden>
+    <option value="apple" selected>Apple</option>
+    <option value="banana">Banana</option>
+    <option value="cherry">Cherry</option>
+  </select>
+  <select id="multi" class="full" multiple size="1" hidden>
+    <option value="red">Red</option>
+    <option value="green">Green</option>
+    <option value="blue">Blue</option>
+    <option value="yellow">Yellow</option>
+  </select>
+  <input id="date" class="full" type="date" value="2026-10-19" min="2026-01-01" max="2026-12-31" hidden>
+  <input id="month" class="full" type="month" value="2026-10" hidden>
+  <input id="week" class="full" type="week" value="2026-W43" hidden>
+  <input id="time" class="full" type="time" value="09:45" hidden>
+  <input id="datetime" class="full" type="datetime-local" value="2026-10-19T09:45" hidden>
+  <label id="file-cancel" class="full" for="file-input-cancel" hidden>Pick a file (then cancel)</label>
+  <input id="file-input-cancel" type="file" accept="text/plain" hidden>
+  <label id="file" class="full" for="file-input" hidden>Pick a file</label>
+  <input id="file-input" type="file" accept="text/plain,.txt" hidden>
+  <button id="unload" class="full" hidden>Leave this page (answer: stay)</button>
+  <button id="unload-again" class="full" hidden>Leave this page (answer: leave)</button>
+  <div id="status"></div>
+
+  <script type="module">
+    const params = new URLSearchParams(location.search);
+    const phase = params.get("phase") ?? "main";
+    const status = document.getElementById("status");
+
+    async function report(step, value) {
+      status.textContent = `${step}: ${JSON.stringify(value)}`;
+      await fetch("/reports/dialogs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ step, value }),
+      });
+    }
+
+    /** Shows only the control `id` and says it's waiting for a tap. */
+    function show(id) {
+      for (const el of document.querySelectorAll(".full")) el.hidden = el.id !== id;
+      document.title = `dialogs:${id}`;
+    }
+
+    const el = (id) => document.getElementById(id);
+    const once = (id, type) => new Promise((resolve) =>
+      el(id).addEventListener(type, resolve, { once: true }));
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    async function sha256(buffer) {
+      const digest = await crypto.subtle.digest("SHA-256", buffer);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    async function main() {
+      await report("loaded", { secure: window.isSecureContext });
+
+      show("start");
+      await once("start", "click");
+      alert("Hello from the dialogs page");
+      await report("alert", "returned");
+      await report("confirm", confirm("Keep going?"));
+      await report("prompt", prompt("What's your name?", "nobody"));
+
+      for (const id of ["select", "date", "month", "week", "time", "datetime"]) {
+        show(id);
+        await once(id, "change");
+        await report(id, el(id).value);
+      }
+      show("multi");
+      await once("multi", "change");
+      await report("multi", Array.from(el("multi").selectedOptions, (o) => o.value));
+
+      show("file-cancel");
+      await once("file-input-cancel", "cancel");
+      await report("file-cancel", "cancelled");
+
+      show("file");
+      await once("file-input", "change");
+      const file = el("file-input").files[0];
+      const body = new FormData();
+      body.append("note", "from the dialogs page");
+      body.append("file", file);
+      const upload = await (await fetch("/upload", { method: "POST", body })).json();
+      await report("file", {
+        name: file.name,
+        size: file.size,
+        type: file.type,
+        sha256: await sha256(await file.arrayBuffer()),
+        upload,
+      });
+
+      // Long enough after the last tap that this isn't a user action, so
+      // the popup blocker asks.
+      document.title = "dialogs:popup";
+      await sleep(6000);
+      await report("popup-open", "requested");
+      // Opens in this window (one window per app), so nothing runs after.
+      window.open("/dialogs?phase=popup", "_blank");
+    }
+
+    async function popup() {
+      await report("popup", "loaded");
+      show("unload");
+      await once("unload", "click");
+      window.addEventListener("beforeunload", (e) => e.preventDefault());
+      location.href = "/dialogs?phase=after-unload";
+      // Still here: the user chose to stay.
+      await sleep(1500);
+      await report("unload-stay", "stayed");
+      show("unload-again");
+      await once("unload-again", "click");
+      location.href = "/dialogs?phase=after-unload";
+    }
+
+    async function afterUnload() {
+      await report("unload-leave", "left");
+      // A POST page, then reload it: the browser asks before sending again.
+      const form = document.createElement("form");
+      form.method = "POST";
+      form.action = "/dialogs?phase=repost";
+      const field = document.createElement("input");
+      field.name = "data";
+      field.value = "posted once";
+      form.append(field);
+      document.body.append(form);
+      form.submit();
+    }
+
+    async function repost() {
+      const nav = performance.getEntriesByType("navigation")[0];
+      if (nav?.type === "reload") {
+        await report("repost", "resent");
+        await report("done", true);
+        document.title = "dialogs:done";
+        return;
+      }
+      document.title = "dialogs:repost";
+      await sleep(500);
+      location.reload();
+    }
+
+    const phases = { main, popup, "after-unload": afterUnload, repost };
+    phases[phase]().catch((e) => report("error", String(e)));
+  </script>
+</body>
+</html>
