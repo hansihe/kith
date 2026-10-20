@@ -3,7 +3,6 @@ Short version for non-lawyers:
 `rustix` is triple-licensed under Apache 2.0 with the LLVM Exception,
 Apache 2.0, and MIT terms.
 
-
 Longer version:
 
 Copyrights in the `rustix` project are retained by their contributors.

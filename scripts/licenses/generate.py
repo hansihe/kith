@@ -158,8 +158,11 @@ class Texts:
 
 
 def normalize(text):
+    # Runs of blank lines collapsed: a crate's copies of one licence that
+    # differ only in those (miniz_oxide's LICENSE and LICENSE-MIT.md) give
+    # the same text whichever one cargo-about picks (directory order).
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    return "\n".join(lines).strip("\n") + "\n"
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines).strip("\n")) + "\n"
 
 
 def squash(text):

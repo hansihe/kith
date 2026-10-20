@@ -3,7 +3,6 @@ Short version for non-lawyers:
 The Rust Project is dual-licensed under Apache 2.0 and MIT
 terms.
 
-
 Longer version:
 
 The Rust Project is copyright 2014, The Rust Project
@@ -16,7 +15,6 @@ license <LICENSE-MIT or http://opensource.org/licenses/MIT>,
 at your option. All files in the project carrying such
 notice may not be copied, modified, or distributed except
 according to those terms.
-
 
 The Rust Project includes packages written by third parties.
 The following third party packages are included, and carry

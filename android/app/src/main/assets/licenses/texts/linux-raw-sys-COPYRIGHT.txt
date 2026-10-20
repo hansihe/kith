@@ -3,7 +3,6 @@ Short version for non-lawyers:
 `linux-raw-sys` is triple-licensed under Apache 2.0 with the LLVM Exception,
 Apache 2.0, and MIT terms.
 
-
 Longer version:
 
 Copyrights in the `linux-raw-sys` project are retained by their contributors.

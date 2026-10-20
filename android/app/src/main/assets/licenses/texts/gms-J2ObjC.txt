@@ -550,7 +550,6 @@ consider it more useful to permit linking proprietary applications with the
 library.  If this is what you want to do, use the GNU Library General Public
 License instead of this License.
 
-
 "CLASSPATH" EXCEPTION TO THE GPL
 
 Certain source files distributed by Oracle America and/or its affiliates are
@@ -934,7 +933,6 @@ Except as contained in this notice, the name of a copyright holder
 shall not be used in advertising or otherwise to promote the sale, use
 or other dealings in this Software without prior written authorization
 of the copyright holder.
-
 
 All trademarks and registered trademarks mentioned herein are the
 property of their respective owners.

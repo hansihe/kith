@@ -552,7 +552,6 @@ consider it more useful to permit linking proprietary applications with the
 library.  If this is what you want to do, use the GNU Library General Public
 License instead of this License.
 
-
 "CLASSPATH" EXCEPTION TO THE GPL
 
 Certain source files distributed by Oracle America and/or its affiliates are
@@ -936,7 +935,6 @@ Except as contained in this notice, the name of a copyright holder
 shall not be used in advertising or otherwise to promote the sale, use
 or other dealings in this Software without prior written authorization
 of the copyright holder.
-
 
 All trademarks and registered trademarks mentioned herein are the
 property of their respective owners.
@@ -1452,8 +1450,6 @@ in any resulting litigation.
 
 File: jre_emul/android/platform/external/icu/android_icu4j/src/main/tests/android/icu/dev/test/stringprep/PunycodeReference.java
 
-
-
 Copyright (C) 2003-2007, International Business Machines Corporation and    *
 others. All Rights Reserved.                                                *
 
@@ -1493,7 +1489,6 @@ warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 [1] http://www.w3.org/Consortium/Legal/2002/copyright-software-20021231
 
-
 W3C SOFTWARE NOTICE AND LICENSE
 
 This work (and included software, documentation such as READMEs, or other related items) is being provided by the copyright holders under the following license.
@@ -1523,7 +1518,6 @@ Notes
 This version: http://www.w3.org/Consortium/Legal/2002/copyright-software-20021231
 
 This formulation of W3C's notice and license became active on December 31 2002. This version removes the copyright ownership notice such that this license can be used with materials other than those owned by the W3C, reflects that ERCIM is now a host of the W3C, includes references to this specific dated version of the license, and removes the ambiguous grant of "use". Otherwise, this version is the same as the previous version and is written so as to preserve the Free Software Foundation's assessment of GPL compatibility and OSI's certification under the Open Source Definition.
-
 
 ----
 
