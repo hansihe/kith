@@ -154,8 +154,10 @@ nix develop .#android -c scripts/check-reproducible.sh [<commit>]
 ```
 
 which builds the commit twice, from clones at different paths with different
-`CARGO_HOME`s and target dirs, and compares the APKs (CI runs it on every push
-to `main`). If they differ, `nix run nixpkgs#diffoscope -- e2e/out/reproducible/a.apk
+`CARGO_HOME`s and target dirs, and compares the APKs. With `--against <apk>`
+it builds only the second clone and compares with an APK already built from
+that commit: CI does that on every push to `main`, against its release build.
+If they differ, `nix run nixpkgs#diffoscope -- e2e/out/reproducible/a.apk
 e2e/out/reproducible/b.apk` shows where.
 
 To check a published APK against the source, build the tag's commit, then

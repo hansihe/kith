@@ -16,6 +16,7 @@ nix develop            # or `direnv allow` (.envrc uses the flake)
 |---|---|---|
 | `default` | everything below, plus cargo-about, geckodriver, dumbpipe, Python with Selenium, curl, websocat, nixfmt; `$FIREFOX` points at Firefox | day-to-day work |
 | `android` | what the app's build needs: Rust, cargo-ndk, Android SDK and NDK, JDK 21, git | CI, `scripts/check-reproducible.sh` |
+| `rust` | the Rust toolchain alone | CI's `cargo fmt` and `cargo clippy` |
 | `licenses` | `android` plus cargo-about, Python and the SPDX licence texts | `scripts/update-licenses.sh` |
 
 Run a command in a shell without entering it:

@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Checks that the release APK is reproducible: builds the unsigned release APK
 # of one commit twice, from two clones at different paths, with different
-# CARGO_HOMEs and target dirs, and compares the two byte for byte.
+# CARGO_HOMEs and target dirs, and compares the two byte for byte. With
+# --against, one of the two is an APK built already (CI's, from the checkout
+# itself), and only the second clone is built.
 #
-#   scripts/check-reproducible.sh [<commit>]    # default HEAD
+#   scripts/check-reproducible.sh [<commit>]                  # default HEAD
+#   scripts/check-reproducible.sh --against <apk> [<commit>]  # <apk> of <commit>
 #
 # Needs the Android build tools (the dev shell, `nix develop .#android`, or
 # docs/releasing.md's list) and network for the second CARGO_HOME. Only
@@ -13,12 +16,19 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+against=
+if [ "${1:-}" = --against ]; then
+    against=${2:?--against needs an APK}
+    shift 2
+fi
 commit=$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")
 out=${OUT:-$repo/e2e/out/reproducible}
 # Without symlinks (/tmp on macOS): askama's derive can't find its config
 # through a non-canonical CARGO_HOME.
 work=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/kith-repro.XXXXXX")" && pwd -P)
 trap 'rm -rf "$work"' EXIT
+# Copied now: it could be in $out.
+[ -z "$against" ] || cp "$against" "$work/a.apk"
 
 # Unsigned builds, whatever the caller's environment says.
 unset KITH_KEYSTORE KITH_KEYSTORE_PASSWORD KITH_KEY_ALIAS KITH_KEY_PASSWORD
@@ -37,7 +47,12 @@ build() {
 
 rm -rf "$out"
 mkdir -p "$out"
-build a "$work/a/kith"
+if [ -n "$against" ]; then
+    echo "== a: $against"
+    cp "$work/a.apk" "$out/a.apk"
+else
+    build a "$work/a/kith"
+fi
 build b "$work/second/checkout/of/kith" \
     CARGO_HOME="$work/cargo-home" CARGO_TARGET_DIR="$work/target"
 

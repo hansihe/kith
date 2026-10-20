@@ -231,6 +231,10 @@
           # Just what the app's build needs (CI, scripts/check-reproducible.sh).
           android = pkgs.mkShell (androidEnv // { packages = androidPackages; });
 
+          # The toolchain alone, for host cargo (CI's fmt and clippy): a far
+          # smaller closure to cache than the Android SDK's.
+          rust = pkgs.mkShell { packages = [ rustToolchain ]; };
+
           # The app's build plus what scripts/update-licenses.sh needs (CI).
           licenses = pkgs.mkShell (
             androidEnv // licenseEnv // { packages = androidPackages ++ licensePackages; }

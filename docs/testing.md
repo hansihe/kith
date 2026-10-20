@@ -11,8 +11,9 @@
 | Licence notices up to date | `nix develop .#licenses -c scripts/update-licenses.sh`, then `git status` | a few minutes |
 
 CI runs the Rust checks, `desktop-check`, a release build and the licence
-check on every push and pull request, and the reproducibility check on
-pushes to `main` ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
+check on every push and pull request, and on pushes to `main` a second build
+to compare the release build with
+([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
 The device checks need a phone or the emulator, so they run by hand.
 
 ## End-to-end checks
@@ -158,7 +159,8 @@ nix develop .#android -c scripts/check-reproducible.sh [<commit>]
 
 Builds the unsigned release APK of a commit twice, from clones at different
 paths with different `CARGO_HOME`s and target dirs, and compares them byte
-for byte. See [releasing.md](releasing.md#reproducible-builds), also for
+for byte. `--against <apk>` compares an APK built already with one build of
+the commit (CI's way). See [releasing.md](releasing.md#reproducible-builds), also for
 checking a published APK.
 
 ## Licence notices
