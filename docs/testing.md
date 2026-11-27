@@ -49,6 +49,7 @@ the host and the device need internet.
 | 10a–10c | 17 kinds of request to the other app are refused, the same to the page's own app go through, and none from a page outside `.alt` arrive |
 | 11 | `window.kith` reports the connection |
 | 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
+| 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (desktop only for now) |
 
 On a device, two more: the built-in extension is installed, and it set the
 prefs through its experiment API.

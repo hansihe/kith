@@ -63,7 +63,7 @@ class TestBrowserActivity : Activity() {
     }
 
     private suspend fun start(launch: LaunchConfig) {
-        val hosts = addLinks(launch.links) ?: return
+        val hosts = addLinks(launch.links, launch.backend) ?: return
         // Fail-closed test: load straight away.
         if (!launch.skipConfig) {
             withTimeoutOrNull(60.seconds) { Engine.awaitHosts(hosts) }
@@ -72,12 +72,17 @@ class TestBrowserActivity : Activity() {
         session.loadUri(launch.url)
     }
 
-    /** Adds [links] to the in-app tunnel; null if it isn't running. */
-    private suspend fun addLinks(links: List<String>): List<String>? = try {
+    /**
+     * Adds [links] (and [backend]) to the in-app tunnel; returns every host
+     * added, or null if the tunnel isn't running.
+     */
+    private suspend fun addLinks(links: List<String>, backend: Pair<String, String>?): List<String>? = try {
         val added = addUnsaved(links)
+        val backendHost = backend?.let { (app, link) -> addUnsavedBackend(app, link) }
         val proxy = Kith.tunnel().proxyConfig()
         Log.i(TAG, "TUNNEL_READY port=${proxy.port} hosts=[${added.joinToString(",")}]")
-        added
+        backendHost?.let { Log.i(TAG, "BACKEND_READY host=$it") }
+        added + listOfNotNull(backendHost)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
@@ -107,6 +112,19 @@ class TestBrowserActivity : Activity() {
         }
         Kith.pushConfig()
         return hosts
+    }
+
+    /** Adds [link] as an unsaved backend of [appHost]; its host, or null if that failed. */
+    private suspend fun addUnsavedBackend(appHost: String, link: String): String? = try {
+        val host = Kith.tunnel().addBackend(appHost, link)
+        Kith.addUnsavedBackend(appHost, host)
+        Kith.pushConfig()
+        host
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e(TAG, "TUNNEL_ADD_FAILED backend ${e::class.simpleName}: ${e.message}")
+        null
     }
 
     /**

@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
 use tunnel_core::kith_proto::AddLink;
-use tunnel_core::{Credentials, IrohConnector, SocksServer, id_from_host};
+use tunnel_core::{Credentials, IrohConnector, SocksServer, TargetId, id_from_host};
 
 #[derive(Parser)]
 #[command(name = "kith", about = "Kith tunnel tools")]
@@ -40,8 +40,14 @@ enum Command {
         /// (the server picks paired or open mode, e.g. for `dumbpipe
         /// listen-tcp`). Repeatable; hostnames are printed in argument
         /// order.
-        #[arg(long, required = true, value_parser = parse_link)]
+        #[arg(long, required_unless_present = "backend", value_parser = parse_link)]
         add: Vec<AddLink>,
+        /// Add the server behind LINK (as for --add) as a backend of the
+        /// app APP (its endpoint id or `<id>.alt` hostname), reached at
+        /// `<backend id>.<app id>.alt` with this phone's identity for that
+        /// pair. Repeatable; hostnames are printed after those of --add.
+        #[arg(long, num_args = 2, value_names = ["APP", "LINK"])]
+        backend: Vec<String>,
         /// File with this phone's 32-byte master secret (hex), created if
         /// missing. Per-server identities derive from it, so pairings only
         /// survive a restart with the same file.
@@ -205,9 +211,28 @@ async fn main() -> anyhow::Result<()> {
         Command::Socks {
             listen,
             add,
+            backend,
             identity,
             data_dir,
-        } => socks(listen, add, IrohOptions { identity, data_dir }).await,
+        } => {
+            let backends = backend
+                .chunks(2)
+                .map(|pair| {
+                    let app = parse_endpoint(&pair[0])
+                        .map_err(|e| anyhow::anyhow!("backend app {:?}: {e}", pair[0]))?
+                        .id;
+                    let link = parse_link(&pair[1])
+                        .map_err(|e| anyhow::anyhow!("backend link {:?}: {e}", pair[1]))?;
+                    anyhow::ensure!(
+                        link.addr().id != app,
+                        "{} can't be a backend of itself",
+                        app.fmt_short()
+                    );
+                    Ok((app, link))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            socks(listen, add, backends, IrohOptions { identity, data_dir }).await
+        }
         Command::Serve(Serve {
             command: None,
             upstream: Some(upstream),
@@ -246,9 +271,13 @@ struct IrohOptions {
 async fn socks(
     listen: SocketAddr,
     links: Vec<AddLink>,
+    backends: Vec<(EndpointId, AddLink)>,
     options: IrohOptions,
 ) -> anyhow::Result<()> {
-    let pairs = links.iter().any(|l| l.invite.is_some());
+    let pairs = links
+        .iter()
+        .chain(backends.iter().map(|(_, l)| l))
+        .any(|l| l.invite.is_some());
     let master = match &options.identity {
         Some(path) => {
             load_or_create_identity(path).with_context(|| format!("identity {}", path.display()))?
@@ -277,6 +306,15 @@ async fn socks(
             .await
             .with_context(|| format!("adding {}", id.fmt_short()))?;
         info!(%host, me = %connector.client_id(id), "app added");
+        hosts.push(host);
+    }
+    for (app, link) in backends {
+        let target = TargetId::backend(app, link.addr().id);
+        let host = connector
+            .add_backend_link(app, &link)
+            .await
+            .with_context(|| format!("adding backend {target}"))?;
+        info!(%host, me = %connector.client_id(target), "backend added");
         hosts.push(host);
     }
     let creds = Credentials::random();

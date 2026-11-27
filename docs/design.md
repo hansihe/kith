@@ -191,8 +191,10 @@ messaging.
   `.alt` must never fall through to a direct connection.
 - **Cross-app refusal.** The tunnel attaches the phone's identity for an app
   to every stream to it, so only that app's own pages may send it requests.
-  A request to `<X>.alt` goes out only if its top-level document is on
-  `<X>.alt` (for workers and service workers, their own origin). Top-level
+  An app is one site: `<X>.alt` and its backends `<B>.<X>.alt`. A request to
+  either goes out only if its top-level document is on that site (for
+  workers and service workers, their own origin). Backend hosts are never
+  documents: not top level, not in frames. Top-level
   loads are allowed unless another page started them; requests without a
   document only from Gecko itself (the app's manifest and icon fetches).
   Requests from another app's pages, its frames or workers, or a page
@@ -201,11 +203,15 @@ messaging.
   requests to the dead proxy (in GeckoView 158 the proxy filter alone missed
   some redirects that a service worker passed on). App windows also refuse
   to show another app in a frame.
-- **`window.kith`.** The app pushes every app's connection state. For each
-  host, a `contentScripts.register` entry carries the current state into a
-  `document_start` content script (`page.js`) that builds `window.kith` in
-  the page's compartment; live updates arrive over a port. See
-  [web-apps.md](web-apps.md).
+- **`window.kith`.** The app pushes every host's connection state and each
+  app's backends. For each app's origin, a `contentScripts.register` entry
+  carries the app's current view (its own connection and its backends) into
+  a `document_start` content script (`page.js`) that builds `window.kith` in
+  the page's compartment; live updates arrive over a port.
+  `kith.addBackend(link)` goes from the page through the background script
+  to the app, which asks the user in the app's window (only while it is
+  visible, one request per app at a time) and answers after the new
+  backend's state has gone out. See [web-apps.md](web-apps.md).
 - **Prefs.** GeckoView has no API for arbitrary prefs, so a privileged
   experiment API (`kithPrefs`, allowed for built-in extensions only) sets
   the prefs below. It accepts only those four names.

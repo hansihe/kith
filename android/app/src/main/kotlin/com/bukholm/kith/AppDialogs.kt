@@ -33,8 +33,8 @@ import kotlinx.coroutines.launch
 /*
  * An app's menu items and dialogs, shared by the list (long-press and ⋮),
  * the app window's bar menu and its connection sheet: Connection, App
- * info, Show navigation bar, Add to home screen, Clear data, Remove. The
- * window adds Reload itself.
+ * info, Servers (its backends), Show navigation bar, Add to home screen,
+ * Clear data, Remove. The window adds Reload itself.
  */
 
 /** A dialog about one app (by host: it shows the app as it is now). */
@@ -42,6 +42,8 @@ sealed interface AppDialog {
     val host: String
 
     data class Info(override val host: String) : AppDialog
+    data class Backends(override val host: String) : AppDialog
+    data class AddBackend(override val host: String) : AppDialog
     data class ClearData(override val host: String) : AppDialog
     data class Remove(override val host: String) : AppDialog
 }
@@ -72,6 +74,14 @@ fun AppMenuItems(app: SavedApp, close: () -> Unit, show: (AppDialog) -> Unit, on
             show(AppDialog.Info(app.host))
         },
         modifier = Modifier.testTag("menu_info"),
+    )
+    DropdownMenuItem(
+        text = { Text("Servers") },
+        onClick = {
+            close()
+            show(AppDialog.Backends(app.host))
+        },
+        modifier = Modifier.testTag("menu_backends"),
     )
     val bar = app.barShown
     DropdownMenuItem(
@@ -114,11 +124,17 @@ fun AppMenuItems(app: SavedApp, close: () -> Unit, show: (AppDialog) -> Unit, on
 }
 
 /**
- * Shows [dialog], if any. [onCleared] runs once the app's data is cleared
- * (e.g. the window reloads). Dismisses itself if the app is gone.
+ * Shows [dialog], if any; [show] switches to another one. [onCleared] runs
+ * once the app's data is cleared (e.g. the window reloads). Dismisses
+ * itself if the app is gone.
  */
 @Composable
-fun AppDialogHost(dialog: AppDialog?, dismiss: () -> Unit, onCleared: () -> Unit = {}) {
+fun AppDialogHost(
+    dialog: AppDialog?,
+    dismiss: () -> Unit,
+    show: (AppDialog) -> Unit,
+    onCleared: () -> Unit = {},
+) {
     // Here, not in the dialog: clearing outlives the dialog.
     val scope = rememberCoroutineScope()
     if (dialog == null) return
@@ -130,6 +146,8 @@ fun AppDialogHost(dialog: AppDialog?, dismiss: () -> Unit, onCleared: () -> Unit
     }
     when (dialog) {
         is AppDialog.Info -> AppInfoDialog(app, dismiss)
+        is AppDialog.Backends -> BackendsDialog(app, dismiss, add = { show(AppDialog.AddBackend(app.host)) })
+        is AppDialog.AddBackend -> AddBackendDialog(app, dismiss, done = { show(AppDialog.Backends(app.host)) })
         is AppDialog.ClearData -> ClearDataDialog(app, dismiss) {
             scope.launch {
                 Kith.clearData(app.host)

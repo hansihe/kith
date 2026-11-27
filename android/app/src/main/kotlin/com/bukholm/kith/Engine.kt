@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -37,8 +38,9 @@ data class ProxyConfig(val port: Int, val username: String, val password: String
  * it at once if the extension is connected, else as soon as it says
  * `ready`. Every window shares this, so a change made from one (adding or
  * removing an app) reaches all of them. Likewise [setStates] passes on
- * every app's connection state, which the extension shows the app's pages
- * as `window.kith` (web/kith.d.ts).
+ * every host's connection state and every app's backends, which the
+ * extension shows the app's pages as `window.kith` (web/kith.d.ts); a
+ * page's `kith.addBackend` comes back to [Kith.backendRequested].
  *
  * Main thread only (GeckoView calls the delegates there).
  */
@@ -117,14 +119,47 @@ object Engine {
     }
 
     /**
-     * Every app's connection state, by host, for the pages' `window.kith`.
-     * The full map each time: hosts that are missing are gone.
+     * Every host's connection state (apps' own servers and backends), and
+     * every app's backends, by app host, for the pages' `window.kith`. The
+     * full maps each time: hosts that are missing are gone.
      */
-    fun setStates(states: Map<String, ServerState>) {
+    fun setStates(states: Map<String, ServerState>, backends: Map<String, List<SavedBackend>>) {
         val json = JSONObject()
         for ((host, state) in states) json.put(host, pageState(state))
-        this.states = JSONObject().put("type", "states").put("states", json)
+        val lists = JSONObject()
+        for ((app, list) in backends) {
+            if (list.isEmpty()) continue
+            lists.put(
+                app,
+                JSONArray(
+                    list.map {
+                        JSONObject().put("host", it.host).put("name", it.name ?: JSONObject.NULL)
+                    },
+                ),
+            )
+        }
+        this.states = JSONObject().put("type", "states").put("states", json).put("backends", lists)
         port?.let { port -> this.states?.let { port.postMessage(it) } }
+    }
+
+    /**
+     * Answers a page's `kith.addBackend` ([Kith.backendRequested]):
+     * [result] is "added" (with the backend's [host]), "cancelled" or
+     * "error" (with [error]). Call after [setStates] has the new backend.
+     */
+    fun backendResult(requestId: Long, result: String, host: String? = null, error: String? = null) {
+        val msg = JSONObject()
+            .put("type", "addBackendResult")
+            .put("requestId", requestId)
+            .put("result", result)
+        host?.let { msg.put("host", it) }
+        error?.let { msg.put("error", it) }
+        val port = port
+        if (port == null) {
+            Log.w(TAG, "no extension port for the addBackend answer $requestId")
+            return
+        }
+        port.postMessage(msg)
     }
 
     private fun send(port: WebExtension.Port) {
@@ -144,6 +179,12 @@ object Engine {
                             send(port)
                         }
                         "configured" -> onConfigured(msg)
+                        "addBackend" -> {
+                            val app = msg.optString("app")
+                            val link = msg.optString("link")
+                            val id = msg.optLong("requestId", -1)
+                            if (id >= 0 && app.isNotEmpty()) Kith.backendRequested(id, app, link)
+                        }
                     }
                 }
 

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -114,6 +115,12 @@ class AppActivity : ComponentActivity() {
     private var painted by mutableStateOf(false)
     /** A dialog from the bar's menu or the sheet. */
     private var dialog by mutableStateOf<AppDialog?>(null)
+
+    /** A page's request to add a backend, while its dialog shows. */
+    private var backendRequest by mutableStateOf<Kith.BackendRequest?>(null)
+
+    /** Whether [Kith.windowVisible] was told this window is visible. */
+    private var toldVisible = false
     /** The connection sheet is open. */
     private var sheet by mutableStateOf(false)
 
@@ -248,7 +255,13 @@ class AppActivity : ComponentActivity() {
                     )
                 }
                 prompts.Dialogs()
-                AppDialogHost(dialog, dismiss = { dialog = null }, onCleared = { reload("cleared") })
+                AppDialogHost(dialog, dismiss = { dialog = null }, show = { dialog = it }, onCleared = { reload("cleared") })
+                // A page's kith.addBackend: shown until answered, also after
+                // Kith takes it off its waiting list.
+                val requests by Kith.backendRequests.collectAsStateWithLifecycle()
+                val waiting = requests[host]
+                LaunchedEffect(waiting) { if (waiting != null) backendRequest = waiting }
+                backendRequest?.let { BackendRequestDialog(app, it, done = { backendRequest = null }) }
             }
         }
 
@@ -437,6 +450,10 @@ class AppActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (!::recovery.isInitialized) return
+        if (!toldVisible) {
+            Kith.windowVisible(host, true)
+            toldVisible = true
+        }
         recovery.foreground = true
         if (reviveOnStart) revive()
         if (startedOnce) {
@@ -451,6 +468,10 @@ class AppActivity : ComponentActivity() {
 
     override fun onStop() {
         if (::recovery.isInitialized) recovery.foreground = false
+        if (toldVisible) {
+            Kith.windowVisible(host, false)
+            toldVisible = false
+        }
         super.onStop()
     }
 
@@ -573,7 +594,12 @@ class AppActivity : ComponentActivity() {
 
     /** A link off the app's origin. */
     private fun leave(uri: Uri) {
-        val other = uri.host?.lowercase()
+        val other = uri.host?.lowercase()?.removeSuffix(".")
+        if (other != null && other.endsWith(".alt") && other.count { it == '.' } > 1) {
+            // An app's backend (<backend>.<app>.alt): never a page.
+            Log.w(TAG, "LEAVE_BLOCKED backend host")
+            return
+        }
         if (other != null && other.endsWith(".alt") && uri.scheme != "http") {
             // Only reachable through the tunnel, as http: never hand these
             // to another browser.

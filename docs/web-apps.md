@@ -173,6 +173,34 @@ Rules, since the manifest comes from the server:
 - Gecko doesn't pass `display_override` on; Kith reads it with its own
   fetch, so a change to it alone shows after Kith restarts.
 
+## Other servers: backends
+
+An app can talk to other iroh servers besides its own, which the user adds
+to that app: from the app's menu (Servers), or when a page calls
+`kith.addBackend(link)` and the user allows it in Kith's own dialog. Each
+is at `http://<backend id>.<app id>.alt`, with an identity of the phone
+used only for that app and server. See
+[apps-and-backends.md](apps-and-backends.md) for the model.
+
+```js
+const backend = await window.kith.addBackend("kith://add?ticket=…&invite=…");
+// null if the user said no
+for (const b of window.kith.backends) {
+  const notes = await fetch(`${b.url}/api/notes`, { credentials: "include" });
+}
+window.kith.addEventListener("backendschange", () => render(window.kith.backends));
+```
+
+- Requests to a backend are cross-origin (same site): it must answer with
+  `Access-Control-Allow-Origin: http://<app id>.alt` (plus
+  `Access-Control-Allow-Credentials: true` for cookies) and handle
+  preflights. A backend embedding `kith-server` learns the calling app from
+  `ClientInfo::from`; `Host` is `<backend id>.<app id>.alt`.
+- A backend can't be loaded as a page or in a frame.
+- Each backend has a `connection` like the app's own (`kith.d.ts`).
+- A backend can set cookies for the app's whole site. Use `__Host-`
+  cookies, or none, if your app adds backends you don't control.
+
 ## Links that leave the app
 
 Top-level navigations off your origin never happen inside the window:
@@ -187,7 +215,8 @@ Top-level navigations off your origin never happen inside the window:
   similar) are dropped.
 - `target="_blank"` links and `window.open` to your own origin load in the
   same window: there is one window per app.
-- Frames may show other sites, but never another `.alt` app.
+- Frames may show other sites, but never another `.alt` app or a backend.
+- A link to one of the app's backends is dropped.
 
 ## Browser features
 

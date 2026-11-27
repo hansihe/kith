@@ -141,6 +141,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/img.png", get(image))
         .route("/sw-ping", get(|| async { "from-network" }))
         .route("/whoami", get(whoami))
+        .route(
+            "/backend-whoami",
+            get(backend_whoami).options(backend_whoami),
+        )
         .route("/echo", post(echo).put(echo))
         .route("/upload", post(upload))
         .route("/ws", get(ws))
@@ -420,6 +424,44 @@ async fn whoami(headers: HeaderMap) -> impl IntoResponse {
         [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")],
         Json(json!({ "host": host_of(&headers) })),
     )
+}
+
+/// Check 13: what a backend answers its app's page, cross-origin. Allows
+/// the requesting origin with credentials (as a backend that serves that
+/// app would), and answers preflights.
+async fn backend_whoami(headers: HeaderMap, method: axum::http::Method) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let cors = [
+        (
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_str(&origin).unwrap_or(HeaderValue::from_static("null")),
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("x-kith-check"),
+        ),
+        (header::VARY, HeaderValue::from_static("Origin")),
+    ];
+    if method == axum::http::Method::OPTIONS {
+        return (StatusCode::NO_CONTENT, cors).into_response();
+    }
+    let check = headers
+        .get("x-kith-check")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    (
+        cors,
+        Json(json!({ "host": host_of(&headers), "origin": origin, "check": check })),
+    )
+        .into_response()
 }
 
 /// Returns the request body unchanged, with the same content type.

@@ -1,8 +1,9 @@
 # Proposal: apps, backends and app sources
 
-Status: proposal, nothing built yet. Where this disagrees with
-[design.md](design.md) or [protocol.md](protocol.md), those describe what
-exists today.
+Status: backends for iroh apps are built (step 1 of the
+[order of work](#order-of-work)); signed apps and local bundles are a
+proposal. Where this disagrees with [design.md](design.md) or
+[protocol.md](protocol.md), those describe what exists today.
 
 Today an app is one iroh server: its pages are loaded from it at
 `http://<endpoint id>.alt` and talk only to it. This proposal splits that

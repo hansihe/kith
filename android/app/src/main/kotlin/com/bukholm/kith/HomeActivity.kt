@@ -166,7 +166,7 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
         is Step.Confirm -> ConfirmDialog(step, model)
         null -> {}
     }
-    AppDialogHost(model.dialog, dismiss = { model.dialog = null })
+    AppDialogHost(model.dialog, dismiss = { model.dialog = null }, show = { model.dialog = it })
 }
 
 /** The list's own menu (⋮ in the bar): About Kith. */

@@ -133,7 +133,7 @@ object Kith {
     private fun stateChanged(host: String, state: ServerState) {
         val before = _states.value[host]
         _states.value += host to state
-        Engine.setStates(_states.value)
+        pushStates()
         if (before == null || before.connection.label() != state.connection.label()) {
             Log.i(TAG, "STATE host=$host ${state.connection.label()}")
         }
@@ -183,24 +183,56 @@ object Kith {
         }
     }
 
-    /** Re-adds saved apps (no invites, so nothing is dialled yet). */
+    /** Re-adds saved apps and their backends (no invites, so nothing is dialled yet). */
     private suspend fun restore(tunnel: Tunnel, saved: List<SavedApp>) {
+        // Host to how to add it.
+        val adds: List<Pair<String, suspend () -> Unit>> = saved.flatMap { app ->
+            listOf<Pair<String, suspend () -> Unit>>(app.host to { tunnel.addLink(app.link) }) +
+                app.backends.map { backend -> backend.host to { tunnel.addBackend(app.host, backend.link) } }
+        }
         val failed = coroutineScope {
-            saved.map { app ->
+            adds.map { (host, add) ->
                 async {
                     try {
-                        tunnel.addLink(app.link)
+                        add()
                         null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.e(TAG, "RESTORE_FAILED ${app.host}: $e")
-                        app.host
+                        Log.e(TAG, "RESTORE_FAILED $host: $e")
+                        host
                     }
                 }
             }.awaitAll().filterNotNull()
         }
-        Log.i(TAG, "APPS_RESTORED ${saved.size - failed.size}/${saved.size}")
+        Log.i(TAG, "APPS_RESTORED ${adds.size - failed.size}/${adds.size}")
+    }
+
+    /**
+     * Sends the extension every host's state and every app's backends, for
+     * the pages' `window.kith`.
+     */
+    private fun pushStates() {
+        val saved = apps.value.orEmpty().associate { it.host to it.backends }
+        val backends = (saved.keys + unsavedBackends.keys).associateWith { host ->
+            saved[host].orEmpty() + unsavedBackends[host].orEmpty()
+        }
+        Engine.setStates(_states.value, backends)
+    }
+
+    /** Backends the debug test browser added without saving, by app host. */
+    private val unsavedBackends = mutableMapOf<String, List<SavedBackend>>()
+
+    /**
+     * For the debug test browser: lists [host], already added to the
+     * tunnel, as a backend of [appHost] on its pages' `kith.backends`,
+     * without saving it.
+     */
+    @MainThread
+    internal fun addUnsavedBackend(appHost: String, host: String) {
+        val backend = SavedBackend(host, link = "", name = null, added = System.currentTimeMillis())
+        unsavedBackends[appHost] = unsavedBackends[appHost].orEmpty().filter { it.host != host } + backend
+        pushStates()
     }
 
     /**
@@ -299,9 +331,9 @@ object Kith {
     }
 
     /**
-     * Removes an app: from the tunnel, the list and the extension's
-     * allowlist, and clears its origin's data (cookies, storage, cache,
-     * service workers).
+     * Removes an app with its backends: from the tunnel, the list and the
+     * extension's allowlist, and clears their origins' data (cookies,
+     * storage, cache, service workers).
      */
     fun remove(host: String) {
         scope.launch {
@@ -316,6 +348,7 @@ object Kith {
     }
 
     private suspend fun removeNow(host: String) {
+        val backends = find(host)?.backends.orEmpty().map { it.host }
         changes.withLock {
             val list = apps.value.orEmpty().filter { it.host != host }
             withContext(Dispatchers.IO) { store.save(list) }
@@ -323,16 +356,24 @@ object Kith {
         }
         fetching.remove(host)?.cancel()
         refreshed.remove(host)
-        _states.value -= host
-        Engine.setStates(_states.value)
+        _states.value -= (backends + host).toSet()
+        pushStates()
         unsavedSeen.remove(host)
         try {
             withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }
         } catch (e: Exception) {
             Log.e(TAG, "SHORTCUT_FAILED $host: $e")
         }
-        tunnel().remove(host)
+        tunnel().removeApp(host)
         pushConfig()
+        for (origin in backends + host) clearOrigin(origin)
+        // An icon download in progress deletes its file itself once it finds the app gone.
+        withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
+        Log.i(TAG, "APP_REMOVED host=$host")
+    }
+
+    /** Clears [host]'s data, logging a failure. */
+    private suspend fun clearOrigin(host: String) {
         try {
             Engine.runtime(context).storageController
                 .clearDataFromHost(host, StorageController.ClearFlags.ALL)
@@ -340,9 +381,145 @@ object Kith {
         } catch (e: Exception) {
             Log.e(TAG, "clearing data of $host failed: $e")
         }
-        // An icon download in progress deletes its file itself once it finds the app gone.
-        withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
-        Log.i(TAG, "APP_REMOVED host=$host")
+    }
+
+    /**
+     * Adds the server behind [link] as a backend of the app at [appHost]
+     * (pairing with the phone's identity for that pair if the link has an
+     * invite) and saves it, as [name] if given. A server that is a backend
+     * of the app already is returned as is, after pairing again if the
+     * link has an invite. The app's pages see it on `kith.backends` once
+     * this returns.
+     *
+     * @throws TunnelException with the reason adding failed (also for the
+     *   app's own server, or an app that isn't on the list).
+     */
+    suspend fun addBackend(appHost: String, link: String, name: String?): SavedBackend =
+        scope.async { addBackendNow(appHost, link, name) }.await()
+
+    private suspend fun addBackendNow(appHost: String, link: String, name: String?): SavedBackend {
+        apps.first { it != null }
+        val app = find(appHost) ?: throw TunnelException.Other("$appHost isn't on the list")
+        val info = uniffi.tunnel_ffi.inspectLink(link)
+        // Registers it in the tunnel (and pairs) before anything is saved.
+        val host = tunnel().addBackend(appHost, link)
+        app.backends.find { it.host == host }?.let { saved ->
+            Log.i(TAG, "BACKEND_PAIRED_AGAIN host=$host")
+            return saved
+        }
+        val backend = SavedBackend(
+            host = host,
+            link = info.savedLink,
+            name = name?.trim()?.ifEmpty { null },
+            added = System.currentTimeMillis(),
+        )
+        val (_, after) = update(appHost) { it.copy(backends = it.backends.filter { b -> b.host != host } + backend) }
+            ?: run {
+                // The app was removed meanwhile.
+                tunnel().remove(host)
+                throw TunnelException.Other("$appHost isn't on the list")
+            }
+        Log.i(TAG, "BACKEND_ADDED app=$appHost host=$host backends=${after.backends.size}")
+        pushConfig()
+        pushStates()
+        return backend
+    }
+
+    /**
+     * Removes the backend at [host] from the app at [appHost]: from the
+     * tunnel, the list and the allowlist, and clears its origin's data.
+     */
+    fun removeBackend(appHost: String, host: String) {
+        background("REMOVE_BACKEND_FAILED $host") {
+            update(appHost) { it.copy(backends = it.backends.filter { b -> b.host != host }) }
+            _states.value -= host
+            pushStates()
+            tunnel().remove(host)
+            pushConfig()
+            clearOrigin(host)
+            Log.i(TAG, "BACKEND_REMOVED app=$appHost host=$host")
+        }
+    }
+
+    /** A page's `kith.addBackend(link)`, waiting for the user in its window. */
+    data class BackendRequest(val id: Long, val appHost: String, val link: String)
+
+    private val _backendRequests = MutableStateFlow<Map<String, BackendRequest>>(emptyMap())
+
+    /** Requests waiting for the user, by app host: at most one per app. */
+    val backendRequests: StateFlow<Map<String, BackendRequest>> = _backendRequests.asStateFlow()
+
+    /** Hosts of the app windows that are started (visible). */
+    private val visibleWindows = mutableMapOf<String, Int>()
+
+    /** The window of [host] became visible ([visible]) or stopped being. */
+    fun windowVisible(host: String, visible: Boolean) {
+        val count = (visibleWindows[host] ?: 0) + if (visible) 1 else -1
+        if (count > 0) {
+            visibleWindows[host] = count
+            return
+        }
+        visibleWindows.remove(host)
+        // Nobody is there to answer: the page hears no.
+        _backendRequests.value[host]?.let { request ->
+            _backendRequests.value -= host
+            Engine.backendResult(request.id, "cancelled")
+            Log.i(TAG, "BACKEND_REQUEST_CANCELLED app=$host (window hidden)")
+        }
+    }
+
+    /**
+     * A page of [appHost] asked to add [link] as a backend. Its window
+     * asks the user, if it is visible; otherwise the request fails.
+     */
+    fun backendRequested(id: Long, appHost: String, link: String) {
+        val server = runCatching { uniffi.tunnel_ffi.inspectLink(link) }.getOrNull()
+        val refuse = when {
+            find(appHost) == null -> "not an app on the list"
+            server == null -> "not a Kith link"
+            server.host == appHost -> "that is the app's own server"
+            appHost !in visibleWindows -> "the app's window isn't in front"
+            appHost in _backendRequests.value -> "another request is waiting for the user"
+            else -> null
+        }
+        if (refuse != null) {
+            Log.i(TAG, "BACKEND_REQUEST_REFUSED app=$appHost $refuse")
+            Engine.backendResult(id, "error", error = refuse)
+            return
+        }
+        Log.i(TAG, "BACKEND_REQUEST app=$appHost")
+        _backendRequests.value += appHost to BackendRequest(id, appHost, link)
+    }
+
+    /**
+     * The user answered [request]: [accepted] adds the backend (as [name])
+     * and tells the page. Returns an error message if adding failed (the
+     * page is told too).
+     */
+    suspend fun answerBackendRequest(request: BackendRequest, accepted: Boolean, name: String? = null): String? =
+        // In Kith's scope: the page hears the answer even if the dialog is gone.
+        scope.async { answerNow(request, accepted, name) }.await()
+
+    private suspend fun answerNow(request: BackendRequest, accepted: Boolean, name: String?): String? {
+        if (_backendRequests.value[request.appHost] != request) return null
+        // Answered: hiding the window can't cancel it any more.
+        _backendRequests.value -= request.appHost
+        if (!accepted) {
+            Engine.backendResult(request.id, "cancelled")
+            Log.i(TAG, "BACKEND_REQUEST_CANCELLED app=${request.appHost}")
+            return null
+        }
+        return try {
+            val backend = addBackend(request.appHost, request.link, name)
+            Engine.backendResult(request.id, "added", host = backend.host)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "BACKEND_REQUEST_FAILED app=${request.appHost}: $e")
+            Engine.backendResult(request.id, "error", error = describe(e))
+            describe(e)
+        }
     }
 
     /**

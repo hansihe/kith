@@ -38,6 +38,8 @@ data class SavedApp(
      * this for its own process.
      */
     val lastSeen: Long? = null,
+    /** The servers the app's pages talk to besides its own, in the order added. */
+    val backends: List<SavedBackend> = emptyList(),
 ) {
     /** The endpoint id in z-base-32. */
     val endpointId: String get() = host.removeSuffix(".alt")
@@ -65,6 +67,30 @@ data class SavedApp(
     val startUrl: String get() = manifest?.startUrl ?: url
 }
 
+/**
+ * A server an app's pages use besides the app's own: reached at
+ * `<backend id>.<app id>.alt`, with the phone's identity for this (app,
+ * backend) pair. See docs/apps-and-backends.md.
+ */
+data class SavedBackend(
+    /** `<backend id>.<app id>.alt`: its origin, and its key in the app's list. */
+    val host: String,
+    /** The `kith://add` link to add it again on each start, without the invite. */
+    val link: String,
+    /** What the user called it; null if they didn't. */
+    val name: String?,
+    /** When it was added, in milliseconds since the epoch. */
+    val added: Long,
+) {
+    /** The backend's endpoint id in z-base-32. */
+    val endpointId: String get() = host.substringBefore('.')
+
+    val fingerprint: String get() = fingerprint(endpointId)
+
+    /** The name, else "Server <fingerprint>". */
+    val label: String get() = name ?: "Server $fingerprint"
+}
+
 /** The name of an app the user didn't name, before its manifest is known. */
 fun defaultName(endpointId: String) = "App ${fingerprint(endpointId)}"
 
@@ -84,10 +110,13 @@ fun fingerprint(endpointId: String): String =
  *                              "showBar": false,
  *                              "manifest": {"source": "gecko", "name": "Notes", "display": "standalone",
  *                                           "themeColor": "#1b5e20", "icon": {"src": "http://…/icon.png",
- *                                           "size": 192, "file": "any-1a2b3c4d.png"}, …}}]}
+ *                                           "size": 192, "file": "any-1a2b3c4d.png"}, …},
+ *               "backends": [{"host": "<z32>.<z32>.alt", "link": "kith://add?ticket=…",
+ *                             "name": "Home", "added": 1760000300000}]}]}
  *
  * (see [AppManifest.toJson]). Version 1 had only host, link, name and
  * added; its names count as the user's unless they are the default.
+ * Version 3 added backends (version 2 has none).
  * Icons are PNG files under `files/icons/<host>/` ([AppIcons]).
  *
  * Writes replace the file atomically. Not thread-safe: [Kith] serializes
@@ -125,11 +154,28 @@ class AppStore(context: Context) {
                     showBar = if (app.has("showBar")) app.getBoolean("showBar") else null,
                     lastOpened = if (app.has("lastOpened")) app.getLong("lastOpened") else null,
                     lastSeen = if (app.has("lastSeen")) app.getLong("lastSeen") else null,
+                    backends = app.optJSONArray("backends")?.let { backends(it, i) }.orEmpty(),
                 )
             } catch (e: Exception) {
                 Log.e(TAG, "APP_STORE_BAD_ENTRY $i: $e")
                 null
             }
+        }
+    }
+
+    /** A bad backend entry loses that backend, not the app. */
+    private fun backends(json: JSONArray, i: Int): List<SavedBackend> = (0 until json.length()).mapNotNull { j ->
+        try {
+            val backend = json.getJSONObject(j)
+            SavedBackend(
+                host = backend.getString("host"),
+                link = backend.getString("link"),
+                name = if (backend.has("name")) backend.getString("name") else null,
+                added = backend.getLong("added"),
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "APP_STORE_BAD_BACKEND $i/$j: $e")
+            null
         }
     }
 
@@ -159,6 +205,20 @@ class AppStore(context: Context) {
                                 it.lastSeen?.let { t -> put("lastSeen", t) }
                                 it.showBar?.let { b -> put("showBar", b) }
                                 it.manifest?.let { m -> put("manifest", m.toJson()) }
+                                if (it.backends.isNotEmpty()) {
+                                    put(
+                                        "backends",
+                                        JSONArray(
+                                            it.backends.map { b ->
+                                                JSONObject()
+                                                    .put("host", b.host)
+                                                    .put("link", b.link)
+                                                    .put("added", b.added)
+                                                    .apply { b.name?.let { n -> put("name", n) } }
+                                            },
+                                        ),
+                                    )
+                                }
                             }
                     },
                 ),
@@ -175,6 +235,6 @@ class AppStore(context: Context) {
 
     private companion object {
         const val FILE_NAME = "apps.json"
-        const val VERSION = 2
+        const val VERSION = 3
     }
 }

@@ -206,6 +206,10 @@ class Backend:
         hosts = [host for _, host in links]
 
         via = {"dumbpipe": "dumbpipe", "paired": "Kith paired mode"}[self.transport]
+        # Check 13: the other server as a backend of the app, with its own
+        # pairing (a separate identity of the phone).
+        self.backend_link = self.invite("other") if self.transport == "paired" else self.link_list[1]
+        self.backend_host = f"{hosts[1].removesuffix('.alt')}.{hosts[0]}"
         if self.socks:
             # A fresh phone identity, so pairing really happens every run.
             identity = self.out / "identity"
@@ -213,21 +217,29 @@ class Backend:
             self.socks_log = self.out / "socks.log"
             socks = subprocess.Popen(
                 ["kith", "socks", "--identity", str(identity),
-                 *[a for link in self.link_list for a in ("--add", link)]],
+                 *[a for link in self.link_list for a in ("--add", link)],
+                 "--backend", hosts[0], self.backend_link],
                 env={**os.environ, "RUST_LOG": "info,tunnel_core=debug"},
                 stdout=subprocess.PIPE, stderr=open(self.socks_log, "w"), text=True)
             self.procs.append(socks)
             self.proxy = json.loads(socks.stdout.readline())
-            if self.proxy["hosts"] != hosts:
+            if self.proxy["hosts"][:2] != hosts:
                 raise RuntimeError(f"kith socks serves {self.proxy['hosts']}, servers say {hosts}")
+            if self.proxy["hosts"][2] != self.backend_host:
+                raise RuntimeError(f"backend host {self.proxy['hosts'][2]}, expected {self.backend_host}")
             print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, via {via}")
         else:
             # The phone pairs itself, from the identity it keeps.
             print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), via {via}")
         self.app_host, self.other_host = hosts
         self.host_list = hosts
-        self.hosts = ",".join(hosts)
-        self.page_url = f"http://{self.app_host}/?other={self.other_host}"
+        # Every host the browser may reach: the allowlist, and check 10c's
+        # targets.
+        self.all_hosts = hosts + [self.backend_host]
+        self.hosts = ",".join(self.all_hosts)
+        self.page_url = f"http://{self.app_host}/?other={self.other_host}&backend={self.backend_host}"
+        # For the debug test browser's `backend` extra.
+        self.backend_extra = f"{self.app_host} {self.backend_link}"
         # Check 10c: a page outside .alt (the test app's loopback address)
         # sending requests to both apps.
         self.xapp_page_url = f"http://127.0.0.1:{self.app_port}/xapp-page?targets={self.hosts}"
@@ -545,12 +557,12 @@ def run_device(args, out):
             print(f"device: {model}; running page checks…")
             # Every launch is a new process, so the app adds the links each
             # time; after the first, pairing finds the phone already allowed.
-            dev.launch(url=backend.page_url, add=backend.links)
+            dev.launch(url=backend.page_url, add=backend.links, backend=backend.backend_extra)
             ready = wait_for_tunnel(dev, backend, checks)
             if ready:
                 info["tunnel_ready"] = ready
                 print(f"in-app tunnel ready: {ready}")
-            msg = wait_for_config(dev, backend.host_list, 60)
+            msg = wait_for_config(dev, backend.all_hosts, 60)
             configured = msg is not None
             log = dev.log()
             if m := re.search(r"EXTENSION_INSTALL_FAILED.*", log):
@@ -559,7 +571,7 @@ def run_device(args, out):
                 applied = msg.get("prefs", {})
                 allowlist = applied.get("dom.securecontext.allowlist") or ""
                 # Order doesn't matter; the in-app tunnel sends all its hosts.
-                ok = msg.get("ok") and set(allowlist.split(",")) == set(backend.host_list)
+                ok = msg.get("ok") and set(allowlist.split(",")) == set(backend.all_hosts)
                 checks.append(check("1B prefs via experiment API", ok,
                                     json.dumps(applied) if msg.get("ok") else msg.get("error")))
             else:
@@ -582,7 +594,7 @@ def run_device(args, out):
                 checks.append(check("page checks", False, "page never reported results"))
 
             # 10c. A page outside .alt can't reach the apps.
-            dev.launch(url=backend.xapp_page_url, add=backend.links)
+            dev.launch(url=backend.xapp_page_url, add=backend.links, backend=backend.backend_extra)
             deadline = time.time() + 90
             xapp = None
             while time.time() < deadline and not xapp:
