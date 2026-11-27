@@ -6,7 +6,11 @@
 //! SOCKS5 server with random credentials in front of it. The app hands the
 //! [`ProxyConfig`] to the browser extension and adds apps by link.
 //!
-//! Each app's connection has a [`ServerState`]: read it with
+//! An app's own server is at `<id>.alt`; a server the app's pages use as a
+//! backend at `<backend id>.<app id>.alt`, added with
+//! [`Tunnel::add_backend`], with the phone's identity for that (app,
+//! backend) pair. Every such host has a connection with a [`ServerState`]:
+//! read it with
 //! [`Tunnel::state`], or get every change through
 //! [`Tunnel::set_state_listener`]. [`Tunnel::retry`] dials an app now (for
 //! an offline screen's retry), instead of waiting for the background
@@ -31,8 +35,8 @@ use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, Credentials, IrohConnector, PathKind, Probe, ServerStatus, SocksServer, host_for,
-    id_from_host,
+    AddLinkError, Credentials, IrohConnector, PathKind, Probe, ServerStatus, SocksServer, TargetId,
+    host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -302,9 +306,9 @@ impl From<AddLinkError> for TunnelError {
 
 /// The in-app proxy: SOCKS5 on 127.0.0.1 in front of iroh.
 ///
-/// Create one per process. Each app is reached from its own iroh endpoint,
-/// keyed from the master secret and the app's endpoint id, so the secret
-/// must stay the same across launches or every pairing is lost.
+/// Create one per process. Each host is reached from its own iroh endpoint,
+/// keyed from the master secret and the app's and server's endpoint ids, so
+/// the secret must stay the same across launches or every pairing is lost.
 #[derive(uniffi::Object)]
 pub struct Tunnel {
     /// `None` once stopped.
@@ -402,23 +406,26 @@ impl Tunnel {
     /// mode on the first connection.
     pub async fn add_link(&self, link: String) -> Result<String, TunnelError> {
         let link = parse_link(&link)?;
-        let id = link.addr().id;
-        let connector = self.connector.clone();
-        let host = self
-            .handle
-            .spawn(async move {
-                match tokio::time::timeout(ADD_TIMEOUT, connector.add_link(&link)).await {
-                    Ok(result) => result.map_err(TunnelError::from),
-                    Err(_) => Err(TunnelError::Unreachable {
-                        detail: format!("no answer within {ADD_TIMEOUT:?}"),
-                    }),
-                }
-            })
-            .await
-            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
-            .inspect_err(|e| warn!(remote = %id.fmt_short(), "adding app failed: {e}"))?;
-        info!(%host, me = %self.connector.client_id(id).fmt_short(), "app added");
-        Ok(host)
+        let target = TargetId::own(link.addr().id);
+        self.add_target(target, link).await
+    }
+
+    /// Adds the server behind `link` (anything [`add_link`] accepts) as a
+    /// backend of the app at `app_host` (`<app id>.alt`), and returns the
+    /// backend's host, `<backend id>.<app id>.alt`. The phone uses an
+    /// identity for this (app, backend) pair only: with an invite it pairs
+    /// with that, and a pairing for another app, or for the server as an
+    /// app of its own, doesn't count.
+    ///
+    /// The app doesn't have to be registered (an app served from elsewhere
+    /// isn't). A server can't be a backend of itself: that is the app's own
+    /// server, added with [`add_link`].
+    ///
+    /// [`add_link`]: Self::add_link
+    pub async fn add_backend(&self, app_host: String, link: String) -> Result<String, TunnelError> {
+        let link = parse_link(&link)?;
+        let target = backend_target(&app_host, &link)?;
+        self.add_target(target, link).await
     }
 
     /// Checks whether the server behind `link` (anything [`add_link`]
@@ -430,34 +437,32 @@ impl Tunnel {
     ///
     /// [`add_link`]: Self::add_link
     pub async fn probe(&self, link: String) -> Result<ProbeResult, TunnelError> {
-        let addr = parse_link(&link)?.addr().clone();
-        let id = addr.id;
-        let connector = self.connector.clone();
-        let result = self
-            .handle
-            .spawn(async move {
-                match tokio::time::timeout(PROBE_TIMEOUT, connector.probe(addr)).await {
-                    Ok(probe) => probe.into(),
-                    Err(_) => ProbeResult::Unreachable {
-                        reason: format!("no answer within {PROBE_TIMEOUT:?}"),
-                    },
-                }
-            })
-            .await
-            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?;
-        info!(remote = %id.fmt_short(), ?result, "probe");
-        Ok(result)
+        let link = parse_link(&link)?;
+        let target = TargetId::own(link.addr().id);
+        self.probe_target(target, link).await
     }
 
-    /// The state of a registered app's connection; `None` if `host` isn't
-    /// registered.
+    /// [`probe`](Self::probe) for the server behind `link` as a backend of
+    /// the app at `app_host`, with the phone's identity for that pair.
+    pub async fn probe_backend(
+        &self,
+        app_host: String,
+        link: String,
+    ) -> Result<ProbeResult, TunnelError> {
+        let link = parse_link(&link)?;
+        let target = backend_target(&app_host, &link)?;
+        self.probe_target(target, link).await
+    }
+
+    /// The state of a registered host's connection (an app's own server or
+    /// a backend); `None` if `host` isn't registered.
     pub fn state(&self, host: String) -> Option<ServerState> {
-        let id = id_from_host(&host)?;
+        let id = TargetId::from_host(&host)?;
         self.connector.status(id).map(ServerState::from)
     }
 
     /// Sets (or with `None`, clears) the one listener for state changes.
-    /// It first gets every registered app's current state, then each
+    /// It first gets every registered host's current state, then each
     /// change as it happens (round-trip times alone don't count).
     pub fn set_state_listener(&self, listener: Option<Arc<dyn StateListener>>) {
         let set = listener.is_some();
@@ -467,14 +472,14 @@ impl Tunnel {
         }
     }
 
-    /// Dials a registered app now, ignoring a cached failure, and returns
+    /// Dials a registered host now, ignoring a cached failure, and returns
     /// its state once the attempt is over (at most 15 s): `Connected`,
     /// `Unreachable` or `NotPaired`. A live connection returns at once.
     /// For an offline screen's retry button and its automatic retries;
     /// counts as using the app, so background dialling continues.
     pub async fn retry(&self, host: String) -> Result<ServerState, TunnelError> {
-        let id = id_from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
-            detail: format!("not an app host: {host:?}"),
+        let id = TargetId::from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
+            detail: format!("not an app or backend host: {host:?}"),
         })?;
         let connector = self.connector.clone();
         let status = self
@@ -484,14 +489,14 @@ impl Tunnel {
             .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
             .ok_or_else(|| TunnelError::other(format!("{host} isn't registered")))?;
         let state = ServerState::from(status);
-        info!(remote = %id.fmt_short(), state = ?state.connection, "retry");
+        info!(remote = %id, state = ?state.connection, "retry");
         Ok(state)
     }
 
-    /// Unregisters an app and closes this phone's endpoint for it. Returns
-    /// whether it was registered.
+    /// Unregisters a host (an app's own server or one backend) and closes
+    /// this phone's endpoint for it. Returns whether it was registered.
     pub fn remove(&self, host: String) -> bool {
-        let Some(id) = id_from_host(&host) else {
+        let Some(id) = TargetId::from_host(&host) else {
             return false;
         };
         // The connector closes the endpoint on the current runtime.
@@ -499,7 +504,18 @@ impl Tunnel {
         self.connector.remove(id)
     }
 
-    /// Hosts of all registered apps, in no particular order.
+    /// Unregisters every host of the app at `app_host` (`<app id>.alt`):
+    /// its own server and all its backends. Returns how many there were.
+    pub fn remove_app(&self, app_host: String) -> u32 {
+        let Some(app) = id_from_host(&app_host) else {
+            return 0;
+        };
+        let _guard = self.handle.enter();
+        self.connector.remove_app(app) as u32
+    }
+
+    /// Every registered host (apps' own servers and backends), in no
+    /// particular order.
     pub fn hosts(&self) -> Vec<String> {
         self.connector.hosts()
     }
@@ -535,6 +551,65 @@ impl Tunnel {
     }
 }
 
+impl Tunnel {
+    async fn add_target(&self, target: TargetId, link: AddLink) -> Result<String, TunnelError> {
+        let connector = self.connector.clone();
+        let host = self
+            .handle
+            .spawn(async move {
+                let add = async {
+                    if target.is_own() {
+                        connector.add_link(&link).await
+                    } else {
+                        connector.add_backend_link(target.app, &link).await
+                    }
+                };
+                match tokio::time::timeout(ADD_TIMEOUT, add).await {
+                    Ok(result) => result.map_err(TunnelError::from),
+                    Err(_) => Err(TunnelError::Unreachable {
+                        detail: format!("no answer within {ADD_TIMEOUT:?}"),
+                    }),
+                }
+            })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
+            .inspect_err(|e| warn!(remote = %target, "adding failed: {e}"))?;
+        let me = self.connector.client_id(target);
+        info!(%host, me = %me.fmt_short(), "added");
+        Ok(host)
+    }
+
+    async fn probe_target(
+        &self,
+        target: TargetId,
+        link: AddLink,
+    ) -> Result<ProbeResult, TunnelError> {
+        let addr = link.addr().clone();
+        let connector = self.connector.clone();
+        let result = self
+            .handle
+            .spawn(async move {
+                let probe = async {
+                    if target.is_own() {
+                        connector.probe(addr).await
+                    } else {
+                        connector.probe_backend(target.app, addr).await
+                    }
+                };
+                match tokio::time::timeout(PROBE_TIMEOUT, probe).await {
+                    Ok(probe) => probe.into(),
+                    Err(_) => ProbeResult::Unreachable {
+                        reason: format!("no answer within {PROBE_TIMEOUT:?}"),
+                    },
+                }
+            })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?;
+        info!(remote = %target, ?result, "probe");
+        Ok(result)
+    }
+}
+
 impl Drop for Tunnel {
     fn drop(&mut self) {
         if let Some(runtime) = lock(&self.runtime).take() {
@@ -556,7 +631,7 @@ async fn forward_states(
     loop {
         let changes: Vec<(String, ServerState)> = tokio::select! {
             event = events.recv() => match event {
-                Ok((id, status)) => vec![(host_for(id), status.into())],
+                Ok((id, status)) => vec![(id.host(), status.into())],
                 Err(broadcast::error::RecvError::Lagged(_)) => all_states(&connector),
                 Err(broadcast::error::RecvError::Closed) => return,
             },
@@ -576,10 +651,24 @@ fn all_states(connector: &IrohConnector) -> Vec<(String, ServerState)> {
         .hosts()
         .into_iter()
         .filter_map(|host| {
-            let status = connector.status(id_from_host(&host)?)?;
+            let status = connector.status(TargetId::from_host(&host)?)?;
             Some((host, status.into()))
         })
         .collect()
+}
+
+/// `link`'s server as a backend of the app at `app_host`.
+fn backend_target(app_host: &str, link: &AddLink) -> Result<TargetId, TunnelError> {
+    let app = id_from_host(app_host).ok_or_else(|| TunnelError::InvalidLink {
+        detail: format!("not an app host: {app_host:?}"),
+    })?;
+    let server = link.addr().id;
+    if server == app {
+        return Err(TunnelError::InvalidLink {
+            detail: "a server can't be a backend of its own app".into(),
+        });
+    }
+    Ok(TargetId::backend(app, server))
 }
 
 /// Parses what a user might paste or scan: a link or a bare ticket (both
@@ -723,6 +812,46 @@ mod tests {
         assert!(tunnel.remove(host.clone()));
         assert!(!tunnel.remove(host));
         assert!(tunnel.hosts().is_empty());
+
+        // Backends: registered under the app's host, without dialling.
+        let (app, backend) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let app_host = host_for(app);
+        let backend_host = tunnel
+            .handle
+            .block_on(tunnel.add_backend(app_host.clone(), backend.to_string()))
+            .unwrap();
+        assert_eq!(backend_host, TargetId::backend(app, backend).host());
+        assert_eq!(tunnel.hosts(), vec![backend_host.clone()]);
+        assert_eq!(
+            tunnel.state(backend_host.clone()).unwrap().connection,
+            ConnectionState::Idle
+        );
+        for (app_host, link) in [
+            (app_host.clone(), app.to_string()),
+            (backend_host.clone(), backend.to_string()),
+            ("nope".into(), backend.to_string()),
+        ] {
+            assert!(
+                matches!(
+                    tunnel
+                        .handle
+                        .block_on(tunnel.add_backend(app_host.clone(), link)),
+                    Err(TunnelError::InvalidLink { .. })
+                ),
+                "{app_host}"
+            );
+        }
+        tunnel
+            .handle
+            .block_on(tunnel.add_link(app.to_string()))
+            .unwrap();
+        assert_eq!(tunnel.hosts().len(), 2);
+        assert_eq!(tunnel.remove_app(app_host.clone()), 2);
+        assert!(tunnel.hosts().is_empty());
+        assert_eq!(tunnel.remove_app(app_host), 0);
 
         tunnel.stop();
         tunnel.stop();

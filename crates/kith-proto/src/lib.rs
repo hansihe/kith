@@ -6,7 +6,8 @@
 //! - [`PAIR_ALPN`]: one bi stream. The phone sends a [`PairRequest`] with
 //!   its invite token, the server redeems it and answers with a
 //!   [`PairResponse`]. Then the phone closes the connection.
-//! - [`ALPN`]: normal traffic over one long-lived connection per app. An
+//! - [`ALPN`]: normal traffic over one long-lived connection per phone
+//!   identity (see [`derive_client_key`], [`derive_backend_key`]). An
 //!   allowed phone first receives a [`Welcome`] on a uni stream; a phone that
 //!   isn't allowed has the connection closed with [`close_code::NOT_PAIRED`].
 //!   Every browser connection is one bi stream that starts with a
@@ -30,12 +31,9 @@ pub use client::{
     open_stream, pair, wait_for_welcome,
 };
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
-pub use key::derive_client_key;
+pub use key::{derive_backend_key, derive_client_key};
 pub use link::{AddLink, LinkParseError};
-pub use messages::{
-    InvalidAppName, PROTOCOL_VERSION, PairError, PairRequest, PairResponse, StreamHeader, Welcome,
-    validate_app_name,
-};
+pub use messages::{PROTOCOL_VERSION, PairError, PairRequest, PairResponse, StreamHeader, Welcome};
 pub use token::{InviteToken, TokenParseError};
 
 // Re-exported so both sides use the exact versions this crate was built with.

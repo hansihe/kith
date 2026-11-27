@@ -43,9 +43,10 @@ authenticates both ends, so there is no TLS inside: the browser speaks plain
   top-level domain as a public suffix, so each `<id>.alt` is its own site.
   With `<id>.kith.alt`, every app would share the site `kith.alt`: apps could
   set each other's cookies and SameSite would stop separating them.
-- **One app per endpoint.** The stream header has a field reserved for
-  subdomains of an endpoint (`notes.<id>.alt`) as separate origins under one
-  key; nothing uses it yet.
+- **One app per endpoint.** The subdomain level is for an app's backends
+  (`<backend id>.<app id>.alt`, see
+  [apps-and-backends.md](apps-and-backends.md)), not for several apps under
+  one key.
 
 ## Two server modes
 

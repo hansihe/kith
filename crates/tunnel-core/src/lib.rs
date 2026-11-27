@@ -9,7 +9,7 @@ pub mod socks;
 pub use connector::{BoxStream, ConnectError, Connector};
 pub use iroh_connector::{
     AddLinkError, ConnectionState, IrohConnector, PathKind, Probe, Protocol, ServerStatus,
-    host_for, id_from_host,
+    TargetId, host_for, id_from_host,
 };
 pub use socks::{Credentials, SocksServer};
 

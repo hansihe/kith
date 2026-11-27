@@ -102,7 +102,7 @@ depends on how it is served:
 
 | Served by | What the app gets |
 |---|---|
-| `kith-server` embedded in a Rust app | `ClientInfo { id, app }` with each stream, and as axum `ConnectInfo<ClientInfo>`. See [crates/kith-server](../crates/kith-server/README.md). |
+| `kith-server` embedded in a Rust app | `ClientInfo { id, from }` with each stream (`from`: the calling app, when your server is another app's backend), and as axum `ConnectInfo<ClientInfo>`. See [crates/kith-server](../crates/kith-server/README.md). |
 | `kith serve --upstream ...` | **Nothing.** The upstream app sees plain TCP connections from `kith serve` (from `127.0.0.1` if that's where it runs) and no identity header. Use the app's own login. An identity header is on the [roadmap](roadmap.md). |
 | `dumbpipe listen-tcp` (open mode) | Nothing; anyone who knows the endpoint id can connect. |
 

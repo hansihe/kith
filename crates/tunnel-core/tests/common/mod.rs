@@ -10,12 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::{Builder, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode};
+use iroh::{Endpoint, EndpointAddr, RelayMode};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tunnel_core::iroh_connector::{DUMBPIPE_ALPN, DUMBPIPE_HANDSHAKE};
-use tunnel_core::{IrohConnector, ServerStatus, SocksServer};
+use tunnel_core::{IrohConnector, ServerStatus, SocksServer, TargetId};
 
 /// How long a whole test may take. Generous: tests run in parallel, in
 /// release builds on a busy machine (`nix flake check`).
@@ -144,10 +144,11 @@ pub async fn round_trip(proxy: SocketAddr, host: &str, body: &[u8]) {
 
 /// The next published status of `id`, within `within`.
 pub async fn next_status(
-    events: &mut broadcast::Receiver<(EndpointId, ServerStatus)>,
-    id: EndpointId,
+    events: &mut broadcast::Receiver<(TargetId, ServerStatus)>,
+    id: impl Into<TargetId>,
     within: Duration,
 ) -> ServerStatus {
+    let id = id.into();
     tokio::time::timeout(within, async {
         loop {
             let (from, status) = events.recv().await.unwrap();

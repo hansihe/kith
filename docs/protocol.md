@@ -54,9 +54,11 @@ can add fields without a new ALPN.
    this arrives (within 10 s), which costs one round trip per connection,
    not per request.
 3. Each browser TCP connection is one bi stream. The phone sends a
-   `StreamHeader` frame, `{}` (with `"app": "<label>"` reserved for
-   subdomain origins), then raw bytes flow in both directions until each
-   side finishes its half. The server allows 10 s for the header.
+   `StreamHeader` frame, then raw bytes flow in both directions until each
+   side finishes its half. The server allows 10 s for the header. The
+   header is `{}` for an app's own server, and `{"from": "<app id>"}` when
+   the server is a backend of that app (see [Hostnames](#hostnames)); a
+   `from` that isn't an endpoint id in z-base-32 is a protocol error.
 4. A stream the server can't hand to the app is reset with code 4. An
    app that drops a stream without finishing it resets it (code 0), so the
    browser sees an aborted connection rather than a clean end.
@@ -103,6 +105,11 @@ An app's host is `<endpoint id in z-base-32>.alt` (52 characters, then
 `.alt`). The endpoint id is the server's public key, so the host, and with
 it the browser origin, is derived from the server's secret key.
 
+A server that an app's pages use as a backend is at
+`<backend id>.<app id>.alt`: another origin, the same site. The same server
+used by two apps has two hosts. `<id>.<id>.alt` (the same id twice) isn't
+a host. See [apps-and-backends.md](apps-and-backends.md).
+
 ## Phone keys
 
 The phone has one 32-byte master secret. Its key for a server is
@@ -112,6 +119,13 @@ derive_key("kith client key v0", master || server_endpoint_id)
 ```
 
 with BLAKE3's key derivation, used as the Ed25519 secret key of the phone's
-endpoint for that server. Servers can't link one phone's identities to each
-other; changing the context string would unpair every phone from every
-server.
+endpoint for that server. Its key for a server used as a backend of
+another app is
+
+```
+derive_key("kith backend key v0", master || app_endpoint_id || backend_endpoint_id)
+```
+
+Servers can't link one phone's identities to each other, and a backend
+can't link the phone's identities across the apps that use it; changing a
+context string would unpair every phone it derives keys for.

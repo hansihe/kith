@@ -291,7 +291,7 @@ impl KithServer {
         }
         let info = ClientInfo {
             id,
-            app: header.app,
+            from: header.from,
         };
         if let Err(mpsc::error::SendError((stream, _))) =
             self.inner.streams.send((stream, info)).await
@@ -380,9 +380,7 @@ async fn send_welcome(conn: &Connection) -> anyhow::Result<()> {
 }
 
 async fn read_header(recv: &mut RecvStream) -> anyhow::Result<StreamHeader> {
-    let header: StreamHeader = read_frame(recv).await?;
-    header.validate()?;
-    Ok(header)
+    Ok(read_frame(recv).await?)
 }
 
 /// Keeps a connection in [`Inner::connections`] while it is served.

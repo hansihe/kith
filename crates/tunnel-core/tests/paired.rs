@@ -14,7 +14,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use kith_server::{Hooks, InviteOptions, KithServer, MemoryStore, Store, proxy_to_tcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tunnel_core::kith_proto::AddLink;
-use tunnel_core::{ConnectionState, IrohConnector, Probe, Protocol};
+use tunnel_core::{ConnectionState, IrohConnector, Probe, Protocol, TargetId, host_for};
 
 use common::{
     connector, next_status, round_trip, socks_connect, spawn_dumbpipe_listener, spawn_proxy,
@@ -342,6 +342,110 @@ fn identity_is_per_server_and_stable() {
         // A different master secret is a stranger.
         let stranger = common::connector(rand::random());
         assert_ne!(stranger.client_id(a.id()), ids_a[0]);
+    });
+}
+
+#[test]
+fn backends_have_their_own_identity_per_app() {
+    common::run(async {
+        let backend = TestServer::start().await;
+        let (app, other_app) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let connector = Arc::new(common::connector(rand::random()));
+        let host = connector
+            .add_backend_link(app, &backend.invite_link().await)
+            .await
+            .unwrap();
+        assert_eq!(host, TargetId::backend(app, backend.id()).host());
+        assert_eq!(
+            host,
+            format!("{}.{}.alt", backend.id().to_z32(), app.to_z32())
+        );
+        let proxy = spawn_proxy(connector.clone()).await;
+        round_trip(proxy, &host, b"as the app's backend").await;
+
+        // The server knows the phone by its identity for (app, backend)
+        // only: not for the backend as an app of its own, nor for another
+        // app using the same backend.
+        let me = connector.client_id(TargetId::backend(app, backend.id()));
+        let clients = backend.store.list_clients().await.unwrap();
+        assert_eq!(clients.iter().map(|c| c.id).collect::<Vec<_>>(), [me]);
+        assert_eq!(backend.seen.ids.lock().unwrap().last(), Some(&me));
+        assert_ne!(me, connector.client_id(backend.id()));
+        assert_ne!(
+            me,
+            connector.client_id(TargetId::backend(other_app, backend.id()))
+        );
+
+        // Only the registered host is reachable.
+        let own = connector.add(backend.addr.clone(), Protocol::Paired);
+        assert_eq!(own, host_for(backend.id()));
+        let (_, reply) = socks_connect(proxy, &own).await;
+        assert_eq!(reply, 0x02, "the own server's identity isn't paired");
+        let other = connector.add_backend(other_app, backend.addr.clone(), Protocol::Paired);
+        let (_, reply) = socks_connect(proxy, &other).await;
+        assert_eq!(reply, 0x02, "another app's identity isn't paired");
+        let unregistered = TargetId::backend(SecretKey::generate().public(), backend.id()).host();
+        let (_, reply) = socks_connect(proxy, &unregistered).await;
+        assert_eq!(reply, 0x04);
+        round_trip(proxy, &host, b"still fine").await;
+
+        // Removing the app removes its backends, and nothing else.
+        assert_eq!(connector.remove_app(app), 1);
+        let mut hosts = connector.hosts();
+        hosts.sort();
+        let mut expected = vec![own, other];
+        expected.sort();
+        assert_eq!(hosts, expected);
+        let (_, reply) = socks_connect(proxy, &host).await;
+        assert_eq!(reply, 0x04);
+    });
+}
+
+/// The server sees which app a backend stream is from.
+#[test]
+fn backend_streams_say_which_app_they_are_from() {
+    common::run(async {
+        let key = SecretKey::generate();
+        let endpoint = bind(&key, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = endpoint.addr();
+        let server = KithServer::new(MemoryStore::new());
+        let mut listener = server.listener().unwrap();
+        tokio::spawn(async move {
+            while let Some((mut stream, client)) = listener.accept().await {
+                let from = client.from.map(|id| id.to_z32()).unwrap_or_default();
+                stream.write_all(from.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+        let _router = server.register(Router::builder(endpoint)).spawn();
+
+        let app = SecretKey::generate().public();
+        let connector = Arc::new(common::connector(rand::random()));
+        let mut hosts = Vec::new();
+        for target in [TargetId::own(addr.id), TargetId::backend(app, addr.id)] {
+            let token = server
+                .create_invite(InviteOptions::default())
+                .await
+                .unwrap();
+            let link = AddLink::new(addr.clone(), Some(token));
+            let host = if target.is_own() {
+                connector.add_link(&link).await
+            } else {
+                connector.add_backend_link(app, &link).await
+            };
+            hosts.push(host.unwrap());
+        }
+        let proxy = spawn_proxy(connector).await;
+        for (host, expected) in hosts.iter().zip([String::new(), app.to_z32()]) {
+            let (mut s, reply) = socks_connect(proxy, host).await;
+            assert_eq!(reply, 0x00);
+            let mut from = String::new();
+            s.read_to_string(&mut from).await.unwrap();
+            assert_eq!(from, expected, "{host}");
+        }
     });
 }
 

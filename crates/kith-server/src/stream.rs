@@ -29,10 +29,15 @@ const LINGER: Duration = Duration::from_secs(5);
 pub struct ClientInfo {
     /// The phone's identity for this server.
     pub id: EndpointId,
-    /// The app the phone asked for in the stream header. Reserved for
-    /// subdomain origins; `None` for the node's only app. Already validated
-    /// as a DNS label.
-    pub app: Option<String>,
+    /// The app whose pages opened the stream, when this server is one of
+    /// that app's backends: the page's origin is `http://<from>.alt`, and
+    /// it reached this server at `<server id>.<from>.alt`. `None` when this
+    /// server is the app (`<server id>.alt`).
+    ///
+    /// The phone's claim, from the stream header: as trustworthy as the
+    /// phone, without depending on a browser. Each app has its own phone
+    /// identity, so `id` already differs per app; this says which app it is.
+    pub from: Option<EndpointId>,
 }
 
 /// One browser connection: a bidirectional QUIC stream, after its header.

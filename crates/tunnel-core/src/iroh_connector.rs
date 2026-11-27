@@ -1,14 +1,18 @@
 //! Carries SOCKS connections to iroh endpoints.
 //!
-//! Every app is one iroh endpoint, reached at `<z-base-32 endpoint id>.alt`.
-//! The hostname is derived from the key, so the browser origin (and with it
-//! cookies, storage and service workers) is tied to the server's identity.
-//! z-base-32 is the encoding pkarr uses; 52 characters fits a DNS label.
+//! Every target is an iroh server used by an app, see [`TargetId`]. An
+//! app's own server is reached at `<z-base-32 server id>.alt`, the app's
+//! origin; a backend the app's pages talk to at
+//! `<backend id>.<app id>.alt`. The hostnames are derived from the keys, so
+//! the browser origin (and with it cookies, storage and service workers) is
+//! tied to the server's identity. z-base-32 is the encoding pkarr uses; 52
+//! characters fits a DNS label.
 //!
-//! The phone talks to each app from its own iroh endpoint, keyed with
-//! [`derive_client_key`] from one master secret, so servers can't tell they
-//! are talking to the same phone. Endpoints are created on first use and
-//! closed again once they have been idle for a while.
+//! The phone talks to each target from its own iroh endpoint, keyed with
+//! [`derive_backend_key`] from one master secret and the (app, server)
+//! pair, so servers can't tell they are talking to the same phone, nor a
+//! backend which other apps the phone uses it from. Endpoints are created
+//! on first use and closed again once they have been idle for a while.
 //!
 //! Two protocols, see [`Protocol`]: dumbpipe's (open mode, a connection per
 //! stream) and Kith's paired mode (one long-lived connection per app, a
@@ -58,7 +62,7 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use kith_proto::close_code::NOT_PAIRED;
-use kith_proto::{AddLink, OpenStreamError, PairClientError, StreamHeader, derive_client_key};
+use kith_proto::{AddLink, OpenStreamError, PairClientError, StreamHeader, derive_backend_key};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_stream::StreamExt;
@@ -134,16 +138,111 @@ const LINGER: Duration = Duration::from_secs(5);
 
 const TLD: &str = ".alt";
 
-/// The hostname for an endpoint: `<z-base-32 id>.alt`.
+/// The hostname for an app's own server: `<z-base-32 id>.alt`.
 pub fn host_for(id: EndpointId) -> String {
     format!("{}{TLD}", id.to_z32())
 }
 
-/// Parses a hostname produced by [`host_for`].
+/// Parses a hostname produced by [`host_for`]. Backend hostnames give
+/// `None`; see [`TargetId::from_host`].
 pub fn id_from_host(host: &str) -> Option<EndpointId> {
     let host = normalize_host(host);
     let label = host.strip_suffix(TLD)?;
     EndpointId::from_z32(label).ok()
+}
+
+/// A server, and the app on whose behalf the phone talks to it. Each one is
+/// a separate target: its own hostname, phone identity
+/// ([`derive_backend_key`]) and connection.
+///
+/// - The app's own server (`app == server`): `<server>.alt`, the app's
+///   origin. The phone's key is [`derive_client_key`](kith_proto::derive_client_key)'s.
+/// - A backend of the app: `<server>.<app>.alt`. Same site as the app's
+///   origin (`.alt` is a public suffix), another origin. Streams carry the
+///   app's id in [`StreamHeader::from`].
+///
+/// Displayed in short form, for logs: `<server>` or `<server>@<app>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TargetId {
+    pub app: EndpointId,
+    pub server: EndpointId,
+}
+
+impl TargetId {
+    /// An app's own server.
+    pub fn own(server: EndpointId) -> Self {
+        Self {
+            app: server,
+            server,
+        }
+    }
+
+    /// `server` as a backend of `app`. With `app == server`, the same as
+    /// [`own`](Self::own).
+    pub fn backend(app: EndpointId, server: EndpointId) -> Self {
+        Self { app, server }
+    }
+
+    /// Whether the server is the app's own.
+    pub fn is_own(&self) -> bool {
+        self.app == self.server
+    }
+
+    /// `<server>.alt` or `<server>.<app>.alt`.
+    pub fn host(&self) -> String {
+        if self.is_own() {
+            host_for(self.server)
+        } else {
+            format!("{}.{}{TLD}", self.server.to_z32(), self.app.to_z32())
+        }
+    }
+
+    /// Parses a hostname produced by [`host`](Self::host). `<id>.<id>.alt`
+    /// (the same id twice) isn't one: an app's own server has only
+    /// `<id>.alt`.
+    pub fn from_host(host: &str) -> Option<Self> {
+        let host = normalize_host(host);
+        let labels = host.strip_suffix(TLD)?;
+        match labels.split_once('.') {
+            None => Some(Self::own(EndpointId::from_z32(labels).ok()?)),
+            Some((server, app)) => {
+                let id = Self {
+                    app: EndpointId::from_z32(app).ok()?,
+                    server: EndpointId::from_z32(server).ok()?,
+                };
+                (!id.is_own()).then_some(id)
+            }
+        }
+    }
+
+    /// The phone's key towards the server.
+    fn key(&self, master: &[u8; 32]) -> SecretKey {
+        derive_backend_key(master, self.app, self.server)
+    }
+
+    /// What starts every paired-mode stream.
+    fn header(&self) -> StreamHeader {
+        StreamHeader {
+            from: (!self.is_own()).then_some(self.app),
+        }
+    }
+}
+
+impl From<EndpointId> for TargetId {
+    /// The app's own server.
+    fn from(server: EndpointId) -> Self {
+        Self::own(server)
+    }
+}
+
+impl fmt::Display for TargetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.server.fmt_short())?;
+        if !self.is_own() {
+            write!(f, "@{}", self.app.fmt_short())?;
+        }
+        Ok(())
+    }
 }
 
 /// What the remote endpoint speaks.
@@ -283,14 +382,14 @@ struct Config {
     silence_timeout: Duration,
     redial_backoff: (Duration, Duration),
     addrs: AddrBook,
-    events: broadcast::Sender<(EndpointId, ServerStatus)>,
+    events: broadcast::Sender<(TargetId, ServerStatus)>,
 }
 
 /// Connects registered `*.alt` hosts to their endpoints. Unregistered hosts
-/// are refused even if the label is a valid endpoint id.
+/// are refused even if the labels are valid endpoint ids.
 pub struct IrohConnector {
     config: Arc<Config>,
-    targets: Mutex<HashMap<EndpointId, Arc<Target>>>,
+    targets: Mutex<HashMap<TargetId, Arc<Target>>>,
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -395,19 +494,35 @@ impl IrohConnector {
     }
 
     /// The phone's identity towards `target`: what that server sees.
-    pub fn client_id(&self, target: EndpointId) -> EndpointId {
-        derive_client_key(&self.config.master, target).public()
+    pub fn client_id(&self, target: impl Into<TargetId>) -> EndpointId {
+        target.into().key(&self.config.master).public()
     }
 
-    /// Registers an endpoint and returns its hostname. Relay URLs and direct
-    /// addresses in `addr` (e.g. from a ticket) are dial hints; with a bare
-    /// id the endpoint's address lookup has to find it.
+    /// Registers an app's own server and returns its hostname. Relay URLs
+    /// and direct addresses in `addr` (e.g. from a ticket) are dial hints;
+    /// with a bare id the endpoint's address lookup has to find it.
     ///
     /// Adding a target again updates its address and protocol; its endpoint
     /// is kept, and so is a cached connection unless the protocol changes.
     pub fn add(&self, addr: impl Into<EndpointAddr>, protocol: Protocol) -> String {
         let addr = addr.into();
-        let id = addr.id;
+        self.add_target(TargetId::own(addr.id), addr, protocol)
+    }
+
+    /// [`add`](Self::add) for a backend of `app`: registers
+    /// `<server>.<app>.alt`, with the phone's identity for that pair.
+    pub fn add_backend(
+        &self,
+        app: EndpointId,
+        addr: impl Into<EndpointAddr>,
+        protocol: Protocol,
+    ) -> String {
+        let addr = addr.into();
+        self.add_target(TargetId::backend(app, addr.id), addr, protocol)
+    }
+
+    fn add_target(&self, id: TargetId, addr: EndpointAddr, protocol: Protocol) -> String {
+        debug_assert_eq!(id.server, addr.id);
         let mut targets = lock(&self.targets);
         if let Some(target) = targets.get(&id) {
             let mut state = target.state();
@@ -424,9 +539,12 @@ impl IrohConnector {
                 }
             }
         } else {
-            targets.insert(id, Target::new(self.config.clone(), addr, protocol, true));
+            targets.insert(
+                id,
+                Target::new(self.config.clone(), id, addr, protocol, true),
+            );
         }
-        host_for(id)
+        id.host()
     }
 
     /// Adds an app from its link. With an invite, pairs first (from the
@@ -439,11 +557,27 @@ impl IrohConnector {
     /// before stays unregistered, and one that was keeps its protocol.
     /// Pairing ends a "not paired" or "unreachable" state.
     pub async fn add_link(&self, link: &AddLink) -> Result<String, AddLinkError> {
+        self.add_target_link(TargetId::own(link.addr().id), link)
+            .await
+    }
+
+    /// [`add_link`](Self::add_link) for a backend of `app`: pairs (with an
+    /// invite) with the phone's identity for that pair, and registers
+    /// `<server>.<app>.alt`.
+    pub async fn add_backend_link(
+        &self,
+        app: EndpointId,
+        link: &AddLink,
+    ) -> Result<String, AddLinkError> {
+        self.add_target_link(TargetId::backend(app, link.addr().id), link)
+            .await
+    }
+
+    async fn add_target_link(&self, id: TargetId, link: &AddLink) -> Result<String, AddLinkError> {
         let addr = link.addr().clone();
         let Some(token) = link.invite else {
-            return Ok(self.add(addr, Protocol::Auto));
+            return Ok(self.add_target(id, addr, Protocol::Auto));
         };
-        let id = addr.id;
         // A new target is registered while pairing, for the endpoint to pair
         // from, and removed again unless pairing succeeds.
         let mut unregister = Unregister {
@@ -455,8 +589,13 @@ impl IrohConnector {
             targets
                 .entry(id)
                 .or_insert_with(|| {
-                    let target =
-                        Target::new(self.config.clone(), addr.clone(), Protocol::Paired, true);
+                    let target = Target::new(
+                        self.config.clone(),
+                        id,
+                        addr.clone(),
+                        Protocol::Paired,
+                        true,
+                    );
                     unregister.target = Some(target.clone());
                     target
                 })
@@ -467,8 +606,8 @@ impl IrohConnector {
         kith_proto::pair(&lease.endpoint, addr.clone(), &token, dial_timeout).await?;
         drop(lease);
         unregister.target = None;
-        info!(remote = %id.fmt_short(), "paired");
-        let host = self.add(addr, Protocol::Paired);
+        info!(remote = %id, "paired");
+        let host = self.add_target(id, addr, Protocol::Paired);
         target.paired();
         Ok(host)
     }
@@ -487,16 +626,28 @@ impl IrohConnector {
     /// Waits as long as dialling does (the dial timeout).
     pub async fn probe(&self, addr: impl Into<EndpointAddr>) -> Probe {
         let addr = addr.into();
-        let registered = lock(&self.targets).get(&addr.id).cloned();
+        self.probe_target(TargetId::own(addr.id), addr).await
+    }
+
+    /// [`probe`](Self::probe) for a backend of `app`, with the phone's
+    /// identity for that pair.
+    pub async fn probe_backend(&self, app: EndpointId, addr: impl Into<EndpointAddr>) -> Probe {
+        let addr = addr.into();
+        self.probe_target(TargetId::backend(app, addr.id), addr)
+            .await
+    }
+
+    async fn probe_target(&self, id: TargetId, addr: EndpointAddr) -> Probe {
+        let registered = lock(&self.targets).get(&id).cloned();
         let (target, _temporary) = match registered {
             Some(target) => (target, None),
             None => {
-                let target = Target::new(self.config.clone(), addr, Protocol::Auto, false);
+                let target = Target::new(self.config.clone(), id, addr, Protocol::Auto, false);
                 (target.clone(), Some(Temporary(target)))
             }
         };
         let probe = Probe::from(target.retry().await.state);
-        debug!(remote = %target.id.fmt_short(), ?probe, "probed");
+        debug!(remote = %target.id, ?probe, "probed");
         probe
     }
 
@@ -505,14 +656,14 @@ impl IrohConnector {
     /// timeout). A live connection is returned as is. Counts as using the
     /// server, so background dials continue. `None` if `id` isn't
     /// registered.
-    pub async fn retry(&self, id: EndpointId) -> Option<ServerStatus> {
-        let target = lock(&self.targets).get(&id).cloned()?;
+    pub async fn retry(&self, id: impl Into<TargetId>) -> Option<ServerStatus> {
+        let target = lock(&self.targets).get(&id.into()).cloned()?;
         Some(target.retry().await)
     }
 
     /// The current status of a registered server.
-    pub fn status(&self, id: EndpointId) -> Option<ServerStatus> {
-        let target = lock(&self.targets).get(&id).cloned()?;
+    pub fn status(&self, id: impl Into<TargetId>) -> Option<ServerStatus> {
+        let target = lock(&self.targets).get(&id.into()).cloned()?;
         let state = target.state();
         Some(target.status_of(&state))
     }
@@ -523,18 +674,34 @@ impl IrohConnector {
     /// every host then.
     ///
     /// [`status`]: Self::status
-    pub fn subscribe(&self) -> broadcast::Receiver<(EndpointId, ServerStatus)> {
+    pub fn subscribe(&self) -> broadcast::Receiver<(TargetId, ServerStatus)> {
         self.config.events.subscribe()
     }
 
-    /// Unregisters an endpoint, closes this phone's endpoint for it and
-    /// forgets its direct addresses.
-    pub fn remove(&self, id: EndpointId) -> bool {
-        let Some(target) = lock(&self.targets).remove(&id) else {
+    /// Unregisters a target, closes this phone's endpoint for it and
+    /// forgets the server's direct addresses (unless another target uses
+    /// the same server).
+    pub fn remove(&self, id: impl Into<TargetId>) -> bool {
+        let Some(target) = lock(&self.targets).remove(&id.into()) else {
             return false;
         };
         self.removed(target);
         true
+    }
+
+    /// [`remove`](Self::remove)s every target of `app`: its own server and
+    /// its backends. Returns how many there were.
+    pub fn remove_app(&self, app: EndpointId) -> usize {
+        let removed: Vec<_> = {
+            let mut targets = lock(&self.targets);
+            let ids: Vec<_> = targets.keys().filter(|id| id.app == app).copied().collect();
+            ids.iter().filter_map(|id| targets.remove(id)).collect()
+        };
+        let count = removed.len();
+        for target in removed {
+            self.removed(target);
+        }
+        count
     }
 
     /// [`remove`](Self::remove) for `target` only, not for another target
@@ -560,20 +727,23 @@ impl IrohConnector {
             target.stop_redial(&mut state);
             state.endpoint.take()
         };
-        self.config.addrs.forget(id);
+        let shared = lock(&self.targets).keys().any(|t| t.server == id.server);
+        if !shared {
+            self.config.addrs.forget(id.server);
+        }
         if let Some((_, endpoint)) = endpoint {
             close_in_background(endpoint);
         }
     }
 
     pub fn hosts(&self) -> Vec<String> {
-        lock(&self.targets).keys().copied().map(host_for).collect()
+        lock(&self.targets).keys().map(TargetId::host).collect()
     }
 
     /// The protocol used for `id`: as registered, or for
     /// [`Protocol::Auto`] what the server picked, once known.
-    pub fn protocol(&self, id: EndpointId) -> Option<Protocol> {
-        let target = lock(&self.targets).get(&id).cloned()?;
+    pub fn protocol(&self, id: impl Into<TargetId>) -> Option<Protocol> {
+        let target = lock(&self.targets).get(&id.into()).cloned()?;
         Some(target.state().effective_protocol())
     }
 
@@ -600,7 +770,7 @@ impl IrohConnector {
                 told += 1;
             }
             if let Some(redial) = redial {
-                debug!(remote = %target.id.fmt_short(), "network changed, dialling again");
+                debug!(remote = %target.id, "network changed, dialling again");
                 redial.notify_one();
             }
         }
@@ -626,7 +796,7 @@ impl IrohConnector {
     }
 
     fn target(&self, host: &str) -> Option<Arc<Target>> {
-        let id = id_from_host(host)?;
+        let id = TargetId::from_host(host)?;
         lock(&self.targets).get(&id).cloned()
     }
 }
@@ -641,9 +811,9 @@ impl Connector for IrohConnector {
     }
 }
 
-/// One registered app, and this phone's endpoint for it.
+/// One registered target, and this phone's endpoint for it.
 struct Target {
-    id: EndpointId,
+    id: TargetId,
     key: SecretKey,
     config: Arc<Config>,
     /// False for the temporary targets of [`IrohConnector::probe`]: they
@@ -841,14 +1011,15 @@ impl From<DialError> for ConnectError {
 impl Target {
     fn new(
         config: Arc<Config>,
+        id: TargetId,
         addr: EndpointAddr,
         protocol: Protocol,
         registered: bool,
     ) -> Arc<Self> {
-        let id = addr.id;
+        debug_assert_eq!(id.server, addr.id);
         Arc::new(Self {
             id,
-            key: derive_client_key(&config.master, id),
+            key: id.key(&config.master),
             config,
             registered,
             creating: tokio::sync::Mutex::new(()),
@@ -950,7 +1121,7 @@ impl Target {
             .bind()
             .await?;
         debug!(
-            remote = %self.id.fmt_short(),
+            remote = %self.id,
             me = %endpoint.id().fmt_short(),
             "endpoint created"
         );
@@ -1014,11 +1185,11 @@ impl Target {
             };
             // Before the header goes out, so its acknowledgement counts.
             let heard = heard_on_selected(&kith.conn);
-            match kith_proto::open_stream(&kith.conn, &StreamHeader::default()).await {
+            match kith_proto::open_stream(&kith.conn, &self.id.header()).await {
                 Ok((send, recv)) => {
                     kith.liveness.expect_answer(heard);
                     debug!(
-                        remote = %self.id.fmt_short(),
+                        remote = %self.id,
                         connect_ms = started.elapsed().as_millis() as u64,
                         path = %path_label(&kith.conn),
                         "kith stream open"
@@ -1026,7 +1197,7 @@ impl Target {
                     return Ok(Box::new(IrohStream::new(send, recv, kith.conn, lease)));
                 }
                 Err(e) if !retried && is_connection_lost(&e) => {
-                    debug!(remote = %self.id.fmt_short(), "connection lost ({e}), reconnecting");
+                    debug!(remote = %self.id, "connection lost ({e}), reconnecting");
                     retried = true;
                 }
                 Err(e) => {
@@ -1071,13 +1242,13 @@ impl Target {
         let lease = self.lease_locked(state, endpoint, false);
         // Remembered direct addresses go next to the link's relay URL: the
         // first packet goes to all of them, and the first answer wins.
-        let remembered = self.config.addrs.get(self.id);
+        let remembered = self.config.addrs.get(self.id.server);
         let addr = state
             .addr
             .clone()
             .with_addrs(remembered.into_iter().map(TransportAddr::Ip));
         let protocol = state.effective_protocol();
-        debug!(remote = %self.id.fmt_short(), hints = addr.addrs.len(), "dialling");
+        debug!(remote = %self.id, hints = addr.addrs.len(), "dialling");
         let (target, attempt) = (self.clone(), session.clone());
         tokio::spawn(async move {
             let result = target.dial(&lease.endpoint, addr, protocol).await;
@@ -1229,7 +1400,7 @@ impl Target {
         if let Some(ConnectionError::ApplicationClosed(close)) = &reason
             && close.error_code == NOT_PAIRED
         {
-            info!(remote = %self.id.fmt_short(), "server removed this phone");
+            info!(remote = %self.id, "server removed this phone");
             self.failed(&mut state, &DialError::NotPaired);
             return;
         }
@@ -1246,7 +1417,7 @@ impl Target {
                 SHORT_LIVED.as_secs(),
                 state.short_lived
             );
-            info!(remote = %self.id.fmt_short(), "{e}");
+            info!(remote = %self.id, "{e}");
             self.failed(&mut state, &DialError::Unreachable(Arc::new(e)));
             return;
         }
@@ -1289,7 +1460,7 @@ impl Target {
         direct.sort_by_key(|(unselected, _)| *unselected);
         self.config
             .addrs
-            .remember(self.id, direct.into_iter().map(|(_, addr)| addr));
+            .remember(self.id.server, direct.into_iter().map(|(_, addr)| addr));
     }
 
     /// Drops `session` unless someone already replaced it.
@@ -1332,7 +1503,7 @@ impl Target {
             return;
         }
         info!(
-            remote = %self.id.fmt_short(),
+            remote = %self.id,
             state = %status.state,
             generation = status.generation,
             "connection state"
@@ -1435,7 +1606,7 @@ impl Target {
                 "server picked unknown ALPN {alpn:?}"
             ))));
         };
-        debug!(remote = %self.id.fmt_short(), ?picked, "server picked protocol");
+        debug!(remote = %self.id, ?picked, "server picked protocol");
         self.state().learned = Some(picked);
         match picked {
             Protocol::Dumbpipe => Ok(Dialed::Dumbpipe(Arc::new(Mutex::new(Some(conn))))),
@@ -1461,7 +1632,7 @@ impl Target {
             None => {
                 let addr = {
                     let state = self.state();
-                    let remembered = self.config.addrs.get(self.id);
+                    let remembered = self.config.addrs.get(self.id.server);
                     state
                         .addr
                         .clone()
@@ -1489,7 +1660,7 @@ impl Target {
             .await
             .map_err(|e| ConnectError::Other(e.into()))?;
         debug!(
-            remote = %self.id.fmt_short(),
+            remote = %self.id,
             connect_ms = started.elapsed().as_millis() as u64,
             path = %path_label(&conn),
             "dumbpipe stream open"
@@ -1701,7 +1872,7 @@ async fn watch_connection(
                 _ => "no answer to a new stream",
             };
             info!(
-                remote = %target.id.fmt_short(),
+                remote = %target.id,
                 quiet_ms = last_at.elapsed().as_millis() as u64,
                 "connection {why}, dialling again"
             );
@@ -1712,7 +1883,7 @@ async fn watch_connection(
         }
     };
     if let End::Closed = end {
-        debug!(remote = %target.id.fmt_short(), ?reason, "connection closed");
+        debug!(remote = %target.id, ?reason, "connection closed");
     }
     target.connection_ended(&session, reason, last_at);
 }
@@ -1754,7 +1925,7 @@ async fn redial(target: Weak<Target>, wake: Arc<Notify>, short_lived: u32) {
             let unused = state.last_used.elapsed() >= target.config.idle_timeout;
             match &mut state.phase {
                 Phase::Unreachable { checking, .. } if unused => {
-                    debug!(remote = %target.id.fmt_short(), "unused, no longer dialling");
+                    debug!(remote = %target.id, "unused, no longer dialling");
                     *checking = false;
                     state.redial = None;
                     return;
@@ -1774,7 +1945,7 @@ async fn redial(target: Weak<Target>, wake: Arc<Notify>, short_lived: u32) {
                 let result = session.wait().await;
                 target.release(&session, &result);
             }
-            Err(e) => debug!(remote = %target.id.fmt_short(), "no endpoint to dial from: {e:#}"),
+            Err(e) => debug!(remote = %target.id, "no endpoint to dial from: {e:#}"),
         }
         backoff = (backoff * 2).min(max);
     }
@@ -1806,7 +1977,7 @@ async fn close_when_idle(target: Weak<Target>, generation: u64, idle: Duration) 
             target.endpoint_closed(&mut state);
             state.endpoint.take().expect("checked above").1
         };
-        debug!(remote = %target.id.fmt_short(), "closing idle endpoint");
+        debug!(remote = %target.id, "closing idle endpoint");
         endpoint.close().await;
         return;
     }
@@ -1958,5 +2129,54 @@ impl Drop for IrohStream {
                 drop(keep);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_hosts() {
+        let app = SecretKey::from_bytes(&[1; 32]).public();
+        let server = SecretKey::from_bytes(&[2; 32]).public();
+        let own = TargetId::own(server);
+        assert!(own.is_own());
+        assert_eq!(own.host(), host_for(server));
+        assert_eq!(TargetId::backend(server, server), own);
+        assert_eq!(TargetId::from(server), own);
+        assert_eq!(own.header(), StreamHeader::default());
+
+        let backend = TargetId::backend(app, server);
+        assert!(!backend.is_own());
+        assert_eq!(
+            backend.host(),
+            format!("{}.{}.alt", server.to_z32(), app.to_z32())
+        );
+        assert_eq!(backend.host().len(), 52 + 1 + 52 + 4);
+        assert_eq!(backend.header().from, Some(app));
+        assert_eq!(id_from_host(&backend.host()), None);
+
+        for id in [own, backend] {
+            assert_eq!(TargetId::from_host(&id.host()), Some(id));
+            let loud = format!("{}.", id.host().to_ascii_uppercase());
+            assert_eq!(TargetId::from_host(&loud), Some(id));
+        }
+        for bad in [
+            format!("{}.{}.alt", server.to_z32(), server.to_z32()),
+            format!("x.{}.{}.alt", server.to_z32(), app.to_z32()),
+            format!("{}.{}", server.to_z32(), app.to_z32()),
+            format!("notes.{}.alt", app.to_z32()),
+            format!("{}..alt", server.to_z32()),
+            ".alt".to_owned(),
+            "alt".to_owned(),
+        ] {
+            assert_eq!(TargetId::from_host(&bad), None, "{bad}");
+        }
+        assert_eq!(own.to_string(), server.fmt_short().to_string());
+        assert_eq!(
+            backend.to_string(),
+            format!("{}@{}", server.fmt_short(), app.fmt_short())
+        );
     }
 }
