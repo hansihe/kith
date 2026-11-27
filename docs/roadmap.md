@@ -9,8 +9,9 @@ in no particular order within each group.
   behind it which phone sent a request. Planned: an optional header with the
   phone's id (removing any the browser sent). Apps embedding `kith-server`
   already get it.
-- **Subdomain origins:** several apps under one endpoint
-  (`notes.<id>.alt`). The stream header reserves a field for it.
+- **Apps with several backends, and signed apps** served from https or a
+  local bundle: see [apps-and-backends.md](apps-and-backends.md). It drops
+  the reserved subdomain origins (`notes.<id>.alt`).
 - **npm package for [`web/kith.d.ts`](../web/kith.d.ts)**, so apps don't
   have to copy it.
 - Running `kith serve` as a background service could be easier.
