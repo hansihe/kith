@@ -1,11 +1,9 @@
 # Proposal: apps, backends and app sources
 
-Status: steps 1 to 3 of the [order of work](#order-of-work) are built
-(backends for iroh apps, signed apps from https, local bundles; see
-[What was built](#what-was-built) for where the code chose details). Of
-step 4, [releases and updates](#releases-and-updates), parts 1 and 2 are
-built; part 3 (range requests) is a proposal. Where
-this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
+Status: all four steps of the [order of work](#order-of-work) are built
+(backends for iroh apps, signed apps from https, local bundles, [releases
+and updates](#releases-and-updates)); see [What was built](#what-was-built)
+for where the code chose details. Where this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
 those describe what exists today.
 
 Today an app is one iroh server: its pages are loaded from it at
@@ -327,12 +325,13 @@ Which source a phone uses:
   directory source (files are kept by hash), the bundle from a release
   source. The bundle's manifest must be the one checked, byte for byte (a
   release still uploading fails and is tried again).
-- Later, **ranges into the bundle**: a zip compresses each entry by
-  itself and lists them at its end, so an update can fetch that list with
-  one `Range` request, then only the entries whose hashes the phone
-  lacks, in merged ranges, into a sparse local copy that the zip reader
-  opens as usual. It falls back to the whole file when the server answers
-  `200`, when most bytes changed, or on a first install.
+- **Ranges into the bundle**: a zip compresses each entry by itself and
+  lists them at its end, so an update fetches the file's start (its
+  length, and the manifest, which `kith bundle` writes first) and its end
+  (that list) with a `Range` request each, then only the entries whose
+  hashes the phone lacks, in merged ranges, into a sparse local copy that
+  the zip reader opens as usual. It falls back to the whole file when the
+  server answers `200`, when most bytes changed, or on a first install.
 
 ### Publishing from CI
 
@@ -378,7 +377,7 @@ host sees this; users see the host in app info.
 
 ## What was built
 
-All three steps. Where the details above left a choice, this is what the
+All four steps. Where the details above left a choice, this is what the
 code does:
 
 - **The manifest** (`kith_proto::SignedManifest`): paths are absolute and
@@ -503,6 +502,37 @@ Step 4, part 2 (the phone's side):
   tests; check 14f (`window.kith.update`) and 12c of `device-check --ui`
   (a release source end to end, the background job run by hand).
 
+Step 4, part 3 (ranges into the bundle, `tunnel_core::ranged`):
+
+- **Only updates** use ranges: a bundle source's first install gets the
+  whole file. An update asks for the first 64 KiB, which gives the
+  file's length (`Content-Range`) and its manifest, then the last 64 KiB
+  (the end record and, for most apps, the whole list of entries) and the
+  rest of the list if it is longer. Not a suffix range (`bytes=-N`):
+  GitHub's release files answer those with a `501`.
+- **Entries** span from their local header to the next entry's (or the
+  list), from the list alone; the manifest's entry and those of files the
+  phone lacks are fetched, joined when at most 32 KiB apart, and at most
+  32 requests (the smallest gaps are joined first). Later requests go to
+  the URL the first one was redirected to (a release's file, not
+  `latest`), and each answer must be a `206` of the same length and
+  `ETag`.
+- **The whole file** instead: when the first answer is a `200` (it is
+  kept), when the start, the end and the entries would be over half the
+  file, for a zip64 archive or one with bytes before its first entry,
+  and once when a range is answered otherwise (a capped range, the file
+  replaced meanwhile). The sparse copy is then checked as the whole file
+  is: its manifest must be the source's, each entry is checked against
+  its hash.
+- **Checks**: `cargo test -p tunnel-core --test signed`
+  (`updates_fetch_only_the_bundles_new_entries`: through `latest`
+  redirects, a host without ranges, most bytes changed; the test host
+  answers suffix ranges with a `501`, as GitHub does) and unit tests of
+  the zip's end record, `Content-Range` and merging; 12c of
+  `device-check --ui` (installed whole, updated by three ranges). Tried
+  against a GitHub release's zip by hand: an entry in its middle cost its
+  start, its end and one 7.5 KB range of 2 MB.
+
 ## Alternatives considered
 
 - **One identity per backend, shared by apps through grants** (the app asks
@@ -566,4 +596,4 @@ Step 4, part 2 (the phone's side):
       `window.kith.update`.
    3. Range requests into bundles.
 
-1 to 3, and parts 1 and 2 of 4, are built.
+All four are built.

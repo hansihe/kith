@@ -75,8 +75,10 @@ import base64
 import functools
 import hashlib
 import http.server
+import io
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -1856,7 +1858,8 @@ def run_ui(args, out):
         newer release found from app info, offered by the window's bar
         and applied by its Reload; a release whose bundle lags its
         manifest shows as failing in the list and app info; a link with
-        another source rescues it; the background job finds the next."""
+        another source rescues it; the background job finds the next.
+        Updates fetch only the bundle's new entries, by ranges."""
         work = out / "release"
         shutil.rmtree(work, ignore_errors=True)
         root = work / "srv"
@@ -1879,6 +1882,9 @@ def run_ui(args, out):
                 index = app / "index.html"
                 index.write_text(index.read_text().replace(
                     "<title>Kith signed app check</title>", f"<title>Kith release v{version}</title>"))
+                # Large files that don't change, around the page that does.
+                for name, seed in (("a.bin", 1), ("z.bin", 2)):
+                    (app / name).write_bytes(random.Random(seed).randbytes(200_000))
             signed = json.loads(subprocess.run(
                 ["kith", "sign", str(app), "--key", str(key), "--version", str(version),
                  "--src", src, "--bundle", "notes.kith"],
@@ -1895,9 +1901,31 @@ def run_ui(args, out):
                 os.utime(dest / f, (mtime[0], mtime[0]))
             return signed
 
+        served = []  # (path, status, length) of each request
+
         class Quiet(http.server.SimpleHTTPRequestHandler):
+            """Static files, and a single byte range of one with a 206."""
+
             def log_message(self, *a):
                 pass
+
+            def send_head(self):
+                path = self.translate_path(self.path)
+                asked = re.fullmatch(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+                if not asked or not os.path.isfile(path):
+                    head = super().send_head()  # None for a 304 or 404
+                    if head is not None and os.path.isfile(path):
+                        served.append((self.path, 200, os.path.getsize(path)))
+                    return head
+                data = Path(path).read_bytes()
+                first, last = int(asked[1]), min(int(asked[2] or len(data) - 1), len(data) - 1)
+                self.send_response(206)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
+                self.send_header("Content-Length", str(last - first + 1))
+                self.end_headers()
+                served.append((self.path, 206, last - first + 1))
+                return io.BytesIO(data[first:last + 1])
 
         server = http.server.ThreadingHTTPServer(
             ("127.0.0.1", port), functools.partial(Quiet, directory=str(root)))
@@ -1916,11 +1944,15 @@ def run_ui(args, out):
             step("release: installed from its link", bool(opened and "APP_OPEN" in opened.group(0)),
                  opened.group(0) if opened else "nothing happened")
 
+            whole = [(st, n) for p, st, n in served if p == "/rel/notes.kith"]
+            first_size = (root / "rel" / "notes.kith").stat().st_size
+
             # A new release, found from app info; the open window offers it.
             release(2, "rel")
             home(clear_log=True)
             ui.tap(rid=f"menu:{host}")
             ui.tap(rid="menu_info")
+            served.clear()
             ui.tap(rid="check_update")
             said = ui.wait_text("info_update", "Version 2 is ready: reload to use it")
             last = (ui.find(ui.dump(), rid="info_last_check") or {}).get("text", "")
@@ -1930,6 +1962,12 @@ def run_ui(args, out):
             step("release: app info finds version 2; the list says so",
                  said == "Version 2 is ready: reload to use it" and "version 2 downloaded" in last
                  and listed == "Update ready", f"{said!r}; last check {last!r}; list {listed!r}")
+            ranged = [(st, n) for p, st, n in served if p == "/rel/notes.kith"]
+            size = (root / "rel" / "notes.kith").stat().st_size
+            step("release: installed whole, updated by ranges of the new entries",
+                 whole == [(200, first_size)] and len(ranged) == 3 and all(st == 206 for st, _ in ranged)
+                 and sum(n for _, n in ranged) < size / 2,
+                 f"install {whole}; update {ranged} of {size} bytes")
             open_from_list(host)
             ui.wait(rid="update_bar")
             ui.screenshot(out / "release-bar.png")

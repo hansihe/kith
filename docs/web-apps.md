@@ -291,7 +291,9 @@ jobs:
 The add link `kith sign` prints is
 `kith://add?app=<key>&src=https%3A%2F%2Fgithub.com%2F<owner>%2F<repo>%2Freleases%2Flatest%2Fdownload%2F`.
 Phones check `kith.manifest` and download `notes.kith` only for a newer
-version; prereleases aren't `latest`, so they don't reach phones.
+version, and then only its changed files where the host answers byte
+ranges (GitHub does); prereleases aren't `latest`, so they don't reach
+phones.
 
 ### Without a host: `.kith` files
 

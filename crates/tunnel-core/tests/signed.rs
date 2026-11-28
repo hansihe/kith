@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -19,16 +20,32 @@ use tunnel_core::{
 };
 
 /// A static host: paths to bytes, changed by the test. Answers with an
-/// `ETag` (the body's hash) and `304` to a matching `If-None-Match`, and
-/// redirects the paths in `redirects`.
+/// `ETag` (the body's hash) and `304` to a matching `If-None-Match`, a
+/// single `Range` with a `206` (unless `ranges` is off) but a suffix range
+/// (`bytes=-n`) with a `501` as GitHub's release files do, and redirects
+/// the paths in `redirects`.
 struct Source {
     port: u16,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     redirects: Arc<Mutex<HashMap<String, String>>>,
+    ranges: Arc<AtomicBool>,
     hits: Arc<Mutex<Vec<String>>>,
-    /// Every request's path and status.
-    log: Arc<Mutex<Vec<(String, u16)>>>,
+    /// Every request's path, status and body length.
+    log: Arc<Mutex<Vec<(String, u16, usize)>>>,
     task: tokio::task::JoinHandle<()>,
+}
+
+/// The bytes of `len` that a `Range` header asks for: `bytes=a-b` or
+/// `bytes=a-`.
+fn range_of(value: &str, len: usize) -> Option<std::ops::Range<usize>> {
+    let (first, last) = value.strip_prefix("bytes=")?.split_once('-')?;
+    let first: usize = first.parse().ok()?;
+    let end = if last.is_empty() {
+        len
+    } else {
+        (last.parse::<usize>().ok()? + 1).min(len)
+    };
+    (first < end).then_some(first..end)
 }
 
 impl Source {
@@ -38,12 +55,19 @@ impl Source {
         let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let redirects: Arc<Mutex<HashMap<String, String>>> = Arc::default();
         let hits: Arc<Mutex<Vec<String>>> = Arc::default();
-        let log: Arc<Mutex<Vec<(String, u16)>>> = Arc::default();
-        let (f, r, h, l) = (files.clone(), redirects.clone(), hits.clone(), log.clone());
+        let log: Arc<Mutex<Vec<(String, u16, usize)>>> = Arc::default();
+        let ranges = Arc::new(AtomicBool::new(true));
+        let (f, r, h, l, rg) = (
+            files.clone(),
+            redirects.clone(),
+            hits.clone(),
+            log.clone(),
+            ranges.clone(),
+        );
         let task = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let (f, r, h, l) = (f.clone(), r.clone(), h.clone(), l.clone());
+                let (f, r, h, l, rg) = (f.clone(), r.clone(), h.clone(), l.clone(), rg.clone());
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |req: Request<_>| {
                         let path = percent_encoding::percent_decode_str(req.uri().path())
@@ -53,11 +77,17 @@ impl Source {
                         h.lock().unwrap().push(path.clone());
                         let body = f.lock().unwrap().get(&path).cloned();
                         let redirect = r.lock().unwrap().get(&path).cloned();
-                        let if_none_match = req
-                            .headers()
-                            .get("if-none-match")
-                            .map(|v| v.to_str().unwrap().to_owned());
+                        let header = |name| {
+                            req.headers()
+                                .get(name)
+                                .map(|v: &hyper::header::HeaderValue| {
+                                    v.to_str().unwrap().to_owned()
+                                })
+                        };
+                        let if_none_match = header("if-none-match");
+                        let range = header("range").filter(|_| rg.load(Ordering::Relaxed));
                         let mut res = Response::new(Full::new(Bytes::new()));
+                        let mut sent = 0;
                         if let Some(to) = redirect {
                             *res.status_mut() = StatusCode::FOUND;
                             res.headers_mut().insert("location", to.parse().unwrap());
@@ -65,14 +95,30 @@ impl Source {
                             let etag = format!("\"{}\"", FileEntry::of(&b).hex());
                             if if_none_match.as_deref() == Some(&etag) {
                                 *res.status_mut() = StatusCode::NOT_MODIFIED;
+                            } else if let Some(range) = range {
+                                match range_of(&range, b.len()) {
+                                    None => *res.status_mut() = StatusCode::NOT_IMPLEMENTED,
+                                    Some(r) => {
+                                        let content_range =
+                                            format!("bytes {}-{}/{}", r.start, r.end - 1, b.len());
+                                        *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+                                        res.headers_mut().insert(
+                                            "content-range",
+                                            content_range.parse().unwrap(),
+                                        );
+                                        sent = r.len();
+                                        *res.body_mut() = Full::new(Bytes::copy_from_slice(&b[r]));
+                                    }
+                                }
                             } else {
+                                sent = b.len();
                                 *res.body_mut() = Full::new(Bytes::from(b));
                             }
                             res.headers_mut().insert("etag", etag.parse().unwrap());
                         } else {
                             *res.status_mut() = StatusCode::NOT_FOUND;
                         }
-                        l.lock().unwrap().push((path, res.status().as_u16()));
+                        l.lock().unwrap().push((path, res.status().as_u16(), sent));
                         async move { Ok::<_, Infallible>(res) }
                     });
                     hyper::server::conn::http1::Builder::new()
@@ -86,6 +132,7 @@ impl Source {
             port,
             files,
             redirects,
+            ranges,
             hits,
             log,
             task,
@@ -139,13 +186,20 @@ impl Source {
         signed
     }
 
-    /// Statuses of the requests for `path` since the last call.
+    /// Statuses of the requests for `path` since the last call (of this
+    /// or [`Self::requests`]).
     fn statuses(&self, path: &str) -> Vec<u16> {
+        self.requests(path).into_iter().map(|(s, _)| s).collect()
+    }
+
+    /// Statuses and body lengths of the requests for `path` since the last
+    /// call.
+    fn requests(&self, path: &str) -> Vec<(u16, usize)> {
         let mut log = self.log.lock().unwrap();
         let got = log
             .iter()
-            .filter(|(p, _)| p == path)
-            .map(|(_, s)| *s)
+            .filter(|(p, ..)| p == path)
+            .map(|(_, s, n)| (*s, *n))
             .collect();
         log.clear();
         got
@@ -876,6 +930,99 @@ async fn unchanged_manifests_cost_a_304() {
         UpdateCheck::Staged { version: 3 }
     );
     assert_eq!(source.statuses("/app/kith.manifest"), [200]);
+}
+
+/// `len` bytes that don't compress, the same for the same `seed`.
+fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn updates_fetch_only_the_bundles_new_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let src = source.url("/latest");
+    // Two large files around a small one, as `releases/latest/download/`
+    // serves them: redirected to the newest release's files.
+    let (a, z) = (noise(1, 400 << 10), noise(2, 400 << 10));
+    let release = |version: u64, page: &[u8], a: &[u8], z: &[u8]| {
+        let prefix = format!("/v{version}");
+        let files: &[(&str, &[u8])] = &[("/a.mp4", a), ("/index.html", page), ("/z.mp4", z)];
+        source.release(dir.path(), &prefix, &key, version, Some(src.clone()), files);
+        let mut redirects = source.redirects.lock().unwrap();
+        for name in ["kith.manifest", "notes.kith"] {
+            redirects.insert(
+                format!("/latest/{name}"),
+                format!("{}{name}", source.url(&prefix)),
+            );
+        }
+        source.files.lock().unwrap()[&format!("{prefix}/notes.kith")].len()
+    };
+    let apps = Arc::new(SignedApps::new(dir.path().join("store")).unwrap());
+
+    // A first install gets the whole bundle, without ranges.
+    let len = release(1, b"<p>v1", &a, &z);
+    apps.add(&source.link_at(id, "/latest")).await.unwrap();
+    assert_eq!(source.requests("/v1/notes.kith"), [(200, len)]);
+
+    // An update gets the start of the file (with the manifest), its end
+    // (the list of entries) and the new page; only the first request goes
+    // through "latest".
+    let len = release(2, b"<p>v2", &a, &z);
+    source.take_hits();
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
+    let got = source.requests("/v2/notes.kith");
+    let sent: usize = got.iter().map(|(_, n)| n).sum();
+    assert!(got.iter().all(|(s, _)| *s == 206), "{got:?}");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(sent < len / 4, "{sent} of {len} bytes");
+    let hits = source.take_hits();
+    assert_eq!(
+        hits.iter().filter(|h| *h == "/latest/notes.kith").count(),
+        1,
+        "{hits:?}"
+    );
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v2");
+    assert_eq!(get(&apps, id, "/z.mp4", SUB).await.body, z);
+
+    // A host without ranges sends all of it, once.
+    source.ranges.store(false, Ordering::Relaxed);
+    let len = release(3, b"<p>v3", &a, &z);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 3 }
+    );
+    assert_eq!(source.requests("/v3/notes.kith"), [(200, len)]);
+    source.ranges.store(true, Ordering::Relaxed);
+
+    // When most of it changed, the whole file after its start and end.
+    let (a2, z2) = (noise(3, 400 << 10), noise(4, 400 << 10));
+    let len = release(4, b"<p>v3", &a2, &z2);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 4 }
+    );
+    let got = source.requests("/v4/notes.kith");
+    assert_eq!(
+        got.iter().map(|(s, _)| *s).collect::<Vec<_>>(),
+        [206, 206, 200]
+    );
+    assert_eq!(got[2].1, len);
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v3");
+    assert_eq!(get(&apps, id, "/a.mp4", SUB).await.body, a2);
 }
 
 #[tokio::test]

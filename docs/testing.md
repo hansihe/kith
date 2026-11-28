@@ -103,8 +103,9 @@ test app's port is reversed over adb, for check 9. Output goes to
   its info, updated by a newer file while its window is open, an older one
   and a file that isn't a bundle, after a restart, removed with its
   files); a signed app updating from a GitHub-style release source
-  (installed from its link, a new release found from app info and applied
-  by the window's bar, an incomplete release shown as failing in the list
+  (installed from its link, a new release found from app info, fetched by
+  ranges of its new entries and applied by the window's bar, an
+  incomplete release shown as failing in the list
   and app info, a link with another source, the background job scheduled
   with its constraints and run once in a process of its own, through a
   debug-only receiver, as WorkManager won't run a periodic job early);

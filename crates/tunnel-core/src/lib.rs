@@ -7,6 +7,7 @@ pub mod addr_book;
 pub mod bundle;
 pub mod connector;
 pub mod iroh_connector;
+mod ranged;
 pub mod signed;
 pub mod socks;
 

@@ -65,8 +65,9 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use url::Url;
 
-use crate::bundle::Bundle;
+use crate::bundle::{self, Bundle};
 use crate::connector::{BoxStream, ConnectError, Connector};
+use crate::ranged;
 use crate::{IrohConnector, host_for, id_from_host};
 
 /// How often a page load checks for an update, at most.
@@ -817,7 +818,8 @@ impl SignedApps {
 impl SignedApps {
     /// Fetches the bundle `name` from `src` and extracts the files of
     /// `manifest` that `dir` lacks. The bundle's manifest must be
-    /// `manifest`, byte for byte.
+    /// `manifest`, byte for byte. For an update, only the entries needed,
+    /// if the source answers ranges (see [`ranged`](crate::ranged)).
     async fn fetch_bundle(
         &self,
         id: PublicKey,
@@ -826,30 +828,25 @@ impl SignedApps {
         manifest: &SignedManifest,
         dir: &Path,
     ) -> Result<(), SignedAppError> {
-        let wanted = manifest
-            .manifest()
-            .files
-            .values()
-            .filter(|f| !dir.join(FILES).join(f.hex()).exists())
-            .count();
-        if wanted == 0 {
+        let listed = bundle::listed(manifest);
+        let wanted: Vec<String> = listed
+            .iter()
+            .filter(|(_, f)| !dir.join(FILES).join(f.hex()).exists())
+            .map(|(path, _)| bundle::entry_name(path).to_owned())
+            .collect();
+        if wanted.is_empty() {
             return Ok(());
         }
         let url = src.join(name).map_err(|e| SignedAppError::Fetch {
             url: format!("{src}{name}"),
             error: e.to_string(),
         })?;
-        debug!(app = %id.fmt_short(), %url, wanted, "fetching the bundle");
+        debug!(app = %id.fmt_short(), %url, wanted = wanted.len(), "fetching the bundle");
+        // A first install needs all of it.
+        let wanted = (wanted.len() < listed.len()).then_some(wanted);
         let tmp = dir.join(format!("bundle.{:016x}.tmp", rand::random::<u64>()));
         let result = async {
-            let mut out = fs::File::create(&tmp)?;
-            fetch(&self.http, &url, MAX_BUNDLE_LEN, None, |chunk| {
-                out.write_all(chunk)
-            })
-            .await
-            .map_err(|e| e.for_path(name))?;
-            out.sync_all()?;
-            drop(out);
+            ranged::download(&self.http, &url, name, wanted, &tmp).await?;
             let (tmp, files, expected) = (tmp.clone(), dir.join(FILES), manifest.clone());
             let from = url.to_string();
             blocking(move || {
@@ -916,7 +913,7 @@ enum Files {
 }
 
 /// Runs blocking file work (zip reading) off the runtime's threads.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, SignedAppError> + Send + 'static,
 ) -> Result<T, SignedAppError> {
     tokio::task::spawn_blocking(f)
@@ -1107,14 +1104,22 @@ fn load(
     Ok(Some(app))
 }
 
-enum FetchError {
+pub(crate) enum FetchError {
     Fetch { url: String, error: String },
     TooLarge,
     Io(io::Error),
 }
 
 impl FetchError {
-    fn for_path(self, path: &str) -> SignedAppError {
+    /// An answer other than the one asked for.
+    pub(crate) fn status(url: &Url, response: &reqwest::Response) -> Self {
+        Self::Fetch {
+            url: url.to_string(),
+            error: response.status().to_string(),
+        }
+    }
+
+    pub(crate) fn for_path(self, path: &str) -> SignedAppError {
         match self {
             Self::Fetch { url, error } => SignedAppError::Fetch { url, error },
             Self::TooLarge => SignedAppError::TooLarge {
@@ -1134,58 +1139,86 @@ async fn fetch(
     url: &Url,
     limit: u64,
     validators: Option<&Validators>,
-    mut sink: impl FnMut(&[u8]) -> io::Result<()>,
+    sink: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Result<Option<Validators>, FetchError> {
-    let failed = |error: String| FetchError::Fetch {
-        url: url.to_string(),
-        error,
-    };
-    let mut request = http
-        .get(url.clone())
-        .header(header::CACHE_CONTROL, "no-cache");
+    let mut headers = Vec::new();
     if let Some(v) = validators {
         if let Some(etag) = &v.etag {
-            request = request.header(header::IF_NONE_MATCH, etag);
+            headers.push((header::IF_NONE_MATCH, etag.clone()));
         }
         if let Some(modified) = &v.last_modified {
-            request = request.header(header::IF_MODIFIED_SINCE, modified);
+            headers.push((header::IF_MODIFIED_SINCE, modified.clone()));
         }
     }
-    let mut response = request.send().await.map_err(|e| failed(format!("{e:#}")))?;
+    let response = send(http, url, headers).await?;
     if validators.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(None);
     }
     if response.status() != reqwest::StatusCode::OK {
-        return Err(failed(response.status().to_string()));
+        return Err(FetchError::status(url, &response));
     }
-    let value = |name| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|v: &HeaderValue| v.to_str().ok())
-            .map(str::to_owned)
-    };
     let fresh = Validators {
-        etag: value(header::ETAG),
-        last_modified: value(header::LAST_MODIFIED),
+        etag: header_value(&response, header::ETAG),
+        last_modified: header_value(&response, header::LAST_MODIFIED),
         version: 0,
     };
+    read_body(url, response, limit, sink).await?;
+    Ok(Some(fresh))
+}
+
+/// Sends a GET for `url` with `headers` (redirects followed, caches
+/// bypassed).
+pub(crate) async fn send(
+    http: &reqwest::Client,
+    url: &Url,
+    headers: Vec<(header::HeaderName, String)>,
+) -> Result<reqwest::Response, FetchError> {
+    let mut request = http
+        .get(url.clone())
+        .header(header::CACHE_CONTROL, "no-cache");
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    request.send().await.map_err(|e| FetchError::Fetch {
+        url: url.to_string(),
+        error: format!("{e:#}"),
+    })
+}
+
+pub(crate) fn header_value(
+    response: &reqwest::Response,
+    name: header::HeaderName,
+) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|v: &HeaderValue| v.to_str().ok())
+        .map(str::to_owned)
+}
+
+/// Hands `response`'s body (from `url`) to `sink`, failing beyond `limit`
+/// bytes.
+pub(crate) async fn read_body(
+    url: &Url,
+    mut response: reqwest::Response,
+    limit: u64,
+    mut sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), FetchError> {
     if response.content_length().is_some_and(|n| n > limit) {
         return Err(FetchError::TooLarge);
     }
     let mut len = 0u64;
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| failed(format!("{e:#}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| FetchError::Fetch {
+        url: url.to_string(),
+        error: format!("{e:#}"),
+    })? {
         len += chunk.len() as u64;
         if len > limit {
             return Err(FetchError::TooLarge);
         }
         sink(&chunk).map_err(FetchError::Io)?;
     }
-    Ok(Some(fresh))
+    Ok(())
 }
 
 /// Fetches one file into `files/<hash>`, written to a temporary file and

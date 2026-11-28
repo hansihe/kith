@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use kith_proto::{FileEntry, MANIFEST_FILE, MAX_MANIFEST_LEN, SignedManifest};
@@ -109,16 +110,8 @@ impl Bundle {
         Ok(())
     }
 
-    /// Each file the manifest lists once (by hash), with a path to it.
     fn listed(&self) -> Vec<(String, FileEntry)> {
-        let mut seen = HashSet::new();
-        self.manifest
-            .manifest()
-            .files
-            .iter()
-            .filter(|(_, file)| seen.insert(**file))
-            .map(|(path, file)| (path.clone(), *file))
-            .collect()
+        listed(&self.manifest)
     }
 
     /// Reads the entry for `path` into `sink`, failing if it is missing,
@@ -133,7 +126,7 @@ impl Bundle {
             path: self.path.display().to_string(),
             error,
         };
-        let mut entry = match self.archive.by_name(path.trim_start_matches('/')) {
+        let mut entry = match self.archive.by_name(entry_name(path)) {
             Ok(entry) if !entry.is_dir() => entry,
             Ok(_) | Err(ZipError::FileNotFound) => return Err(bad(format!("no {path}"))),
             Err(e) => return Err(bad(format!("{path}: {e}"))),
@@ -169,6 +162,82 @@ impl Bundle {
         }
         Ok(())
     }
+}
+
+/// Each file `manifest` lists once (by hash), with the path a bundle has
+/// it at: the first that lists it.
+pub(crate) fn listed(manifest: &SignedManifest) -> Vec<(String, FileEntry)> {
+    let mut seen = HashSet::new();
+    manifest
+        .manifest()
+        .files
+        .iter()
+        .filter(|(_, file)| seen.insert(**file))
+        .map(|(path, file)| (path.clone(), *file))
+        .collect()
+}
+
+/// A bundle's entry name for a manifest path.
+pub(crate) fn entry_name(path: &str) -> &str {
+    path.trim_start_matches('/')
+}
+
+/// Where the central directory (the list of entries) of a zip whose last
+/// bytes are `tail`, starting at `tail_start` in the file, begins. `None`
+/// without an end record in `tail`, for a zip64 archive, or for one with
+/// bytes before its first entry: those are fetched whole.
+pub(crate) fn central_directory_start(tail: &[u8], tail_start: u64) -> Option<u64> {
+    const END: &[u8] = b"PK\x05\x06";
+    const END_LEN: usize = 22;
+    let u16_at = |i: usize| u16::from_le_bytes([tail[i], tail[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes(tail[i..i + 4].try_into().expect("4 bytes"));
+    // The end record is 22 bytes and a comment of up to 64 KiB.
+    let at = (0..=tail.len().checked_sub(END_LEN)?)
+        .rev()
+        .find(|&i| &tail[i..i + 4] == END && i + END_LEN + u16_at(i + 20) as usize == tail.len())?;
+    let (entries, size, start) = (u16_at(at + 10), u32_at(at + 12), u32_at(at + 16));
+    if entries == u16::MAX || size == u32::MAX || start == u32::MAX {
+        return None;
+    }
+    (u64::from(start) + u64::from(size) == tail_start + at as u64).then_some(start.into())
+}
+
+/// The byte ranges of the zip at `path` that hold the entries `names`:
+/// from each one's local header to the next entry's (or the central
+/// directory). Only the central directory is read, so the rest of the
+/// file may still be a hole. Names it doesn't have are left out.
+pub(crate) fn entry_spans(path: &Path, names: &[&str]) -> Result<Vec<Range<u64>>, SignedAppError> {
+    let bad = |error: String| SignedAppError::Bundle {
+        path: path.display().to_string(),
+        error,
+    };
+    let archive =
+        ZipArchive::new(fs::File::open(path)?).map_err(|e| bad(format!("not a zip file: {e}")))?;
+    let start_of = |i| {
+        archive
+            .by_index_data(i)
+            .map(|entry| entry.header_start())
+            .map_err(|e| bad(e.to_string()))
+    };
+    let mut starts = (0..archive.len())
+        .map(start_of)
+        .collect::<Result<Vec<_>, _>>()?;
+    let end = archive.central_directory_start();
+    starts.push(end);
+    starts.sort_unstable();
+    names
+        .iter()
+        .filter_map(|name| archive.index_for_name(name))
+        .map(|i| {
+            let start = start_of(i)?;
+            match starts.get(starts.partition_point(|s| *s <= start)) {
+                Some(&next) => Ok(start..next),
+                None => Err(bad(format!(
+                    "an entry at {start}, after the entries' list at {end}"
+                ))),
+            }
+        })
+        .collect()
 }
 
 /// Writes a bundle of the signed app in `dir` (its `kith.manifest` and
@@ -270,4 +339,46 @@ fn is_compressed(path: &str) -> bool {
             | "zst"
             | "zip"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn zip_with(comment: &str) -> Vec<u8> {
+        let mut zip = ZipWriter::new(io::Cursor::new(Vec::new()));
+        for name in ["a", "b"] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(&[7; 1000]).unwrap();
+        }
+        zip.set_comment(comment).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn finds_the_central_directory() {
+        for comment in ["", "PK\x05\x06 in a comment", &"c".repeat(60_000)] {
+            let zip = zip_with(comment);
+            let archive = ZipArchive::new(io::Cursor::new(&zip)).unwrap();
+            let start = archive.central_directory_start();
+            // From the whole file, or from its end only.
+            assert_eq!(
+                central_directory_start(&zip, 0),
+                Some(start),
+                "{comment:.20}"
+            );
+            let cut = zip.len() - 200 - comment.len();
+            assert_eq!(
+                central_directory_start(&zip[cut..], cut as u64),
+                Some(start)
+            );
+        }
+        let zip = zip_with("");
+        // No end record in what was fetched.
+        assert_eq!(central_directory_start(&zip[..zip.len() - 1], 0), None);
+        assert_eq!(central_directory_start(&zip[zip.len() - 10..], 0), None);
+        // Bytes before the first entry move every offset.
+        let prefixed = [b"#!/bin/sh\n".as_slice(), &zip].concat();
+        assert_eq!(central_directory_start(&prefixed, 0), None);
+    }
 }
