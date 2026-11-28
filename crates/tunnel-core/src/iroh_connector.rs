@@ -1758,10 +1758,14 @@ struct Liveness {
 impl Liveness {
     /// A stream header just went out after `heard`: the server should
     /// answer within [`ANSWER_TIMEOUT`] (or three round trips). One answer
-    /// at a time is enough.
+    /// at a time is enough while nothing was heard since the one due was
+    /// sent (an answer then counts for both). Otherwise that one was
+    /// answered, though the watcher hasn't looked yet, and this one is due.
     fn expect_answer(&self, heard: Heard) {
         let mut due = lock(&self.due);
-        if due.is_none() {
+        let answered = due
+            .is_some_and(|(sent, _)| sent.path != heard.path || heard.datagrams > sent.datagrams);
+        if due.is_none() || answered {
             let deadline = Instant::now() + ANSWER_TIMEOUT.max(heard.rtt * 3);
             *due = Some((heard, deadline));
             drop(due);
@@ -2135,6 +2139,26 @@ impl Drop for IrohStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_stream_is_due_once_the_last_was_heard_back() {
+        let heard = |datagrams| Heard {
+            path: None,
+            datagrams,
+            rtt: Duration::ZERO,
+        };
+        let due = |liveness: &Liveness| lock(&liveness.due).map(|(sent, _)| sent.datagrams);
+        let liveness = Liveness::default();
+        liveness.expect_answer(heard(5));
+        // Nothing heard in between: an answer counts for both.
+        liveness.expect_answer(heard(5));
+        assert_eq!(due(&liveness), Some(5));
+        // The first was answered, though the watcher hasn't looked yet:
+        // the second is due (it was dropped, and a dead server went
+        // unnoticed until the silence timeout).
+        liveness.expect_answer(heard(12));
+        assert_eq!(due(&liveness), Some(12));
+    }
 
     #[test]
     fn target_hosts() {
