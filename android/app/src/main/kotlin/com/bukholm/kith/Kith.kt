@@ -304,7 +304,7 @@ object Kith {
     /** Sends the extension the tunnel's proxy and CA. */
     private suspend fun pushConfig() {
         val proxy = tunnel.await().proxyConfig()
-        Engine.configure(ProxyConfig(proxy.port.toInt(), proxy.username, proxy.password, proxy.caDer))
+        Engine.configure(ProxyConfig(proxy.port.toInt(), proxy.password, proxy.caDer))
     }
 
     /** Waits for the running tunnel. Throws if it couldn't start. */

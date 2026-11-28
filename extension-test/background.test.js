@@ -17,7 +17,7 @@ const APP = "ph7se93cagiidtcynzkthopnbndxrx8zmkfced4hed5wiurafsio.alt";
 const OTHER = "dwyjcywhqdpgcjynghksbmgwdxreo8uxjx3jd3kwsi4sxpoiya7o.alt";
 const BACKEND = `5a776caca08fd144bc336f9edaaabcb9.${APP}`;
 const OTHERS_BACKEND = `5a776caca08fd144bc336f9edaaabcb9.${OTHER}`;
-const PROXY = { port: 4321, username: "u", password: "p" };
+const PROXY = { port: 4321, password: "p" };
 const CA = "MIIBkTCCATegAwIBAgIU"; // stands in for the tunnel's CA (base64 DER)
 
 /** A runtime.Port's fake: what was sent, and a way to deliver messages. */
@@ -161,6 +161,30 @@ test("cross-app refusal: which requests to .alt may go out", () => {
   }
 });
 
+test("the SOCKS username is the app a request is for, not its target", async () => {
+  const { listeners, context } = load({ config: PROXY });
+  const cases = [
+    // [what, details, username]
+    ["the app window opening its page", { type: "main_frame", url: http(APP), tabId: 1 }, APP],
+    ["the app's page fetching from its backend", { type: "xmlhttprequest", url: http(BACKEND), documentUrl: http(APP), tabId: 1 }, APP],
+    ["a third-party frame in the app: judged by the top",
+      { type: "xmlhttprequest", url: http(APP), documentUrl: "https://widget.example/",
+        frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, APP],
+    ["the app's service worker", { type: "xmlhttprequest", url: http(APP, "/api"), documentUrl: http(APP, "/sw.js"), tabId: -1 }, APP],
+    ["Gecko's own load", { type: "xmlhttprequest", url: http(BACKEND, "/manifest.json"), tabId: -1 }, APP],
+    // Requests the refusal stops; if it didn't, the tunnel would, as these
+    // usernames don't reach the target.
+    ["the app's page fetching from another app", { type: "xmlhttprequest", url: http(OTHER), documentUrl: http(APP), tabId: 1 }, APP],
+    ["another app's page fetching from this app's backend", { type: "xmlhttprequest", url: http(BACKEND), documentUrl: http(OTHER), tabId: 1 }, OTHER],
+    ["a page outside .alt", { type: "xmlhttprequest", url: http(APP), documentUrl: "http://127.0.0.1:8080/", tabId: 1 }, "127.0.0.1"],
+  ];
+  for (const [what, details, username] of cases) {
+    assert.equal(context.appOf(details), username, what);
+  }
+  const allowed = cases[1][1];
+  assert.equal((await listeners.proxy(allowed)).username, APP);
+});
+
 // docs/review.md, "Next": an originUrl without a host (a sandboxed frame,
 // a data: document) passes as the app's own load. The app window's
 // onLoadRequest stops these today; the extension should too.
@@ -179,7 +203,7 @@ test("both checks refuse: webRequest cancels, the proxy filter fails closed", as
   assert.deepEqual(plain(listeners.webRequest(allowed)), {});
   assert.equal((await listeners.proxy(refused)).port, 1);
   assert.deepEqual(plain(await listeners.proxy(allowed)), {
-    type: "socks", host: "127.0.0.1", port: 4321, username: "u", password: "p", proxyDNS: true,
+    type: "socks", host: "127.0.0.1", port: 4321, username: APP, password: "p", proxyDNS: true,
   });
   // A check that throws refuses too.
   const odd = { type: "xmlhttprequest", url: http(APP), documentUrl: http(APP), frameAncestors: [null], tabId: 1 };

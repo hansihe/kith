@@ -154,3 +154,37 @@ def test_direct_internet(args, driver, step):
         pytest.skip("--no-internet")
     driver.get("https://example.com/")
     step("9 direct (internet)", "Example" in driver.title, f"title: {driver.title!r}")
+
+
+def socks_connect(proxy, username, host, port=443):
+    """A SOCKS5 CONNECT to `host` through `kith socks` as `username`; the
+    reply code (0 succeeded, 2 not allowed), or None if auth failed."""
+    import socket
+
+    with socket.create_connection(("127.0.0.1", proxy["port"]), timeout=30) as s:
+        s.sendall(b"\x05\x01\x02")
+        assert s.recv(2) == b"\x05\x02"
+        user, password = username.encode(), proxy["password"].encode()
+        s.sendall(bytes([1, len(user)]) + user + bytes([len(password)]) + password)
+        if s.recv(2) != b"\x01\x00":
+            return None
+        name = host.encode()
+        s.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        return s.recv(10)[1]
+
+
+def test_tunnel_per_app(backend, step):
+    """10d. The tunnel itself, without the extension: the SOCKS username
+    names the app, and reaches that app's host and its backends only."""
+    proxy = backend.proxy
+    app, other, mine = backend.app_host, backend.other_host, backend.backend_host
+    cases = [
+        (app, app, 0), (app, mine, 0),
+        (other, app, 2), (other, mine, 2), (app, other, 2),
+        ("127.0.0.1", app, 2), (mine, mine, 2),
+    ]
+    got = [(user, host, socks_connect(proxy, user, host)) for user, host, _ in cases]
+    wrong = [f"{user[:8]}→{host[:8]}: {code}" for (user, host, code), (_, _, want) in zip(got, cases)
+             if code != want]
+    step("10d tunnel: each app's username reaches its own hosts only", not wrong,
+         "; ".join(wrong) or f"{len(cases)} cases")

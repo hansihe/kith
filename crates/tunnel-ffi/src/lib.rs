@@ -47,9 +47,9 @@ use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, AppRouter, Bundle, BundleAdded, CheckOutcome, Credentials, FailureKind,
-    IrohConnector, PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer,
-    TargetId, UpdateCheck, host_for, id_from_host,
+    AddLinkError, AppRouter, Auth, Bundle, BundleAdded, CheckOutcome, FailureKind, IrohConnector,
+    PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck,
+    host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -79,7 +79,9 @@ pub fn version() -> String {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ProxyConfig {
     pub port: u16,
-    pub username: String,
+    /// The SOCKS password. The username names the app a request is for,
+    /// as its host `<app id>.alt`: the proxy lets it reach that app's own
+    /// host and its backends only.
     pub password: String,
     /// The local CA (DER) behind every `.alt` host's certificate: apps are
     /// served over https only, and the browser must trust this CA (and
@@ -566,7 +568,7 @@ impl Tunnel {
             iroh: connector.clone(),
             signed: signed.clone(),
         });
-        let creds = Credentials::random();
+        let password = tunnel_core::Password::random();
         let ca = match &storage_dir {
             Some(dir) => tunnel_core::LocalCa::load_or_create(std::path::Path::new(dir)),
             None => tunnel_core::LocalCa::new(),
@@ -575,7 +577,7 @@ impl Tunnel {
         let server = runtime
             .block_on(SocksServer::bind(
                 "127.0.0.1:0".parse().expect("valid address"),
-                Some(creds.clone()),
+                Auth::PerApp(password.clone()),
                 router,
             ))
             .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?
@@ -604,8 +606,7 @@ impl Tunnel {
             server: Mutex::new(Some(server)),
             proxy: ProxyConfig {
                 port,
-                username: creds.username,
-                password: creds.password,
+                password: password.0,
                 ca_der: ca.der().to_vec(),
             },
             listener,
@@ -1225,7 +1226,7 @@ mod tests {
         .unwrap();
         let config = tunnel.proxy_config();
         assert_ne!(config.port, 0);
-        assert!(!config.username.is_empty() && !config.password.is_empty());
+        assert!(!config.password.is_empty());
         std::net::TcpStream::connect(("127.0.0.1", config.port)).unwrap();
 
         // A bare id registers without dialling.

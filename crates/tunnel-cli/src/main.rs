@@ -18,7 +18,8 @@ use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
 use tunnel_core::kith_proto::{AddLink, Link};
 use tunnel_core::{
-    AppRouter, Credentials, IrohConnector, LocalCa, SignedApps, SocksServer, TargetId, id_from_host,
+    AppRouter, Auth, IrohConnector, LocalCa, Password, SignedApps, SocksServer, TargetId,
+    id_from_host,
 };
 
 #[derive(Parser)]
@@ -36,8 +37,12 @@ enum Command {
     /// Apps are served over https only (`https://<id>.alt`), with TLS
     /// ended here by a local CA that the browser has to trust.
     ///
-    /// Prints one JSON line with the port, credentials, hostnames and the
-    /// CA (`ca`: base64 DER) on stdout once listening; logs go to stderr.
+    /// Clients authenticate with the printed password, and a username that
+    /// names the app a connection is for, its host `<app id>.alt`: that
+    /// reaches the app's own host and its backends only.
+    ///
+    /// Prints one JSON line with the port, password, hostnames and the CA
+    /// (`ca`: base64 DER) on stdout once listening; logs go to stderr.
     Socks {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:0")]
@@ -479,7 +484,7 @@ async fn socks(
         info!(%host, me = %connector.client_id(target), "backend added");
         hosts.push(host);
     }
-    let creds = Credentials::random();
+    let password = Password::random();
     let router = Arc::new(AppRouter {
         iroh: connector.clone(),
         signed,
@@ -490,7 +495,7 @@ async fn socks(
     }
     .context("the local CA")?;
     let ca = Arc::new(ca);
-    let server = SocksServer::bind(listen, Some(creds.clone()), router)
+    let server = SocksServer::bind(listen, Auth::PerApp(password.clone()), router)
         .await
         .with_context(|| format!("binding {listen}"))?
         .with_tls(ca.clone());
@@ -501,8 +506,8 @@ async fn socks(
         serde_json::json!({
             "host": addr.ip().to_string(),
             "port": addr.port(),
-            "username": creds.username,
-            "password": creds.password,
+            // The username is the app's host: see `Socks`.
+            "password": password.0,
             "hosts": hosts,
             "ca": data_encoding::BASE64.encode(ca.der()),
         })

@@ -467,11 +467,20 @@ know their host sees this; users see the host in app info.
 
 `tunnel-core`, wrapped for Android by `tunnel-ffi` (uniffi). It runs a
 SOCKS5 server on 127.0.0.1 that accepts only `CONNECT` to a domain name,
-with a random username and password that only the extension knows, and an
+with a random password that only the extension knows, and an
 `IrohConnector` that maps `<id>.alt` and `<backend id>.<app id>.alt` to an
 endpoint id and the phone's key for it. Only hosts that were added are
 dialled. In front of it, `AppRouter` answers a signed app's `<key>.alt`
 from `SignedApps` and sends everything else (its backends too) to iroh.
+
+The SOCKS username names the app a connection is for, as its host
+`<app id>.alt`, and the tunnel only lets it reach that host and the app's
+backends (`<backend id>.<app id>.alt`); anything else gets "not allowed"
+before a dial. So the browser has to say, for every connection, which app
+it is for, and keeping apps apart doesn't rest on the extension alone (see
+[cross-app refusal](#the-built-in-extension)). A browser with no extension
+(a desktop window per app) gets the same separation by giving each app's
+window its own username.
 
 ### Connection state
 
@@ -537,7 +546,7 @@ messaging.
   tunnel's SOCKS5 proxy with `proxyDNS`, so `.alt` names never reach DNS.
   Everything else goes direct.
 - **Fail closed.** Until the app has sent its config (proxy port,
-  credentials, prefs), `.alt` requests wait up to 10 s and then go to a dead
+  password, CA, prefs), `.alt` requests wait up to 10 s and then go to a dead
   proxy (port 1). An exception in the filter does the same. A request to
   `.alt` must never fall through to a direct connection.
 - **Cross-app refusal.** The tunnel attaches the phone's identity for an app
@@ -553,7 +562,11 @@ messaging.
   `webRequest.onBeforeRequest` cancels, and the proxy filter sends refused
   requests to the dead proxy (in GeckoView 158 the proxy filter alone missed
   some redirects that a service worker passed on). App windows also refuse
-  to show another app in a frame.
+  to show another app in a frame. Behind both, the proxy filter gives every
+  request the app it comes from as its SOCKS username (from the top-level
+  document, not the target), and the tunnel refuses other apps' hosts for
+  it: a request these checks miss, or one that keeps a proxy chosen for an
+  earlier URL, still can't reach another app.
 - **`window.kith`.** The app pushes every host's connection state, each
   app's backends and signed apps' versions. For each app's origin, a
   `contentScripts.register` entry carries the app's current view (its own

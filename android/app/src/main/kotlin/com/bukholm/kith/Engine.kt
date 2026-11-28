@@ -31,9 +31,11 @@ private const val NATIVE_APP = "tunnel"
 /**
  * Where the extension sends `*.alt` traffic: a SOCKS5 proxy on 127.0.0.1,
  * serving `https://<host>` only, with certificates from the local CA
- * [caDer] (DER), which the extension has Gecko trust.
+ * [caDer] (DER), which the extension has Gecko trust. The extension
+ * authenticates with [password] and, as the username, the app each request
+ * is for; the proxy lets that reach the app's own hosts only.
  */
-class ProxyConfig(val port: Int, val username: String, val password: String, val caDer: ByteArray)
+class ProxyConfig(val port: Int, val password: String, val caDer: ByteArray)
 
 /**
  * The process-wide Gecko side: the one [GeckoRuntime] (GeckoView allows a
@@ -244,7 +246,6 @@ object Engine {
             "proxy",
             JSONObject()
                 .put("port", proxy.port)
-                .put("username", proxy.username)
                 .put("password", proxy.password),
         )
         // The tunnel's local CA, which Gecko must trust before any .alt load.

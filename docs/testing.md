@@ -123,6 +123,7 @@ screenshots and logs.
 | x | EventSource, `sendBeacon` |
 | 9 | non-`.alt` traffic bypasses the proxy (loopback, and example.com unless `--no-internet`) |
 | 10a–10c | 17 kinds of request to the other app are refused, the same to the page's own app go through, and none from a page outside `.alt` arrive |
+| 10d | (desktop) the tunnel alone, without the extension: each app's SOCKS username reaches the app's host and backend, and not the other app's (or a username that isn't an app) |
 | 11 | `window.kith` reports the connection |
 | 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
 | 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (on the device) |
@@ -254,16 +255,17 @@ kith serve invite --state ./state --qr   # another link
 kith socks --identity ./phone.key --data-dir ./phone-data --add '<kith://add link>'
 ```
 
-`kith socks` prints one JSON line with its port, credentials, hostnames and
+`kith socks` prints one JSON line with its port, password, hostnames and
 CA (`ca`, base64 DER). It serves https only, with certificates from that
-CA. Then:
+CA, and the SOCKS username is the app a request is for: its host, which
+reaches that app and its backends. Then:
 
 ```sh
 kith socks ... > socks.json   # keeps running; then, in another terminal:
 python3 -c 'import base64, json; print(json.load(open("socks.json"))["ca"])' \
   | openssl base64 -d -A | openssl x509 -inform der -out kith-ca.pem
 curl --cacert kith-ca.pem \
-  --proxy 'socks5h://<username>:<password>@127.0.0.1:<port>' 'https://<host>/'
+  --proxy 'socks5h://<app host>:<password>@127.0.0.1:<port>' 'https://<host>/'
 ```
 
 Open mode works the same with `dumbpipe listen-tcp --host 127.0.0.1:3000`
