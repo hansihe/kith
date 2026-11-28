@@ -561,6 +561,15 @@ class Ui:
         else:
             self.dev.adb("shell", "input", "tap", str(x), str(y))
 
+    def set_text(self, rid, text):
+        """Sets field `rid`'s text through accessibility (Compose's SetText),
+        not the keyboard: long links typed with `input text` lose
+        characters on a slow emulator. Waits until the field has it."""
+        self.u2(resourceId=rid).set_text(text)
+        got = self.wait_text(rid, text, timeout=10)
+        if got != text:
+            raise RuntimeError(f"UI: field {rid} has {got!r} after setting {text!r}")
+
     def type(self, text):
         # `input text` takes %s for a space.
         self.dev.adb("shell", shlex.join(["input", "text", text.replace(" ", "%s")]))
