@@ -4,9 +4,12 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -87,7 +90,7 @@ class HomeActivity : ComponentActivity() {
         setContent {
             KithTheme {
                 val context = LocalContext.current
-                LaunchedEffect(Unit) { model.open.collect { AppActivity.open(context, it) } }
+                LaunchedEffect(Unit) { model.open.collect { AppActivity.open(context, it.app, reload = it.reload) } }
                 val apps by Kith.apps.collectAsStateWithLifecycle()
                 HomeScreen(apps, model, onOpen = { app, status -> AppActivity.open(this, app, status) })
             }
@@ -106,6 +109,14 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
+        val data = intent.data
+        // A .kith file. (file:// only from check.py, in debug builds.)
+        if (intent.action == Intent.ACTION_VIEW && data != null &&
+            (data.scheme == "content" || (data.scheme == "file" && DebugHooks.FILE_BUNDLES))
+        ) {
+            Log.i(TAG, "BUNDLE_OPEN ${intent.type}")
+            return model.openBundle(applicationContext, data)
+        }
         val link = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
             ACTION_ADD -> intent.getStringExtra(EXTRA_LINK) ?: return model.startPaste()
@@ -164,6 +175,8 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
 
     when (val step = model.step) {
         is Step.Paste -> PasteDialog(step, model)
+        Step.Reading -> ReadingDialog(model)
+        is Step.Failed -> FailedDialog(step, model)
         is Step.Confirm -> ConfirmDialog(step, model)
         null -> {}
     }
@@ -207,7 +220,8 @@ private fun EmptyState(modifier: Modifier) {
         Text("No apps yet", style = MaterialTheme.typography.titleLarge)
         Text(
             "To add an app, scan its QR code with your camera, or tap Add app and paste " +
-                "its link. Whoever runs the app can make one for you (kith serve invite).",
+                "its link. Whoever runs the app can make one for you (kith serve invite). " +
+                "An app's .kith file adds it too: open it with Kith.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -263,6 +277,11 @@ private fun AppRow(
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PasteDialog(step: Step.Paste, model: HomeModel) {
+    val context = LocalContext.current
+    // Any type: providers rarely know .kith files' type.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { model.openBundle(context.applicationContext, it) }
+    }
     AlertDialog(
         onDismissRequest = model::dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true },
@@ -287,7 +306,44 @@ private fun PasteDialog(step: Step.Paste, model: HomeModel) {
                 modifier = Modifier.testTag("paste_next"),
             ) { Text("Next") }
         },
-        dismissButton = { TextButton(onClick = model::dismiss) { Text("Cancel") } },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = { pick.launch(arrayOf("*/*")) },
+                    modifier = Modifier.testTag("pick_file"),
+                ) { Text("Open file") }
+                TextButton(onClick = model::dismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ReadingDialog(model: HomeModel) {
+    AlertDialog(
+        onDismissRequest = model::dismiss,
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("reading_dialog"),
+        title = { Text("Add an app") },
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text("  Reading the file…", style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        confirmButton = { TextButton(onClick = model::dismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun FailedDialog(step: Step.Failed, model: HomeModel) {
+    AlertDialog(
+        onDismissRequest = model::dismiss,
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("failed_dialog"),
+        title = { Text("Can't add this file") },
+        text = { Text(step.message, Modifier.testTag("add_error")) },
+        confirmButton = { TextButton(onClick = model::dismiss) { Text("OK") } },
     )
 }
 
@@ -297,7 +353,15 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
     AlertDialog(
         onDismissRequest = model::dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("confirm_dialog"),
-        title = { Text(if (step.saved) "Pair ${step.name} again?" else "Add this app?") },
+        title = {
+            Text(
+                when {
+                    step.bundle != null && step.saved -> "Update ${step.name}?"
+                    step.saved -> "Pair ${step.name} again?"
+                    else -> "Add this app?"
+                },
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -310,8 +374,16 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     )
                 }
                 val source = step.info.source
+                val bundle = step.bundle
                 Text(
                     when {
+                        bundle?.installed != null ->
+                            "Version ${bundle.version} of this app, from a file. This phone has version " +
+                                "${bundle.installed}; the new one is used from the app's next page load."
+                        bundle != null ->
+                            "A signed app from a file: version ${bundle.version}, ${bundle.files} files. " +
+                                "They are checked against the publisher's signature, then kept on this " +
+                                "phone. It updates when you open a newer file of it."
                         source != null ->
                             "A signed app. Its files come from ${Uri.parse(source).host} and are checked " +
                                 "against the publisher's signature, then kept on this phone."
@@ -322,7 +394,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("invite_info"),
                 )
-                if (!step.info.hasInvite && source == null) ProbeInfo(step.probe)
+                if (!step.info.hasInvite && !step.info.signed) ProbeInfo(step.probe)
                 OutlinedTextField(
                     value = step.name,
                     onValueChange = model::rename,
@@ -337,7 +409,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                         Text(
                             when {
                                 step.info.hasInvite -> "  Pairing…"
-                                source != null -> "  Installing…"
+                                step.info.signed -> "  Installing…"
                                 else -> "  Adding…"
                             },
                             style = MaterialTheme.typography.bodyMedium,
@@ -359,7 +431,15 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                 onClick = model::confirm,
                 enabled = !step.adding,
                 modifier = Modifier.testTag("confirm_add"),
-            ) { Text(if (step.error != null) "Try again" else "Add") }
+            ) {
+                Text(
+                    when {
+                        step.error != null -> "Try again"
+                        step.bundle != null && step.saved -> "Update"
+                        else -> "Add"
+                    },
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = model::dismiss, enabled = !step.adding) { Text("Cancel") }

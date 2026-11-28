@@ -1328,6 +1328,16 @@
      ]
     },
     {
+     "name": "constant_time_eq",
+     "version": "0.6.2",
+     "license": "CC0-1.0 OR MIT-0 OR Apache-2.0",
+     "url": "https://codeberg.org/cesarb/constant_time_eq",
+     "source": "https://crates.io/crates/constant_time_eq/0.6.2",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
      "name": "cordyceps",
      "version": "0.3.5",
      "license": "MIT",
@@ -1355,6 +1365,16 @@
      "source": "https://crates.io/crates/cpufeatures/0.3.1",
      "texts": [
       "MIT-const-oid"
+     ]
+    },
+    {
+     "name": "crc32fast",
+     "version": "1.5.6",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/srijs/rust-crc32fast",
+     "source": "https://crates.io/crates/crc32fast/1.5.6",
+     "texts": [
+      "MIT-crc32fast"
      ]
     },
     {
@@ -1535,6 +1555,16 @@
      "source": "https://crates.io/crates/fastrand/2.5.0",
      "texts": [
       "MIT-adler2"
+     ]
+    },
+    {
+     "name": "flate2",
+     "version": "1.1.11",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-lang/flate2-rs",
+     "source": "https://crates.io/crates/flate2/1.1.11",
+     "texts": [
+      "MIT-flate2"
      ]
     },
     {
@@ -3298,6 +3328,16 @@
      ]
     },
     {
+     "name": "typed-path",
+     "version": "0.13.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/chipsenkbeil/typed-path",
+     "source": "https://crates.io/crates/typed-path/0.13.0",
+     "texts": [
+      "MIT-adler2"
+     ]
+    },
+    {
      "name": "typenum",
      "version": "1.20.1",
      "license": "MIT OR Apache-2.0",
@@ -3497,6 +3537,26 @@
      "source": "https://crates.io/crates/zerovec/0.11.8",
      "texts": [
       "Unicode-3.0-icu_collections"
+     ]
+    },
+    {
+     "name": "zip",
+     "version": "9.9.0",
+     "license": "MIT",
+     "url": "https://github.com/zip-rs/zip2",
+     "source": "https://crates.io/crates/zip/9.9.0",
+     "texts": [
+      "MIT-spin"
+     ]
+    },
+    {
+     "name": "zlib-rs",
+     "version": "0.6.9",
+     "license": "Zlib",
+     "url": "https://github.com/trifectatechfoundation/zlib-rs",
+     "source": "https://crates.io/crates/zlib-rs/0.6.9",
+     "texts": [
+      "Zlib-zlib-rs"
      ]
     },
     {
@@ -3766,6 +3826,7 @@
   "MIT-const-oid": "MIT",
   "MIT-cordyceps": "MIT",
   "MIT-cpufeatures": "MIT",
+  "MIT-crc32fast": "MIT",
   "MIT-crypto-common": "MIT",
   "MIT-crypto-common-2": "MIT",
   "MIT-ctr": "MIT",
@@ -3778,6 +3839,7 @@
   "MIT-ed25519": "MIT",
   "MIT-equivalent": "MIT",
   "MIT-errno": "MIT",
+  "MIT-flate2": "MIT",
   "MIT-fnv": "MIT",
   "MIT-form_urlencoded": "MIT",
   "MIT-futures": "MIT",
@@ -3873,6 +3935,7 @@
   "MPL-2.0-attohttpc": "MPL-2.0",
   "Unicode-3.0-icu_collections": "Unicode-3.0",
   "Zlib-foldhash": "Zlib",
+  "Zlib-zlib-rs": "Zlib",
   "atomic-waker-LICENSE-THIRD-PARTY": "LICENSE-THIRD-PARTY",
   "cesu8-COPYRIGHT-RUST": "COPYRIGHT-RUST.txt",
   "compiler-builtins": "compiler-builtins/LICENSE.txt",

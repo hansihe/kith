@@ -347,6 +347,7 @@ class AppActivity : ComponentActivity() {
         if (::host.isInitialized && app != null) {
             Kith.opened(host)
             if (intent.getBooleanExtra(EXTRA_STATUS, false)) showSheet()
+            if (intent.getBooleanExtra(EXTRA_RELOAD, false)) reload("update")
         }
     }
 
@@ -664,6 +665,12 @@ class AppActivity : ComponentActivity() {
         const val EXTRA_STATUS = "status"
 
         /**
+         * Boolean extra: reload the page if the window was open already
+         * (a signed app's new version applies at the next page load).
+         */
+        const val EXTRA_RELOAD = "reload"
+
+        /**
          * [label], [icon] and [color] for the task's card in Recents. An
          * icon bitmap needs `Builder.setIcon(Icon)` from API 37; below that
          * the only way is the constructor deprecated in API 28 (the
@@ -686,9 +693,14 @@ class AppActivity : ComponentActivity() {
          * once the process is gone, Recents only replaces the old task with
          * the new one if the intents are equal (action included).
          */
-        fun open(context: Context, app: SavedApp, status: Boolean = false) {
-            Log.i(TAG, "APP_OPEN ${app.host}" + if (status) " status" else "")
-            context.startActivity(Shortcuts.intent(context, app.host).apply { if (status) putExtra(EXTRA_STATUS, true) })
+        fun open(context: Context, app: SavedApp, status: Boolean = false, reload: Boolean = false) {
+            Log.i(TAG, "APP_OPEN ${app.host}" + (if (status) " status" else "") + if (reload) " reload" else "")
+            context.startActivity(
+                Shortcuts.intent(context, app.host).apply {
+                    if (status) putExtra(EXTRA_STATUS, true)
+                    if (reload) putExtra(EXTRA_RELOAD, true)
+                },
+            )
         }
     }
 }

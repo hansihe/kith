@@ -109,6 +109,10 @@ kith://add?app=<publisher key, z-base-32 (or hex)>&src=<base URL, percent-encode
 query or fragment; a missing trailing `/` is added. The manifest is
 `<src>kith.manifest`.
 
+Without `src`, `kith://add?app=<key>` names a signed app installed from a
+bundle (below): the phone saves it that way, and it only adds an app whose
+files are on the phone already.
+
 ## Signed app manifests
 
 `kith.manifest` is one header line, then a JSON body:
@@ -122,6 +126,16 @@ The signature is Ed25519 (strict verification) by the publisher key over
 `"kith-manifest-v1\0" || body`, the body being every byte after the first
 `\n`. Unknown JSON fields are ignored. See
 [apps-and-backends.md](apps-and-backends.md#the-manifest) for the rules.
+
+## Signed app bundles
+
+A `.kith` file is a zip archive (stored or deflated entries) with
+`kith.manifest` at its root and every file the manifest lists at its path
+without the leading `/`. Other entries are ignored. Each file is checked
+against the manifest's hash as it is extracted, and stored by hash: entry
+names are never used as file system paths. `kith bundle` writes the
+manifest first, then the files in the manifest's order, with no
+timestamps, so the same directory gives the same bytes.
 
 ## Hostnames
 

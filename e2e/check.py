@@ -39,7 +39,8 @@ window keeping its page when its content process is killed (open and in the
 background) and when the process is killed in the background, site data
 persisting and cleared by removal (/storage), the offline screen with the
 server stopped and its auto-retry once it is back, the not-paired screen
-after `kith serve remove` and pairing again from it, and removal.
+after `kith serve remove` and pairing again from it, a signed app from a
+.kith file, and removal.
 Screenshots go to the out dir.
 
 The UI check also covers web app manifests (the test app serves one per
@@ -1006,7 +1007,8 @@ def run_ui(args, out):
     code), run the page checks in the app window, restart the app and open
     the saved app without a new invite, check the manifests' chrome and
     shortcuts, dialogs, the window keeping its page when processes are
-    killed, storage, offline and not paired, then remove both."""
+    killed, storage, offline and not paired, a signed app from a .kith
+    file, then remove both."""
     dev = Device(args.serial, out)
     ui = Ui(dev)
     model = dev.adb("shell", "getprop", "ro.product.model").strip()
@@ -1720,6 +1722,133 @@ def run_ui(args, out):
         landing(other_host, "")
         dev.save_log("ui-shortcuts")
 
+    def bundle_checks():
+        """A signed app from a .kith file (check 12b): opened as from a
+        file manager, confirmed, installed and opened; its info; a newer
+        file updates the open window, an older one just opens it, a file
+        that isn't a bundle is refused; it loads after a restart from the
+        store alone; then removed with its files."""
+        work = out / "bundle"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir()
+        key = work / "publisher.key"
+
+        def make(version):
+            src = work / f"app-{version}"
+            shutil.copytree(args.signed_app, src)
+            for path in [src, *src.rglob("*")]:
+                path.chmod(0o755 if path.is_dir() else 0o644)
+            index = src / "index.html"
+            index.write_text(index.read_text().replace(
+                "<title>Kith signed app check</title>", f"<title>Kith bundle v{version}</title>"))
+            signed = json.loads(subprocess.run(
+                ["kith", "sign", str(src), "--key", str(key), "--version", str(version)],
+                check=True, capture_output=True, text=True).stdout)
+            bundle = work / f"v{version}.kith"
+            subprocess.run(["kith", "bundle", str(src), str(bundle)], check=True, capture_output=True)
+            return signed["host"], bundle
+
+        def open_file(path):
+            """Opens `path` with Kith, as a file manager would (a file://
+            URI into the app's cache, which debug builds take)."""
+            dev.adb("push", str(path), f"/data/local/tmp/{path.name}")
+            dev.adb("shell", "run-as", PACKAGE, "mkdir", "-p", "cache/check")
+            dev.adb("shell", "run-as", PACKAGE, "cp", f"/data/local/tmp/{path.name}", f"cache/check/{path.name}")
+            dev.adb("shell", shlex.join(["am", "start", "-W", "-a", "android.intent.action.VIEW", "-n", HOME_ACTIVITY,
+                                         "-d", f"file:///data/user/0/{PACKAGE}/cache/check/{path.name}"]))
+
+        host, v1 = make(1)
+        _, v2 = make(2)
+        z32 = host.removesuffix(".alt")
+        home(clear_log=True)
+        open_file(v1)
+        ui.wait(rid="confirm_dialog")
+        nodes = ui.dump()
+        fp = ui.find(nodes, rid="fingerprint")
+        text = (ui.find(nodes, rid="invite_info") or {}).get("text", "")
+        ui.screenshot(out / "bundle-confirm.png")
+        step("bundle: confirm shows fingerprint, version and files",
+             fp and fp["text"] == short_fingerprint(host) and "from a file: version 1, 3 files" in text, text)
+        ui.tap(rid="confirm_add")
+        opened = dev.wait_for_log(rf"APP_OPEN {re.escape(host)}|ADD_FAILED.*", 60)
+        try:
+            wait_title("Kith bundle v1", timeout=30)
+            loaded = True
+        except RuntimeError:
+            loaded = False
+        ui.screenshot(out / "bundle-app.png")
+        copies = dev.adb("shell", f"run-as {PACKAGE} ls cache/bundles", check=False).split()
+        saved = next((a for a in store() or [] if a["host"] == host), None)
+        step("bundle: installed, opened, saved without a source",
+             bool(opened and "APP_OPEN" in opened.group(0) and loaded and not copies
+                  and saved and saved["link"] == f"kith://add?app={z32}"),
+             f"{opened and opened.group(0)}; loaded {loaded}; copies {copies}; link {saved and saved['link']}")
+
+        home()
+        ui.tap(rid=f"menu:{host}")
+        ui.tap(rid="menu_info")
+        ui.wait(rid="app_info_dialog")
+        source = ui.wait_text("info_source", "A file")
+        version = ui.wait_text("info_version", "1")
+        no_check = ui.find(ui.dump(), rid="check_update") is None
+        ui.screenshot(out / "bundle-info.png")
+        dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+        step("bundle: info says from a file, version 1, no update check",
+             source == "A file" and version == "1" and no_check,
+             f"source {source!r}, version {version!r}, check button shown: {not no_check}")
+
+        # The window is open: a newer file updates it.
+        dev.adb("logcat", "-c")
+        open_file(v2)
+        ui.wait(rid="confirm_dialog")
+        text = (ui.find(ui.dump(), rid="invite_info") or {}).get("text", "")
+        ui.tap(rid="confirm_add")
+        try:
+            wait_title("Kith bundle v2", timeout=30)
+            updated = True
+        except RuntimeError:
+            updated = False
+        log = dev.log()
+        step("bundle: a newer file updates the open window",
+             updated and "This phone has version 1" in text and f"APP_OPEN {host} reload" in log
+             and "BUNDLE_ADDED" in log and "Staged" in log, text)
+
+        # An older file: nothing to install, the app opens.
+        home(clear_log=True)
+        open_file(v1)
+        opened = dev.wait_for_log(rf"APP_OPEN {re.escape(host)}", 20)
+        step("bundle: an older file just opens the app",
+             bool(opened) and "BUNDLE_ADDED" not in dev.log() and "confirm_dialog" not in str(ui.dump()))
+
+        junk = work / "junk.kith"
+        junk.write_bytes(b"not a bundle")
+        home(clear_log=True)
+        open_file(junk)
+        error = ui.wait(rid="add_error")
+        ui.screenshot(out / "bundle-junk.png")
+        ui.tap(text="OK")
+        step("bundle: a file that isn't one is refused", "isn't a Kith app" in error.get("text", ""),
+             error.get("text", ""))
+
+        # A new process: the app comes from the store alone.
+        open_fresh(host)
+        try:
+            wait_title("Kith bundle v2", timeout=30)
+            restarted = True
+        except RuntimeError:
+            restarted = False
+        step("bundle: loads after a restart", restarted and "RESTORE_FAILED" not in dev.log())
+
+        home(clear_log=True)
+        ui.tap(rid=f"menu:{host}")
+        ui.tap(rid="remove")
+        ui.tap(rid="confirm_remove")
+        ui.wait(rid=f"app:{host}", gone=True)
+        dev.wait_for_log(rf"APP_REMOVED host={re.escape(host)}", 20)
+        stored = dev.adb("shell", f"run-as {PACKAGE} ls no_backup/signed", check=False).split()
+        step("bundle: removed with its files", z32 not in stored, f"store has {stored}")
+        dev.save_log("ui-bundle")
+
     def removed_checks():
         """After removing app: its shortcuts, icons and the removed screen."""
         pinned = shortcut(dev, app_host)
@@ -1933,6 +2062,9 @@ def run_ui(args, out):
             # 12. Not paired: the server removed this phone; pair again from
             # the screen's action.
             not_paired_checks(app_host)
+
+            # 12b. A signed app from a .kith file.
+            bundle_checks()
 
             # 13. Remove both (menu and long-press); app's shortcuts, icons
             # and window after removal.

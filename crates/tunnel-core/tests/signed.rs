@@ -1,8 +1,10 @@
-//! Signed apps end to end, from a local HTTP source: installing, serving,
-//! updating, and what is refused.
+//! Signed apps end to end, from a local HTTP source or a `.kith` bundle:
+//! installing, serving, updating, and what is refused.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -11,7 +13,7 @@ use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tunnel_core::iroh::{PublicKey, SecretKey};
 use tunnel_core::kith_proto::{AppLink, FileEntry, Manifest, SignedManifest};
-use tunnel_core::{SignedAppError, SignedApps, UpdateCheck, host_for};
+use tunnel_core::{BundleAdded, SignedAppError, SignedApps, UpdateCheck, bundle, host_for};
 
 /// A static host: paths to bytes, changed by the test.
 struct Source {
@@ -435,4 +437,208 @@ async fn remove_deletes_the_files() {
         apps.check_update(key.public()).await,
         Err(SignedAppError::NotAdded(_))
     ));
+}
+
+/// Writes `files` and their manifest to a directory under `dir` and packs
+/// them into `<dir>/v<version>.kith`.
+fn make_bundle(dir: &Path, key: &SecretKey, version: u64, files: &[(&str, &[u8])]) -> PathBuf {
+    let app = dir.join(format!("app-{version}"));
+    let manifest = Manifest {
+        version,
+        fallback: None,
+        files: files
+            .iter()
+            .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
+            .collect(),
+    };
+    for (path, bytes) in files {
+        let file = app.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let signed = SignedManifest::sign(key, manifest).unwrap();
+    std::fs::write(app.join("kith.manifest"), signed.as_bytes()).unwrap();
+    let out = dir.join(format!("v{version}.kith"));
+    assert_eq!(bundle::write(&app, &out).unwrap(), signed);
+    out
+}
+
+/// A zip with these entries, as is.
+fn raw_zip(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    for (name, bytes) in entries {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[tokio::test]
+async fn installs_from_a_bundle_without_a_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("store");
+    let key = SecretKey::generate();
+    let id = key.public();
+    let v1 = make_bundle(dir.path(), &key, 1, V1);
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+
+    let (host, added) = apps.add_bundle(&v1).await.unwrap();
+    assert_eq!(host, host_for(id));
+    assert_eq!(added, BundleAdded::Installed { version: 1 });
+    let info = apps.info(id).unwrap();
+    assert_eq!((info.version, info.src), (1, None));
+    // The bundle isn't needed any more.
+    std::fs::remove_file(&v1).unwrap();
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v1");
+    assert_eq!(get(&apps, id, "/a%20b.txt", SUB).await.text(), "spaced");
+    assert_eq!(get(&apps, id, "/docs/", SUB).await.text(), "docs");
+    // No source to check (and the page load above didn't try).
+    assert!(apps.info(id).unwrap().checked.is_none());
+    let err = apps.check_update(id).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::NoSource(_)), "{err}");
+
+    // A restart: its link without a source adds it from the store.
+    let local = AppLink::local(id);
+    drop(apps);
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    assert_eq!(apps.add(&local).await.unwrap(), host_for(id));
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v1");
+
+    // Removed, only a bundle installs it again.
+    assert!(apps.remove(id));
+    let err = apps.add(&local).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::NoSource(_)), "{err}");
+    assert!(apps.hosts().is_empty());
+}
+
+#[tokio::test]
+async fn bundles_update_apps_from_either_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = SecretKey::generate();
+    let id = key.public();
+    let apps = Arc::new(SignedApps::new(dir.path().join("store")).unwrap());
+    let v1 = make_bundle(dir.path(), &key, 1, V1);
+    apps.add_bundle(&v1).await.unwrap();
+
+    // The same version again, or an older one: nothing to do.
+    assert_eq!(
+        apps.add_bundle(&v1).await.unwrap().1,
+        BundleAdded::UpToDate { version: 1 }
+    );
+    let v2 = make_bundle(dir.path(), &key, 2, &[("/index.html", b"<p>v2")]);
+    assert_eq!(
+        apps.add_bundle(&v2).await.unwrap().1,
+        BundleAdded::Staged { version: 2 }
+    );
+    assert_eq!(get(&apps, id, "/", SUB).await.text(), "<p>v1");
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v2");
+    assert_eq!(
+        apps.add_bundle(&v1).await.unwrap().1,
+        BundleAdded::UpToDate { version: 2 }
+    );
+
+    // An app from a source takes a newer bundle, and keeps its source.
+    let source = Source::start().await;
+    let other = SecretKey::generate();
+    source.publish(&other, 10, V1);
+    apps.add(&source.link(other.public())).await.unwrap();
+    let v11 = make_bundle(dir.path(), &other, 11, &[("/index.html", b"<p>v11")]);
+    assert_eq!(
+        apps.add_bundle(&v11).await.unwrap().1,
+        BundleAdded::Staged { version: 11 }
+    );
+    assert_eq!(get(&apps, other.public(), "/", PAGE).await.text(), "<p>v11");
+    let info = apps.info(other.public()).unwrap();
+    assert_eq!(info.src, source.link(other.public()).src);
+    // Its source's older version doesn't go back.
+    assert_eq!(
+        apps.check_update(other.public()).await.unwrap(),
+        UpdateCheck::UpToDate { version: 11 }
+    );
+    // A source link for the app from a bundle gives it a source.
+    source.publish(&key, 3, &[("/index.html", b"<p>v3")]);
+    apps.add(&source.link(id)).await.unwrap();
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 3 }
+    );
+}
+
+#[tokio::test]
+async fn refuses_bad_bundles() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = SecretKey::generate();
+    let apps = Arc::new(SignedApps::new(dir.path().join("store")).unwrap());
+    let path = dir.path().join("bad.kith");
+    let bundle_err = |e: &SignedAppError| matches!(e, SignedAppError::Bundle { .. });
+
+    std::fs::write(&path, b"not a zip").unwrap();
+    let err = apps.add_bundle(&path).await.unwrap_err();
+    assert!(bundle_err(&err), "{err}");
+
+    raw_zip(&path, &[("index.html", b"<p>v1")]);
+    let err = apps.add_bundle(&path).await.unwrap_err();
+    assert!(bundle_err(&err), "{err}");
+
+    let signed = SignedManifest::sign(
+        &key,
+        Manifest {
+            version: 1,
+            fallback: None,
+            files: [("/index.html", &b"<p>v1"[..]), ("/app.js", b"ok()")]
+                .iter()
+                .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
+                .collect(),
+        },
+    )
+    .unwrap();
+    // A file missing.
+    raw_zip(
+        &path,
+        &[
+            ("kith.manifest", signed.as_bytes()),
+            ("index.html", b"<p>v1"),
+        ],
+    );
+    let err = apps.add_bundle(&path).await.unwrap_err();
+    assert!(bundle_err(&err), "{err}");
+    // A file changed.
+    raw_zip(
+        &path,
+        &[
+            ("kith.manifest", signed.as_bytes()),
+            ("index.html", b"<p>v1"),
+            ("app.js", b"evil()"),
+        ],
+    );
+    let err = apps.add_bundle(&path).await.unwrap_err();
+    assert!(
+        matches!(err, SignedAppError::Hash { ref path } if path == "/app.js"),
+        "{err}"
+    );
+    // A manifest that isn't validly signed.
+    let mut forged = signed.as_bytes().to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    raw_zip(&path, &[("kith.manifest", &forged)]);
+    let err = apps.add_bundle(&path).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::Manifest { .. }), "{err}");
+    assert!(apps.hosts().is_empty());
+
+    // Entries the manifest doesn't list, and names that would escape a
+    // directory, are never extracted: files are stored by hash.
+    raw_zip(
+        &path,
+        &[
+            ("kith.manifest", signed.as_bytes()),
+            ("index.html", b"<p>v1"),
+            ("app.js", b"ok()"),
+            ("../escape.txt", b"x"),
+        ],
+    );
+    assert_eq!(
+        apps.add_bundle(&path).await.unwrap().1,
+        BundleAdded::Installed { version: 1 }
+    );
+    assert!(!dir.path().join("escape.txt").exists());
 }

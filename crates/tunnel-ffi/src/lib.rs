@@ -21,7 +21,10 @@
 //! serves them at `<key>.alt` itself (see `tunnel_core::signed`). It has
 //! no [`ServerState`]; [`Tunnel::signed_app`] says which version it has,
 //! and [`Tunnel::check_update`] looks for a newer one. Its backends work as
-//! an iroh app's.
+//! an iroh app's. A signed app can also come from a `.kith` bundle file
+//! ([`inspect_bundle`], [`Tunnel::add_bundle`]); it then has no source, and
+//! its saved link is `kith://add?app=<key>`, which only adds it again
+//! while its files are on the phone.
 //!
 //! On Android, call `KithNative.installContext` (see [`android`]) before
 //! creating a [`Tunnel`], so iroh reads the system's DNS servers.
@@ -42,8 +45,9 @@ use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, AppRouter, Credentials, IrohConnector, PathKind, Probe, ServerStatus,
-    SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck, host_for, id_from_host,
+    AddLinkError, AppRouter, Bundle, BundleAdded, Credentials, IrohConnector, PathKind, Probe,
+    ServerStatus, SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck, host_for,
+    id_from_host,
 };
 
 pub use logging::init_logging;
@@ -92,8 +96,10 @@ pub struct LinkInfo {
     /// keep for adding the app again. Invites are single-use, so they are
     /// spent once added.
     pub saved_link: String,
+    /// A signed app's link (or bundle): no server to probe or pair with.
+    pub signed: bool,
     /// For a signed app's link: the base URL its files come from. `None`
-    /// for a server's.
+    /// for a server's, and for a signed app installed from a bundle.
     pub source: Option<String>,
 }
 
@@ -109,17 +115,48 @@ pub fn inspect_link(link: String) -> Result<LinkInfo, TunnelError> {
                 endpoint_id: id.to_z32(),
                 has_invite,
                 saved_link: link.to_string(),
+                signed: false,
                 source: None,
             })
         }
-        Link::App(link) => Ok(LinkInfo {
-            host: host_for(link.publisher),
-            endpoint_id: link.publisher.to_z32(),
-            has_invite: false,
-            saved_link: link.to_string(),
-            source: Some(link.src.to_string()),
-        }),
+        Link::App(link) => Ok(app_link_info(&link)),
     }
+}
+
+fn app_link_info(link: &AppLink) -> LinkInfo {
+    LinkInfo {
+        host: host_for(link.publisher),
+        endpoint_id: link.publisher.to_z32(),
+        has_invite: false,
+        saved_link: link.to_string(),
+        signed: true,
+        source: link.src.as_ref().map(|s| s.to_string()),
+    }
+}
+
+/// What a `.kith` bundle holds, see [`inspect_bundle`].
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct BundleInfo {
+    /// The app, as its link would say: `saved_link` is
+    /// `kith://add?app=<key>`, without a source.
+    pub app: LinkInfo,
+    pub version: u64,
+    /// How many files the manifest lists.
+    pub files: u32,
+}
+
+/// Opens the `.kith` bundle at `path` and verifies its manifest (its
+/// files are checked when it is added, [`Tunnel::add_bundle`]). Blocking:
+/// reads the file.
+#[uniffi::export]
+pub fn inspect_bundle(path: String) -> Result<BundleInfo, TunnelError> {
+    let bundle = Bundle::open(std::path::Path::new(&path))?;
+    let manifest = bundle.manifest();
+    Ok(BundleInfo {
+        app: app_link_info(&AppLink::local(manifest.publisher())),
+        version: manifest.version(),
+        files: manifest.manifest().files.len() as u32,
+    })
 }
 
 /// A signed app the tunnel has, see [`Tunnel::signed_app`].
@@ -130,8 +167,9 @@ pub struct SignedAppInfo {
     /// A newer version, fetched and verified, served from the next page
     /// load on.
     pub staged_version: Option<u64>,
-    /// Where updates come from.
-    pub source: String,
+    /// Where updates come from; `None` for an app installed from a
+    /// bundle.
+    pub source: Option<String>,
     /// When an update check last finished in this process (ms since the
     /// Unix epoch).
     pub checked_ms: Option<i64>,
@@ -144,6 +182,18 @@ pub enum UpdateResult {
     UpToDate { version: u64 },
     /// `version` is ready and applies at the next page load.
     Staged { version: u64 },
+}
+
+/// What [`Tunnel::add_bundle`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum BundleResult {
+    /// The app wasn't on the phone; `version` is installed.
+    Installed { version: u64 },
+    /// The phone had an older version: `version` is served from the next
+    /// page load on.
+    Staged { version: u64 },
+    /// The phone has `version` already: the bundle's, or a newer one.
+    UpToDate { version: u64 },
 }
 
 /// Why a server refused an invite.
@@ -322,9 +372,15 @@ pub enum TunnelError {
     Unreachable { detail: String },
     /// A signed app's source answered with something that isn't the app
     /// its link names: a manifest by another key or with a bad signature,
-    /// or a file that doesn't match its hash.
+    /// or a file that doesn't match its hash. For a bundle: not a bundle,
+    /// or one with a file missing or damaged.
     #[error("invalid app: {detail}")]
     InvalidApp { detail: String },
+    /// A signed app without a source (installed from a bundle) whose
+    /// files aren't on the phone: only opening its bundle again installs
+    /// it. Also from checking such an app for updates.
+    #[error("no source: {detail}")]
+    NoSource { detail: String },
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -362,8 +418,10 @@ impl From<SignedAppError> for TunnelError {
         match e {
             SignedAppError::Fetch { .. } => Self::Unreachable { detail },
             SignedAppError::Manifest { .. }
+            | SignedAppError::Bundle { .. }
             | SignedAppError::Hash { .. }
             | SignedAppError::TooLarge { .. } => Self::InvalidApp { detail },
+            SignedAppError::NoSource(_) => Self::NoSource { detail },
             SignedAppError::NotAdded(_) | SignedAppError::Io(_) => Self::Other { detail },
         }
     }
@@ -504,14 +562,36 @@ impl Tunnel {
         Some(SignedAppInfo {
             version: info.version,
             staged_version: info.staged,
-            source: info.src.to_string(),
+            source: info.src.map(|s| s.to_string()),
             checked_ms: info.checked.map(epoch_ms),
+        })
+    }
+
+    /// Installs the signed app in the `.kith` bundle at `path` (its
+    /// manifest and every file verified), and adds it; see
+    /// [`BundleResult`]. One that is on the phone is updated from it if
+    /// the bundle is newer, and keeps its source. The file can be deleted
+    /// afterwards.
+    pub async fn add_bundle(&self, path: String) -> Result<BundleResult, TunnelError> {
+        let signed = self.signed.clone();
+        let (host, added) = self
+            .handle
+            .spawn(async move { signed.add_bundle(std::path::Path::new(&path)).await })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
+            .inspect_err(|e| warn!("adding a bundle failed: {e}"))?;
+        info!(%host, ?added, "signed app added from a bundle");
+        Ok(match added {
+            BundleAdded::Installed { version } => BundleResult::Installed { version },
+            BundleAdded::Staged { version } => BundleResult::Staged { version },
+            BundleAdded::UpToDate { version } => BundleResult::UpToDate { version },
         })
     }
 
     /// Fetches the signed app's manifest from its source and, if it has a
     /// higher version, the new files. The new version is served from the
     /// next page load on. (Page loads check by themselves at most hourly.)
+    /// `NoSource` for an app installed from a bundle.
     pub async fn check_update(&self, host: String) -> Result<UpdateResult, TunnelError> {
         let id = id_from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
             detail: format!("not an app host: {host:?}"),
@@ -817,11 +897,7 @@ fn parse_any_link(s: &str) -> Result<Link, TunnelError> {
     match s.trim().parse::<AppLink>() {
         Ok(link) => return Ok(Link::App(link)),
         // Its own errors only for what is a signed app's link.
-        Err(
-            e @ (LinkParseError::AppKey(_)
-            | LinkParseError::MissingSource
-            | LinkParseError::Source(_)),
-        ) if s.contains("app=") => {
+        Err(e @ (LinkParseError::AppKey(_) | LinkParseError::Source(_))) if s.contains("app=") => {
             return Err(TunnelError::InvalidLink {
                 detail: e.to_string(),
             });
@@ -931,11 +1007,16 @@ mod tests {
                 .unwrap()
                 .to_string()
         );
+        assert!(info.signed);
         assert!(inspect_link(info.saved_link).is_ok());
+
+        // Without a source: an app installed from a bundle.
+        let local = inspect_link(format!("kith://add?app={}", key.to_z32())).unwrap();
+        assert!(local.signed && local.source.is_none());
+        assert_eq!(local.host, host_for(key));
 
         for bad in [
             format!("kith://add?app={}&src=http://example.com/", key.to_z32()),
-            format!("kith://add?app={}", key.to_z32()),
             "kith://add?app=nope&src=https://example.com/".into(),
         ] {
             assert!(
@@ -1066,6 +1147,87 @@ mod tests {
         tunnel.stop();
         tunnel.stop();
         assert!(std::net::TcpStream::connect(("127.0.0.1", config.port)).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn installs_bundles() {
+        use tunnel_core::kith_proto::{FileEntry, Manifest, SignedManifest};
+
+        let dir = std::env::temp_dir().join(format!("tunnel-ffi-{}", rand_suffix()));
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("index.html"), b"<p>hi").unwrap();
+        let key = SecretKey::generate();
+        let bundle = |version| {
+            let manifest = Manifest {
+                version,
+                fallback: None,
+                files: [("/index.html".to_owned(), FileEntry::of(b"<p>hi"))].into(),
+            };
+            let signed = SignedManifest::sign(&key, manifest).unwrap();
+            std::fs::write(app.join("kith.manifest"), signed.as_bytes()).unwrap();
+            let out = dir.join(format!("v{version}.kith"));
+            tunnel_core::bundle::write(&app, &out).unwrap();
+            out.to_string_lossy().into_owned()
+        };
+        let v1 = bundle(1);
+
+        let info = inspect_bundle(v1.clone()).unwrap();
+        let host = host_for(key.public());
+        assert_eq!(info.app.host, host);
+        assert!(info.app.signed && info.app.source.is_none());
+        assert_eq!(
+            info.app.saved_link,
+            format!("kith://add?app={}", key.public().to_z32())
+        );
+        assert_eq!((info.version, info.files), (1, 1));
+        assert!(matches!(
+            inspect_bundle(dir.join("nope.kith").to_string_lossy().into_owned()),
+            Err(TunnelError::Other { .. })
+        ));
+        std::fs::write(dir.join("junk.kith"), b"junk").unwrap();
+        assert!(matches!(
+            inspect_bundle(dir.join("junk.kith").to_string_lossy().into_owned()),
+            Err(TunnelError::InvalidApp { .. })
+        ));
+
+        let tunnel = Tunnel::new(
+            SecretKey::generate().to_bytes().to_vec(),
+            Some(dir.join("storage").to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        let run = |f| tunnel.handle.block_on(f);
+        assert_eq!(
+            run(tunnel.add_bundle(v1.clone())).unwrap(),
+            BundleResult::Installed { version: 1 }
+        );
+        assert_eq!(tunnel.hosts(), vec![host.clone()]);
+        let signed = tunnel.signed_app(host.clone()).unwrap();
+        assert_eq!((signed.version, signed.source), (1, None));
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.check_update(host.clone())),
+            Err(TunnelError::NoSource { .. })
+        ));
+        assert_eq!(
+            run(tunnel.add_bundle(bundle(2))).unwrap(),
+            BundleResult::Staged { version: 2 }
+        );
+        assert_eq!(
+            run(tunnel.add_bundle(v1)).unwrap(),
+            BundleResult::UpToDate { version: 2 }
+        );
+        // Its saved link adds it while it's installed, and not after.
+        tunnel
+            .handle
+            .block_on(tunnel.add_link(info.app.saved_link.clone()))
+            .unwrap();
+        assert!(tunnel.remove(host));
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.add_link(info.app.saved_link)),
+            Err(TunnelError::NoSource { .. })
+        ));
+        tunnel.stop();
         std::fs::remove_dir_all(&dir).ok();
     }
 

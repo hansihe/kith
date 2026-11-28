@@ -44,9 +44,9 @@ authenticates both ends, so there is no TLS inside: the browser speaks plain
   With `<id>.kith.alt`, every app would share the site `kith.alt`: apps could
   set each other's cookies and SameSite would stop separating them.
 - **Or a signed app**: static files signed by a publisher key, at
-  `http://<publisher key>.alt`. The phone fetches them from an https host,
-  verifies them and serves them itself (see
-  [apps-and-backends.md](apps-and-backends.md#signed-apps)).
+  `http://<publisher key>.alt`. The phone fetches them from an https host
+  or takes them from a `.kith` bundle file, verifies them and serves them
+  itself (see [apps-and-backends.md](apps-and-backends.md#signed-apps)).
 - **One app per endpoint.** The subdomain level is for an app's backends
   (`<backend id>.<app id>.alt`, see
   [apps-and-backends.md](apps-and-backends.md)), not for several apps under

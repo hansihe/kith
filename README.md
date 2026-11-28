@@ -179,7 +179,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 | [`crates/kith-server`](crates/kith-server) | Server SDK: allowed phones and invites, axum integration, `proxy_to_tcp`, QR codes. |
 | [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy and the iroh connector with per-server connection state. |
 | [`crates/tunnel-ffi`](crates/tunnel-ffi) | uniffi bindings of the tunnel for the app. |
-| [`crates/tunnel-cli`](crates/tunnel-cli) | The `kith` binary: `kith serve`, `kith socks`, and `kith sign` for signed apps. |
+| [`crates/tunnel-cli`](crates/tunnel-cli) | The `kith` binary: `kith serve`, `kith socks`, and `kith sign` and `kith bundle` for signed apps. |
 | [`crates/testapp`](crates/testapp) | The test app the e2e checks load. |
 | [`crates/uniffi-bindgen`](crates/uniffi-bindgen) | uniffi-bindgen built from the workspace, so versions match. |
 | [`web/kith.d.ts`](web/kith.d.ts) | The page API, `window.kith`: types and contract. |

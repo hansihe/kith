@@ -2,18 +2,20 @@
 //! [`SignedManifest`]), not from an iroh server.
 //!
 //! [`SignedApps`] fetches the files a `kith.manifest` lists from the app's
-//! source (an [`AppLink`]'s `src`), checks each against its hash, keeps
-//! them on disk and serves them itself at the app's origin, `<publisher
-//! key>.alt`, with a small HTTP server on each SOCKS connection. Nothing is
-//! proxied to the source: the page never talks to it, so it needs no
-//! header rewriting, and the app works offline.
+//! source (an [`AppLink`]'s `src`), or takes them from a `.kith` bundle
+//! ([`Bundle`]), checks each against its hash, keeps them on disk and
+//! serves them itself at the app's origin, `<publisher key>.alt`, with a
+//! small HTTP server on each SOCKS connection. Nothing is proxied to the
+//! source: the page never talks to it, so it needs no header rewriting,
+//! and the app works offline.
 //!
 //! Updates: on a top-level page load ([`is_page_load`]) an update that is
 //! ready is switched to, and at most every [`UPDATE_INTERVAL`] the
-//! manifest is fetched again in the background. A validly signed manifest
-//! with a higher version has its new files fetched, and is applied at the
-//! next page load once all of them are verified. Old files are deleted
-//! when a version is applied.
+//! manifest is fetched again in the background (for apps with a source).
+//! A validly signed manifest with a higher version, from the source or
+//! from a bundle opened later, has its new files fetched or extracted, and
+//! is applied at the next page load once all of them are verified. Old
+//! files are deleted when a version is applied.
 //!
 //! [`AppRouter`] puts this in front of an [`IrohConnector`]: `<id>.alt` of
 //! a signed app is served here, everything else (backends,
@@ -51,6 +53,7 @@ use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use url::Url;
 
+use crate::bundle::Bundle;
 use crate::connector::{BoxStream, ConnectError, Connector};
 use crate::{IrohConnector, host_for, id_from_host};
 
@@ -74,13 +77,18 @@ pub enum SignedAppError {
     /// uploaded yet). Trying again later may work.
     #[error("fetching {url}: {error}")]
     Fetch { url: String, error: String },
-    /// The source's `kith.manifest` isn't validly signed by the app's key.
-    #[error("{url}: {error}")]
+    /// The `kith.manifest` (at a source's URL, or in a bundle) isn't
+    /// validly signed by the app's key.
+    #[error("{from}: {error}")]
     Manifest {
-        url: String,
+        from: String,
         #[source]
         error: ManifestError,
     },
+    /// The bundle file isn't a zip archive, or lacks the manifest or a
+    /// file it lists.
+    #[error("{path}: {error}")]
+    Bundle { path: String, error: String },
     /// A file's bytes don't match its hash in the manifest (a partial
     /// upload, a stale cache, or tampering).
     #[error("{path}: not the file the manifest lists")]
@@ -89,6 +97,10 @@ pub enum SignedAppError {
     TooLarge { path: String },
     #[error("{0} isn't added")]
     NotAdded(String),
+    /// The app has no source (it was installed from a bundle), so its
+    /// files can't be fetched, nor updates checked for.
+    #[error("{0} has no source: it is installed from a bundle file")]
+    NoSource(String),
     #[error("storage: {0}")]
     Io(#[from] io::Error),
 }
@@ -102,13 +114,26 @@ pub enum UpdateCheck {
     Staged { version: u64 },
 }
 
+/// What [`SignedApps::add_bundle`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BundleAdded {
+    /// The app wasn't on the phone; `version` is installed.
+    Installed { version: u64 },
+    /// The phone had an older version: `version` applies at the next page
+    /// load.
+    Staged { version: u64 },
+    /// The phone has `version` already, the bundle's or a newer one.
+    UpToDate { version: u64 },
+}
+
 /// What [`SignedApps::info`] says about an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppInfo {
     pub version: u64,
     /// A newer version waiting for the next page load.
     pub staged: Option<u64>,
-    pub src: Url,
+    /// Where updates come from; `None` for an app installed from a bundle.
+    pub src: Option<Url>,
     /// When an update check last finished, in this process.
     pub checked: Option<SystemTime>,
 }
@@ -162,15 +187,19 @@ impl SignedApps {
     /// is used without going online, and an update check follows on the
     /// first page load. Otherwise the manifest is fetched from the source,
     /// must be signed by the link's key, and every file is fetched and
-    /// verified before the app is added.
+    /// verified before the app is added. A link without a source only
+    /// adds an app that is installed ([`SignedAppError::NoSource`]
+    /// otherwise).
     ///
-    /// Adding an app that is added already takes the link's source for
-    /// later updates.
+    /// Adding an app that is added already takes the link's source, if
+    /// it has one, for later updates.
     pub async fn add(&self, link: &AppLink) -> Result<String, SignedAppError> {
         let id = link.publisher;
         let _adding = self.adding.lock().await;
         if let Some(app) = self.app(id) {
-            lock(&app.state).link = link.clone();
+            if link.src.is_some() {
+                lock(&app.state).link = link.clone();
+            }
             return Ok(host_for(id));
         }
         let dir = self.dir.join(id.to_z32());
@@ -180,9 +209,13 @@ impl SignedApps {
                 app
             }
             None => {
-                let manifest = self.fetch_manifest(link).await?;
+                let src = link
+                    .src
+                    .as_ref()
+                    .ok_or_else(|| SignedAppError::NoSource(id.fmt_short().to_string()))?;
+                let manifest = fetch_manifest_with(&self.http, src, Some(id)).await?;
                 fs::create_dir_all(dir.join(FILES))?;
-                self.fetch_files(link, &manifest, &dir).await?;
+                self.fetch_files(id, src, &manifest, &dir).await?;
                 write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
                 info!(app = %id.fmt_short(), version = manifest.version(), "signed app installed");
                 App::new(id, dir, link.clone(), Arc::new(manifest), None)
@@ -192,6 +225,53 @@ impl SignedApps {
         app.delete_unused().await;
         lock(&self.apps).insert(id, app);
         Ok(host_for(id))
+    }
+
+    /// Adds the app in the bundle at `path` (see [`Bundle`]), by whichever
+    /// key signed it, and returns its host, `<key>.alt`. A new app is
+    /// installed from the bundle alone and has no source. For an app the
+    /// phone has, the bundle is an update: a higher version is extracted
+    /// and applies at the next page load, as one from its source would,
+    /// and its source (if any) stays.
+    pub async fn add_bundle(&self, path: &Path) -> Result<(String, BundleAdded), SignedAppError> {
+        let path = path.to_owned();
+        let bundle = blocking(move || Bundle::open(&path)).await?;
+        let manifest = bundle.manifest().clone();
+        let (id, version) = (manifest.publisher(), manifest.version());
+        let host = host_for(id);
+        let _adding = self.adding.lock().await;
+        let app = match self.app(id) {
+            Some(app) => app,
+            None => {
+                let dir = self.dir.join(id.to_z32());
+                let link = AppLink::local(id);
+                let app = match load(&dir, &link)? {
+                    // On disk but not added (dropped from the app list):
+                    // the bundle updates it as below.
+                    Some(app) => app,
+                    None => {
+                        let mut bundle = bundle;
+                        let files = dir.join(FILES);
+                        blocking(move || bundle.extract(&files)).await?;
+                        write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
+                        info!(app = %id.fmt_short(), version, "signed app installed from a bundle");
+                        let app = Arc::new(App::new(id, dir, link, Arc::new(manifest), None));
+                        app.delete_unused().await;
+                        lock(&self.apps).insert(id, app);
+                        return Ok((host, BundleAdded::Installed { version }));
+                    }
+                };
+                let app = Arc::new(app);
+                app.delete_unused().await;
+                lock(&self.apps).insert(id, app.clone());
+                app
+            }
+        };
+        let added = match self.stage(&app, manifest, Files::Bundle(bundle)).await? {
+            UpdateCheck::UpToDate { version } => BundleAdded::UpToDate { version },
+            UpdateCheck::Staged { version } => BundleAdded::Staged { version },
+        };
+        Ok((host, added))
     }
 
     /// Unregisters the app and deletes its files. Returns whether it was
@@ -250,16 +330,37 @@ impl SignedApps {
             state.check_started = Some(Instant::now());
             state.link.clone()
         };
-        let manifest = self.fetch_manifest(&link).await?;
+        let src = link
+            .src
+            .ok_or_else(|| SignedAppError::NoSource(app.id.fmt_short().to_string()))?;
+        let manifest = fetch_manifest_with(&self.http, &src, Some(app.id)).await?;
+        self.stage(app, manifest, Files::Fetch(src)).await
+    }
+
+    /// Makes `manifest` (signed by the app's key) the app's staged
+    /// version, with its files from `from`, if it is newer than what the
+    /// app has.
+    async fn stage(
+        &self,
+        app: &Arc<App>,
+        manifest: SignedManifest,
+        from: Files,
+    ) -> Result<UpdateCheck, SignedAppError> {
         let _files = app.files.lock().await;
         let newest = app.state().newest();
         if manifest.version() <= newest {
             if manifest.version() < newest {
-                info!(app = %app.id.fmt_short(), got = manifest.version(), have = newest, "source has an older version");
+                info!(app = %app.id.fmt_short(), got = manifest.version(), have = newest, "older version offered");
             }
             return Ok(UpdateCheck::UpToDate { version: newest });
         }
-        let fetched = self.fetch_files(&link, &manifest, &app.dir).await;
+        let fetched = match from {
+            Files::Fetch(src) => self.fetch_files(app.id, &src, &manifest, &app.dir).await,
+            Files::Bundle(mut bundle) => {
+                let files = app.dir.join(FILES);
+                blocking(move || bundle.extract(&files)).await
+            }
+        };
         if !self.is_added(app) {
             // Removed meanwhile: the fetch may have made the directory
             // again (unless it was added again since, and it's in use).
@@ -359,13 +460,15 @@ impl SignedApps {
         }
     }
 
-    /// Starts an update check if none started within [`UPDATE_INTERVAL`].
+    /// Starts an update check if none started within [`UPDATE_INTERVAL`]
+    /// and the app has a source.
     fn check_in_background(self: &Arc<Self>, app: &Arc<App>) {
         {
             let mut state = app.state();
-            if state
-                .check_started
-                .is_some_and(|t| t.elapsed() < UPDATE_INTERVAL)
+            if state.link.src.is_none()
+                || state
+                    .check_started
+                    .is_some_and(|t| t.elapsed() < UPDATE_INTERVAL)
             {
                 return;
             }
@@ -377,14 +480,12 @@ impl SignedApps {
         });
     }
 
-    async fn fetch_manifest(&self, link: &AppLink) -> Result<SignedManifest, SignedAppError> {
-        fetch_manifest_with(&self.http, &link.src, Some(link.publisher)).await
-    }
-
-    /// Fetches every file of `manifest` that isn't in `dir` yet, verified.
+    /// Fetches every file of `manifest` that isn't in `dir` yet from
+    /// `src`, verified.
     async fn fetch_files(
         &self,
-        link: &AppLink,
+        id: PublicKey,
+        src: &Url,
         manifest: &SignedManifest,
         dir: &Path,
     ) -> Result<(), SignedAppError> {
@@ -399,13 +500,18 @@ impl SignedApps {
         if wanted.is_empty() {
             return Ok(());
         }
-        debug!(app = %link.publisher.fmt_short(), count = wanted.len(), "fetching files");
+        debug!(app = %id.fmt_short(), count = wanted.len(), "fetching files");
         let limit = Arc::new(Semaphore::new(PARALLEL_FETCHES));
         let mut tasks = JoinSet::new();
         for (file, path) in wanted {
-            let url = link.file_url(path).map_err(|e| SignedAppError::Fetch {
-                url: format!("{}{path}", link.src),
-                error: e.to_string(),
+            let url = AppLink {
+                publisher: id,
+                src: Some(src.clone()),
+            }
+            .file_url(path)
+            .ok_or_else(|| SignedAppError::Fetch {
+                url: format!("{src}{path}"),
+                error: "not a base URL".into(),
             })?;
             let (http, limit, files, path) = (
                 self.http.clone(),
@@ -448,9 +554,24 @@ async fn fetch_manifest_with(
     .await
     .map_err(|e| e.for_path(MANIFEST_FILE))?;
     SignedManifest::verify(&body, expected).map_err(|error| SignedAppError::Manifest {
-        url: url.to_string(),
+        from: url.to_string(),
         error,
     })
+}
+
+/// Where [`SignedApps::stage`] gets a new version's files.
+enum Files {
+    Fetch(Url),
+    Bundle(Bundle),
+}
+
+/// Runs blocking file work (zip reading) off the runtime's threads.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, SignedAppError> + Send + 'static,
+) -> Result<T, SignedAppError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| SignedAppError::Io(io::Error::other(e)))?
 }
 
 impl App {

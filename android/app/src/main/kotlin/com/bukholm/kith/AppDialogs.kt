@@ -190,7 +190,15 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                 InfoRow("Fingerprint", app.fingerprint, monospace = true, tag = "info_fingerprint")
                 if (app.signed) {
                     val info = signed
-                    InfoRow("Source", info?.source?.let { Uri.parse(it).host } ?: "…", tag = "info_source")
+                    InfoRow(
+                        "Source",
+                        when {
+                            app.local -> "A file"
+                            info == null -> "…"
+                            else -> info.source?.let { Uri.parse(it).host } ?: "A file"
+                        },
+                        tag = "info_source",
+                    )
                     InfoRow(
                         "Version",
                         when {
@@ -221,7 +229,8 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
-        dismissButton = if (app.signed) {
+        // An app from a file updates when a newer file is opened.
+        dismissButton = if (app.signed && !app.local) {
             {
                 TextButton(
                     onClick = {

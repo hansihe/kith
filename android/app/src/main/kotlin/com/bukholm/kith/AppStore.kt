@@ -47,9 +47,16 @@ data class SavedApp(
     /**
      * A signed app: served from files the phone keeps, signed by its
      * publisher, rather than by a server. It has no connection of its own
-     * (only its backends do). Its [link] is `kith://add?app=…&src=…`.
+     * (only its backends do). Its [link] is `kith://add?app=…&src=…`, or
+     * without `src` if it is [local].
      */
     val signed: Boolean get() = link.startsWith("kith://add?app=")
+
+    /**
+     * A signed app installed from a `.kith` file: it has no source to
+     * update from or install again from, only newer files the user opens.
+     */
+    val local: Boolean get() = signed && "&src=" !in link
 
     val fingerprint: String get() = fingerprint(endpointId)
 

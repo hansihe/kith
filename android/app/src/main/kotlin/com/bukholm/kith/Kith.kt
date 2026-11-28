@@ -23,6 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
+import uniffi.tunnel_ffi.BundleResult
 import uniffi.tunnel_ffi.ConnectionPath
 import uniffi.tunnel_ffi.ConnectionState
 import uniffi.tunnel_ffi.LinkInfo
@@ -34,6 +35,7 @@ import uniffi.tunnel_ffi.StateListener
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import uniffi.tunnel_ffi.UpdateResult
+import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -345,6 +347,36 @@ object Kith {
             return saved
         }
         val host = tunnel().addLink(link)
+        return saveNew(host, info, name)
+    }
+
+    /**
+     * Installs the signed app in the `.kith` file at [path] (a copy in the
+     * cache, deleted afterwards), or updates the saved one from it, and
+     * saves a new one as [name] if the user named it.
+     *
+     * @return the app, and whether a newer version than the phone had is
+     * waiting for its next page load.
+     * @throws TunnelException with the reason installing failed.
+     */
+    suspend fun addBundle(path: String, info: LinkInfo, name: String?): Pair<SavedApp, Boolean> =
+        scope.async { addBundleNow(path, info, name) }.await()
+
+    private suspend fun addBundleNow(path: String, info: LinkInfo, name: String?): Pair<SavedApp, Boolean> {
+        apps.first { it != null }
+        val result = try {
+            tunnel().addBundle(path)
+        } finally {
+            File(path).delete()
+        }
+        Log.i(TAG, "BUNDLE_ADDED host=${info.host} $result")
+        val staged = result is BundleResult.Staged
+        find(info.host)?.let { return it to staged }
+        return saveNew(info.host, info, name) to staged
+    }
+
+    /** Saves the app the tunnel just added at [host], and tells everyone. */
+    private suspend fun saveNew(host: String, info: LinkInfo, name: String?): SavedApp {
         val app = SavedApp(
             host = host,
             link = info.savedLink,
@@ -762,6 +794,9 @@ object Kith {
         }
         is TunnelException.InvalidApp ->
             "The app's source doesn't have the app this link names: a signature or a file doesn't match."
+        is TunnelException.NoSource ->
+            "This app was installed from a file, and its files aren't on this phone. Open its .kith file to " +
+                "install it again."
         is TunnelException.Other -> "Something went wrong: ${e.detail}"
         else -> "Something went wrong: ${e.message ?: e::class.simpleName}"
     }

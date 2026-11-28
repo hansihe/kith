@@ -35,6 +35,8 @@ tokio-stream = { version = "0.1.19", default-features = false }
 tracing = "0.1.44"
 url = "2.5.8"
 webpki-roots = "1.0.9"
+# .kith bundles: zip archives, deflate only (pure Rust zlib).
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 hyper = { version = "1.12.0", features = ["client", "server", "http1"] }

@@ -4,17 +4,19 @@
 //! an [`AppRouter`].
 
 pub mod addr_book;
+pub mod bundle;
 pub mod connector;
 pub mod iroh_connector;
 pub mod signed;
 pub mod socks;
 
+pub use bundle::Bundle;
 pub use connector::{BoxStream, ConnectError, Connector};
 pub use iroh_connector::{
     AddLinkError, ConnectionState, IrohConnector, PathKind, Probe, Protocol, ServerStatus,
     TargetId, host_for, id_from_host,
 };
-pub use signed::{AppInfo, AppRouter, SignedAppError, SignedApps, UpdateCheck};
+pub use signed::{AppInfo, AppRouter, BundleAdded, SignedAppError, SignedApps, UpdateCheck};
 pub use socks::{Credentials, SocksServer};
 
 // Re-exported so users get the exact versions the connector was built with.

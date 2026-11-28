@@ -1,8 +1,8 @@
 # Proposal: apps, backends and app sources
 
-Status: backends for iroh apps and signed apps from https are built
-(steps 1 and 2 of the [order of work](#order-of-work), see
-[What was built](#what-was-built)); local bundles are a proposal. Where
+Status: built, all three steps of the [order of work](#order-of-work):
+backends for iroh apps, signed apps from https, and local bundles. See
+[What was built](#what-was-built) for where the code chose details. Where
 this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
 those describe what exists today.
 
@@ -228,7 +228,8 @@ it like a download.
   trailing slashes and so on): the hashes guarantee the bytes, so where they
   come from only matters for availability and privacy.
 - **Local:** a `.kith` file (a zip with `kith.manifest` and the files),
-  opened with Kith. Same verification, same store.
+  opened with Kith. Same verification, same store. There is no source to
+  check: a newer file of the app, opened later, updates it.
 - **Installing** fetches every listed file before the app is added.
 - **Updating:** when the app is opened (at most hourly) and on Try again,
   Kith fetches the manifest. If it is validly signed by the same key and
@@ -258,6 +259,10 @@ the trust anchor, as tickets are for iroh apps. Adding by bare URL would
 trust whatever key the manifest has on first use (and show its
 fingerprint).
 
+A `.kith` file has no link: its manifest's key is trusted on first use, and
+the add sheet shows its fingerprint. After that the key is the app: a file
+signed by another key is another app.
+
 ### Same key, two sources
 
 An Ed25519 key can be both an iroh endpoint's key and a publisher key. The
@@ -267,7 +272,7 @@ storage. How Kith offers that is left open.
 
 ## What was built
 
-Steps 1 and 2. Where the details above left a choice, this is what the
+All three steps. Where the details above left a choice, this is what the
 code does:
 
 - **The manifest** (`kith_proto::SignedManifest`): paths are absolute and
@@ -302,6 +307,37 @@ code does:
 - **Checks**: `cargo test -p tunnel-core --test signed`, and check 14 of
   `desktop-check` and `device-check` (a signed page served from loopback,
   with a backend).
+
+Step 3, local bundles:
+
+- **The bundle** (`tunnel_core::bundle`): a zip, deflated or stored, with
+  `kith.manifest` at its root and each listed file at its path without
+  the `/`; other entries are ignored. Files are looked up by the signed
+  manifest's paths and stored by hash, so entry names never become file
+  system paths. `kith bundle <dir> <out.kith>` packs a signed directory
+  (checking every hash, so a file changed since `kith sign` is caught),
+  reproducibly: no timestamps, the manifest's order.
+- **Installing** (`SignedApps::add_bundle`): the same store and checks as
+  an https source. A new app has no source; its saved link is
+  `kith://add?app=<key>`, which adds it on each start from the store and
+  can't install it (`NoSource`): after the store is lost, only opening the
+  file again does. For an app the phone has, from either source, a higher
+  version is staged like an update from its source (and the source stays);
+  the same or a lower one changes nothing. In the tunnel, an https link
+  for an app from a file gives it that source; the phone doesn't offer
+  that yet (the link of a saved app just opens it).
+- **On the phone**: `.kith` files come in as `VIEW` intents with a
+  `content://` URI (Kith registers for `application/vnd.kith.bundle`,
+  octet-stream and zip, as senders rarely know the type), or from **Open
+  file** in the Add app dialog. Kith copies the file to its cache (at most
+  1 GiB), checks the manifest and shows the add sheet: fingerprint,
+  version, file count. A file of a saved app shows "Update …?" if it is
+  newer, and just opens the app otherwise; after an update the app's
+  window reloads if it is open. A file whose key is a saved *iroh* app's
+  is refused for now (see [Same key, two sources](#same-key-two-sources)).
+  App info shows the source as "A file" and has no update check.
+- **Checks**: `cargo test -p tunnel-core --test signed` (bundles too), and
+  check 12b of `device-check --ui`.
 
 ## Alternatives considered
 
@@ -344,6 +380,7 @@ code does:
 - Whether a page can ask for an update check, or learn that a new version
   is waiting (it applies at the next page load).
 - Range requests, for media in signed apps.
+- Sharing a `.kith` file to Kith (`SEND`), besides opening it.
 - `kith socks` on a desktop: the same hostnames, so the same client works
   there.
 
@@ -358,3 +395,5 @@ code does:
    the CLI, the store and the file server in the tunnel, https fetching and
    updates, the add link.
 3. **Local bundles**, on top of 2.
+
+All three are built.

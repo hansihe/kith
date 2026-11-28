@@ -13,6 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use data_encoding::HEXLOWER_PERMISSIVE;
 use kith_server::{DEFAULT_INVITE_EXPIRY, InviteOptions, LinkStyle, QrStyle};
 use tracing::{info, warn};
+use tunnel_core::bundle::BUNDLE_EXTENSION;
 use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
 use tunnel_core::kith_proto::{AddLink, Link};
@@ -42,10 +43,11 @@ enum Command {
         /// invite), or a bare ticket, endpoint id or `<id>.alt` hostname
         /// (the server picks paired or open mode, e.g. for `dumbpipe
         /// listen-tcp`), or a signed app's `kith://add?app=...&src=...`
-        /// link (its files are fetched, verified and served here).
-        /// Repeatable; hostnames are printed in argument order.
-        #[arg(long, required_unless_present = "backend", value_parser = parse_any_link)]
-        add: Vec<Link>,
+        /// link (its files are fetched, verified and served here), or a
+        /// signed app's `.kith` bundle file. Repeatable; hostnames are
+        /// printed in argument order.
+        #[arg(long, required_unless_present = "backend", value_parser = parse_add)]
+        add: Vec<Add>,
         /// Add the server behind LINK (as for --add) as a backend of the
         /// app APP (its endpoint id or `<id>.alt` hostname), reached at
         /// `<backend id>.<app id>.alt` with this phone's identity for that
@@ -92,6 +94,18 @@ enum Command {
         #[arg(long)]
         src: Option<String>,
     },
+    /// Pack a signed app (a directory `kith sign` signed) into a .kith
+    /// bundle: one file with kith.manifest and every file it lists, which
+    /// a phone can install without a source.
+    ///
+    /// Prints one JSON line with the app's id, hostname, version and the
+    /// bundle's path on stdout.
+    Bundle {
+        /// The signed directory.
+        dir: PathBuf,
+        /// The bundle to write, outside DIR (e.g. notes.kith).
+        out: PathBuf,
+    },
     /// Signed apps' manifests.
     Manifest {
         #[command(subcommand)]
@@ -108,7 +122,7 @@ enum Command {
 #[derive(Subcommand)]
 enum ManifestCommand {
     /// Verify a kith.manifest and print what it says: a file, a directory
-    /// with one, or a source's base URL.
+    /// with one, a .kith bundle, or a source's base URL.
     Show {
         source: String,
         /// List every file and its hash.
@@ -253,6 +267,21 @@ fn parse_any_link(s: &str) -> Result<Link, String> {
     }
 }
 
+/// What `kith socks --add` takes.
+#[derive(Clone)]
+enum Add {
+    Link(Link),
+    Bundle(PathBuf),
+}
+
+fn parse_add(s: &str) -> Result<Add, String> {
+    let path = Path::new(s);
+    if path.extension().is_some_and(|e| e == BUNDLE_EXTENSION) && path.is_file() {
+        return Ok(Add::Bundle(path.to_owned()));
+    }
+    parse_any_link(s).map(Add::Link)
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -302,6 +331,7 @@ async fn main() -> anyhow::Result<()> {
             fallback,
             src,
         }),
+        Command::Bundle { dir, out } => sign::bundle(&dir, &out),
         Command::Manifest {
             command: ManifestCommand::Show { source, files },
         } => sign::show(&source, files).await,
@@ -342,15 +372,15 @@ struct IrohOptions {
 
 async fn socks(
     listen: SocketAddr,
-    links: Vec<Link>,
+    links: Vec<Add>,
     backends: Vec<(EndpointId, AddLink)>,
     options: IrohOptions,
 ) -> anyhow::Result<()> {
     let pairs = links
         .iter()
         .filter_map(|l| match l {
-            Link::Server(l) => Some(l),
-            Link::App(_) => None,
+            Add::Link(Link::Server(l)) => Some(l),
+            _ => None,
         })
         .chain(backends.iter().map(|(_, l)| l))
         .any(|l| l.invite.is_some());
@@ -387,7 +417,7 @@ async fn socks(
     let mut hosts = Vec::new();
     for link in links {
         let host = match link {
-            Link::Server(link) => {
+            Add::Link(Link::Server(link)) => {
                 let id = link.addr().id;
                 let host = connector
                     .add_link(&link)
@@ -396,13 +426,22 @@ async fn socks(
                 info!(%host, me = %connector.client_id(id), "app added");
                 host
             }
-            Link::App(link) => {
+            Add::Link(Link::App(link)) => {
                 let host = signed
                     .add(&link)
                     .await
                     .with_context(|| format!("adding signed app {}", link.publisher.fmt_short()))?;
                 let version = signed.info(link.publisher).map(|i| i.version);
-                info!(%host, ?version, src = %link.src, "signed app added");
+                let src = link.src.as_ref().map(|s| s.as_str());
+                info!(%host, ?version, ?src, "signed app added");
+                host
+            }
+            Add::Bundle(path) => {
+                let (host, added) = signed
+                    .add_bundle(&path)
+                    .await
+                    .with_context(|| format!("adding bundle {}", path.display()))?;
+                info!(%host, ?added, bundle = %path.display(), "signed app added");
                 host
             }
         };

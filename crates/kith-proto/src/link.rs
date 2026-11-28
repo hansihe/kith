@@ -58,8 +58,6 @@ pub enum LinkParseError {
     /// A signed app's link ([`AppLink`]) where a server's was expected.
     #[error("this link adds a signed app, not a server")]
     AppLink,
-    #[error("link has no app source (src)")]
-    MissingSource,
     #[error("invalid app key: {0}")]
     AppKey(String),
     #[error("invalid app source: {0}")]
@@ -122,12 +120,16 @@ fn add_url(s: &str) -> Result<Url, LinkParseError> {
 /// signed by the key. The key is the app's id and origin
 /// (`http://<key>.alt`); the link is the trust anchor, as a ticket is for
 /// a server.
+///
+/// Without `src` (`kith://add?app=<key>`), the link names an app
+/// installed from a bundle file: it can only be added where that is on
+/// the phone already, and has no source to update from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppLink {
     pub publisher: PublicKey,
     /// Where the files are: an `https://` URL ending in `/` (or `http://`
     /// on a loopback host, for testing). No query or fragment.
-    pub src: Url,
+    pub src: Option<Url>,
 }
 
 impl AppLink {
@@ -135,24 +137,36 @@ impl AppLink {
     pub fn new(publisher: PublicKey, src: &str) -> Result<Self, LinkParseError> {
         Ok(Self {
             publisher,
-            src: check_src(src)?,
+            src: Some(check_src(src)?),
         })
     }
 
-    /// The URL of `path` (a manifest path, `/` first, decoded) under
-    /// [`src`](Self::src).
-    pub fn file_url(&self, path: &str) -> Result<Url, url::ParseError> {
-        // Segment by segment, so `?`, `#` and `%` in names are encoded.
-        let mut url = self.src.clone();
-        {
-            let mut segments = url
-                .path_segments_mut()
-                .map_err(|()| url::ParseError::RelativeUrlWithCannotBeABaseBase)?;
-            segments.pop_if_empty();
-            segments.extend(path.trim_start_matches('/').split('/'));
+    /// The link of an app without a source: one installed from a bundle.
+    pub fn local(publisher: PublicKey) -> Self {
+        Self {
+            publisher,
+            src: None,
         }
-        Ok(url)
     }
+
+    /// The URL of `path` (a manifest path, `/` first, decoded) under
+    /// [`src`](Self::src); `None` without a source.
+    pub fn file_url(&self, path: &str) -> Option<Url> {
+        file_url(self.src.as_ref()?, path)
+    }
+}
+
+/// [`AppLink::file_url`] for a source `src`. `None` only if `src` can't
+/// be a base URL, which a checked one always can.
+fn file_url(src: &Url, path: &str) -> Option<Url> {
+    // Segment by segment, so `?`, `#` and `%` in names are encoded.
+    let mut url = src.clone();
+    {
+        let mut segments = url.path_segments_mut().ok()?;
+        segments.pop_if_empty();
+        segments.extend(path.trim_start_matches('/').split('/'));
+    }
+    Some(url)
 }
 
 fn check_src(src: &str) -> Result<Url, LinkParseError> {
@@ -188,13 +202,13 @@ fn check_src(src: &str) -> Result<Url, LinkParseError> {
 
 impl fmt::Display for AppLink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let src: String =
-            url::form_urlencoded::byte_serialize(self.src.as_str().as_bytes()).collect();
-        write!(
-            f,
-            "{LINK_SCHEME}://add?app={}&src={src}",
-            self.publisher.to_z32()
-        )
+        write!(f, "{LINK_SCHEME}://add?app={}", self.publisher.to_z32())?;
+        if let Some(src) = &self.src {
+            let src: String =
+                url::form_urlencoded::byte_serialize(src.as_str().as_bytes()).collect();
+            write!(f, "&src={src}")?;
+        }
+        Ok(())
     }
 }
 
@@ -221,7 +235,10 @@ impl FromStr for AppLink {
             }
         }
         let publisher = publisher.ok_or(LinkParseError::AppKey("missing".into()))?;
-        Self::new(publisher, &src.ok_or(LinkParseError::MissingSource)?)
+        match src {
+            Some(src) => Self::new(publisher, &src),
+            None => Ok(Self::local(publisher)),
+        }
     }
 }
 
@@ -324,7 +341,10 @@ mod tests {
     fn app_links() {
         let key = SecretKey::generate().public();
         let link = AppLink::new(key, "https://example.com/notes").unwrap();
-        assert_eq!(link.src.as_str(), "https://example.com/notes/");
+        assert_eq!(
+            link.src.as_ref().unwrap().as_str(),
+            "https://example.com/notes/"
+        );
         let s = link.to_string();
         assert_eq!(
             s,
@@ -348,6 +368,18 @@ mod tests {
             link.file_url("/a b/c?#%.js").unwrap().as_str(),
             "https://example.com/notes/a%20b/c%3F%23%25.js"
         );
+
+        // Without a source: installed from a bundle.
+        let local = AppLink::local(key);
+        assert_eq!(
+            local.to_string(),
+            format!("kith://add?app={}", key.to_z32())
+        );
+        assert_eq!(
+            local.to_string().parse::<Link>().unwrap(),
+            Link::App(local.clone())
+        );
+        assert_eq!(local.file_url("/index.html"), None);
 
         let server = AddLink::new(addr(), None);
         assert_eq!(
@@ -385,7 +417,6 @@ mod tests {
         for bad in [
             "kith://add?app=nope&src=https://example.com/".to_owned(),
             "kith://add?src=https://example.com/".to_owned(),
-            format!("kith://add?app={}", key.to_z32()),
         ] {
             assert!(bad.parse::<AppLink>().is_err(), "{bad}");
         }

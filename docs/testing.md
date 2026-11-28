@@ -99,9 +99,12 @@ test app's port is reversed over adb, for check 9. Output goes to
   surviving a killed content process and a killed app process; site data
   persisting and cleared by removal; the offline screen with a server
   stopped and its recovery; the not-paired screen after `kith serve remove`
-  and pairing again from it; manifests (names, icons, theme colours,
-  standalone, the navigation bar override); Recents labels; pinned and
-  recent shortcuts; and removal.
+  and pairing again from it; a signed app from a `.kith` file (installed,
+  its info, updated by a newer file while its window is open, an older one
+  and a file that isn't a bundle, after a restart, removed with its
+  files); manifests (names, icons, theme colours, standalone, the
+  navigation bar override); Recents labels; pinned and recent shortcuts;
+  and removal.
 - **`--network`** checks the status pill, sheet, bar dot, offline screen,
   list and `window.kith` while it breaks things: a `kith serve` killed and
   restarted, airplane mode, Wi-Fi off with mobile data on, Kith

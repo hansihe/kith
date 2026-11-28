@@ -1,5 +1,6 @@
-//! `kith sign` and `kith manifest show`: making and checking a signed app's
-//! `kith.manifest` (see docs/apps-and-backends.md).
+//! `kith sign`, `kith bundle` and `kith manifest show`: making, packing
+//! and checking a signed app's `kith.manifest` (see
+//! docs/apps-and-backends.md).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -8,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use kith_server::load_or_create_secret_key;
+use tunnel_core::bundle::{self, BUNDLE_EXTENSION, Bundle};
 use tunnel_core::host_for;
 use tunnel_core::kith_proto::{AppLink, FileEntry, MANIFEST_FILE, Manifest, SignedManifest};
 use tunnel_core::signed::fetch_manifest;
@@ -120,8 +122,34 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<String, FileEntry>) -> 
     Ok(())
 }
 
-/// Verifies the manifest at `source` (a file, a directory holding one, or
-/// a source's base URL) and prints it.
+/// Writes the bundle of the signed app in `dir` to `out`. Prints one JSON
+/// line.
+pub fn bundle(dir: &Path, out: &Path) -> anyhow::Result<()> {
+    if out.extension().is_none_or(|e| e != BUNDLE_EXTENSION) {
+        eprintln!(
+            "Warning: {} doesn't end in .{BUNDLE_EXTENSION}",
+            out.display()
+        );
+    }
+    let manifest = bundle::write(dir, out)?;
+    let id = manifest.publisher();
+    println!(
+        "{}",
+        serde_json::json!({
+            "app": id.to_z32(),
+            "host": host_for(id),
+            "version": manifest.version(),
+            "files": manifest.manifest().files.len(),
+            "bundle": out,
+            "bytes": fs::metadata(out)?.len(),
+        })
+    );
+    Ok(())
+}
+
+/// Verifies the manifest at `source` (a file, a directory holding one, a
+/// `.kith` bundle, or a source's base URL) and prints it. A bundle's files
+/// are checked too.
 pub async fn show(source: &str, list: bool) -> anyhow::Result<()> {
     let manifest = if source.starts_with("https://") || source.starts_with("http://") {
         // Any URL: the checks on an add link's source are for phones.
@@ -133,6 +161,13 @@ pub async fn show(source: &str, list: bool) -> anyhow::Result<()> {
             url.set_path(&path);
         }
         fetch_manifest(&url).await?
+    } else if Path::new(source)
+        .extension()
+        .is_some_and(|e| e == BUNDLE_EXTENSION)
+    {
+        let mut bundle = Bundle::open(Path::new(source))?;
+        bundle.verify()?;
+        bundle.manifest().clone()
     } else {
         let mut path = PathBuf::from(source);
         if path.is_dir() {

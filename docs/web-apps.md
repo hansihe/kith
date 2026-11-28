@@ -206,9 +206,10 @@ window.kith.addEventListener("backendschange", () => render(window.kith.backends
 An app's pages don't have to come from an iroh server. A **signed app** is
 a directory of static files (a build output) with a `kith.manifest` that
 lists each file's hash, signed with the publisher's key. Kith fetches the
-files from an https host, checks them, keeps them on the phone and serves
-them itself at `http://<publisher key>.alt`. The pages then talk to iroh
-servers as [backends](#other-servers-backends). See
+files from an https host (or takes them from a `.kith` file, below),
+checks them, keeps them on the phone and serves them itself at
+`http://<publisher key>.alt`. The pages then talk to iroh servers as
+[backends](#other-servers-backends). See
 [apps-and-backends.md](apps-and-backends.md#signed-apps).
 
 ```sh
@@ -236,7 +237,24 @@ kith sign dist --key ~/keys/notes.key --fallback /index.html \
   app's own. `kith.backends` and `kith.addBackend` work as for any app.
 - Upload files before `kith.manifest`: a manifest whose files aren't there
   yet just fails to install, and phones keep the version they have.
-- `kith manifest show <dir|url>` verifies a manifest and prints it.
+- `kith manifest show <dir|url|file.kith>` verifies a manifest and prints
+  it.
+
+### Without a host: `.kith` files
+
+```sh
+kith sign dist --key ~/keys/notes.key --fallback /index.html
+kith bundle dist notes.kith
+```
+
+A `.kith` file is the signed directory as one zip: send it, put it on a
+download page or in a chat, and opening it on the phone offers to add the
+app (Kith's Add app dialog has **Open file** too). It is the same app as
+from an https source: same key, same origin, same checks. An app added
+from a file has no source, so it only updates when the user opens a newer
+file of it; a file of an app the phone already has updates it, whichever
+way it was added, and an older or the same version just opens it. Serve
+`.kith` files as `application/vnd.kith.bundle` or `application/octet-stream`.
 
 ## Links that leave the app
 
