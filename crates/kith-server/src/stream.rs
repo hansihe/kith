@@ -24,8 +24,8 @@ const LINGER: Duration = Duration::from_secs(5);
 /// cookie, it comes with every request to the app, including ones another
 /// site's page triggers (a frame the app embeds, or any page through
 /// `kith socks` on a desktop). Check `Origin` on state-changing requests,
-/// as for CSRF in any web app: `http://<this server>.alt` for the app's own
-/// pages, `http://<from>.alt` when [`from`](Self::from) is set (a backend's
+/// as for CSRF in any web app: `https://<this server>.alt` for the app's own
+/// pages, `https://<from>.alt` when [`from`](Self::from) is set (a backend's
 /// requests are same-site, not same-origin). `examples/backend.rs` does
 /// this, with CORS.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,7 +33,7 @@ pub struct ClientInfo {
     /// The phone's identity for this server.
     pub id: EndpointId,
     /// The app whose pages opened the stream, when this server is one of
-    /// that app's backends: the page's origin is `http://<from>.alt`, and
+    /// that app's backends: the page's origin is `https://<from>.alt`, and
     /// it reached this server at `<server id>.<from>.alt`. `None` when this
     /// server is the app (`<server id>.alt`).
     ///

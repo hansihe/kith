@@ -18,6 +18,7 @@ const OTHER = "dwyjcywhqdpgcjynghksbmgwdxreo8uxjx3jd3kwsi4sxpoiya7o.alt";
 const BACKEND = `5a776caca08fd144bc336f9edaaabcb9.${APP}`;
 const OTHERS_BACKEND = `5a776caca08fd144bc336f9edaaabcb9.${OTHER}`;
 const PROXY = { port: 4321, username: "u", password: "p" };
+const CA = "MIIBkTCCATegAwIBAgIU"; // stands in for the tunnel's CA (base64 DER)
 
 /** A runtime.Port's fake: what was sent, and a way to deliver messages. */
 function fakePort(name = "", sender = undefined) {
@@ -45,10 +46,11 @@ function fakePort(name = "", sender = undefined) {
  * Loads background.js. With `config`, as on the desktop (config.js sets
  * TUNNEL_CONFIG); otherwise it connects to the app, whose port is `native`.
  */
-function load({ config, prefsApi = true } = {}) {
+function load({ config, prefsApi = true, caTrusted = true } = {}) {
   const listeners = {};
   const on = (name) => ({ addListener: (f) => (listeners[name] = f) });
   const prefs = {};
+  const trusted = []; // the CAs trustCa was given
   const scripts = new Map(); // host → the live registration's options
   const natives = [];
   const logged = [];
@@ -71,7 +73,14 @@ function load({ config, prefsApi = true } = {}) {
       },
     },
     kithPrefs: prefsApi
-      ? { set: async (name, value) => (prefs[name] = value), get: async (name) => prefs[name] }
+      ? {
+          set: async (name, value) => (prefs[name] = value),
+          get: async (name) => prefs[name],
+          trustCa: async (ca) => {
+            trusted.push(ca);
+            return { added: true, removed: 0, trusted: caTrusted, subject: "CN=Kith local CA" };
+          },
+        }
       : undefined,
   };
   const log = (...args) => logged.push(args.join(" "));
@@ -88,6 +97,7 @@ function load({ config, prefsApi = true } = {}) {
     context,
     listeners,
     prefs,
+    trusted,
     scripts,
     logged,
     native: () => natives[natives.length - 1],
@@ -109,7 +119,7 @@ function initialView(options) {
   return JSON.parse(code.replace(/^var KITH_INITIAL = /, "").replace(/;$/, ""));
 }
 
-const http = (host, p = "/") => `http://${host}${p}`;
+const http = (host, p = "/") => `https://${host}${p}`;
 
 test("cross-app refusal: which requests to .alt may go out", () => {
   const { context } = load({ config: PROXY });
@@ -142,7 +152,7 @@ test("cross-app refusal: which requests to .alt may go out", () => {
     ["Gecko's own load (the app's fetches)", { type: "xmlhttprequest", url: http(APP, "/manifest.json"), tabId: -1 }, true],
     ["a tab-less load some page started", { type: "xmlhttprequest", url: http(APP), originUrl: http(OTHER), tabId: -1 }, false],
     ["hosts compared without case or a trailing dot",
-      { type: "xmlhttprequest", url: `http://${APP.toUpperCase()}./api`, documentUrl: http(APP), tabId: 1 }, true],
+      { type: "xmlhttprequest", url: `https://${APP.toUpperCase()}./api`, documentUrl: http(APP), tabId: 1 }, true],
     ["a URL without a host", { type: "xmlhttprequest", url: "not a url", documentUrl: http(APP), tabId: 1 }, false],
   ];
   for (const [what, details, allowed] of cases) {
@@ -179,7 +189,7 @@ test("both checks refuse: webRequest cancels, the proxy filter fails closed", as
 
 test("requests wait for the app's config, then go through the proxy", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { listeners, native, prefs } = load();
+  const { listeners, native, prefs, trusted } = load();
   assert.deepEqual(native().sent, [{ type: "ready" }]);
   const request = { type: "main_frame", url: http(APP), tabId: 1 };
   let answer = null;
@@ -187,13 +197,36 @@ test("requests wait for the app's config, then go through the proxy", async (t) 
   await settle();
   assert.equal(answer, null, "waits for a config");
 
-  native().receive({ type: "config", id: 7, proxy: PROXY, prefs: { "network.proxy.socks_remote_dns": true } });
+  native().receive({ type: "config", id: 7, proxy: PROXY, ca: CA, prefs: { "network.proxy.socks_remote_dns": true } });
   await settle();
   assert.equal(answer.port, 4321);
   assert.equal(prefs["network.proxy.socks_remote_dns"], true);
+  assert.deepEqual(trusted, [CA]);
   assert.deepEqual(native().sent[1], {
     type: "configured", id: 7, ok: true, prefs: { "network.proxy.socks_remote_dns": true },
+    ca: { added: true, removed: 0, trusted: true, subject: "CN=Kith local CA" },
   });
+});
+
+test("a config is only applied once Gecko trusts its CA", async () => {
+  for (const [what, options, msg, error] of [
+    ["no CA", {}, { type: "config", id: 1, proxy: PROXY, prefs: {} }, /no CA/],
+    ["not trusted", { caTrusted: false }, { type: "config", id: 1, proxy: PROXY, ca: CA, prefs: {} }, /isn't trusted/],
+  ]) {
+    const { listeners, native } = load(options);
+    native().receive(msg);
+    await settle();
+    assert.equal(native().sent[1].ok, false, what);
+    assert.match(native().sent[1].error, error, what);
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const answer = listeners.proxy({ type: "main_frame", url: http(APP), tabId: 1 });
+      mock.timers.tick(10_000);
+      assert.equal((await answer).port, 1, `${what}: fails closed`);
+    } finally {
+      mock.timers.reset();
+    }
+  }
 });
 
 test("without a config in time, a request fails closed", async () => {
@@ -210,7 +243,7 @@ test("without a config in time, a request fails closed", async () => {
 
 test("a config that fails leaves the one before in force", async () => {
   const { listeners, native } = load({ prefsApi: false });
-  native().receive({ type: "config", id: 1, proxy: PROXY, prefs: {} });
+  native().receive({ type: "config", id: 1, proxy: PROXY, ca: CA, prefs: {} });
   await settle();
   assert.equal(native().sent[1].ok, false);
   assert.match(native().sent[1].error, /kithPrefs/);

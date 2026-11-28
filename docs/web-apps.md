@@ -1,22 +1,27 @@
 # Writing web apps for Kith
 
 Kith loads your app in GeckoView (Firefox's engine, version 158 or later) at
-`http://<endpoint id>.alt`, with every request carried over iroh to your
+`https://<endpoint id>.alt`, with every request carried over iroh to your
 server. Most web apps work unchanged. This page covers what is different.
 
 ## The basics
 
-- **Origin and Host.** Your app's origin is `http://<52 characters>.alt`, and
+- **Origin and Host.** Your app's origin is `https://<52 characters>.alt`, and
   every request arrives with `Host: <52 characters>.alt` (no port). Servers
   that check the host (Vite's `server.allowedHosts`, Django's
   `ALLOWED_HOSTS`, Rails' `config.hosts`) must accept it; apps that build
-  absolute URLs or redirects need it as their base URL. The host follows
+  absolute URLs or redirects need `https://<id>.alt` as their base URL.
+  Requests reach your server as plain HTTP, with no `X-Forwarded-Proto`,
+  so a framework that guesses the scheme from the request guesses `http`,
+  and a redirect to `http://<id>.alt` fails. The host follows
   from the server's key, so it stays the same as long as you keep the key.
-- **Secure context.** The host is on Gecko's secure-context allowlist, so
-  `window.isSecureContext` is true over plain `http://`. Service workers,
-  WebCrypto (`crypto.subtle`), `Secure` cookies and other secure-context
-  APIs work. There is no TLS: iroh encrypts and authenticates the
-  connection.
+- **https.** Your app is an ordinary https origin, so it is a secure
+  context: service workers, WebCrypto (`crypto.subtle`), `Secure` and
+  `__Host-` cookies, `Sec-Fetch-*` headers and other secure-context APIs
+  work. Your server still speaks plain HTTP: Kith ends TLS on the phone
+  (with a certificate only Kith's browser trusts) and iroh encrypts and
+  authenticates the connection. Use `wss://` for WebSockets, or URLs
+  relative to the page; `http://<id>.alt` isn't served.
 - **Everything over one connection.** Request bodies (JSON, binary,
   multipart), HTML form posts, WebSockets, EventSource, `sendBeacon` and
   streaming responses all work: the tunnel carries raw bytes and doesn't
@@ -126,12 +131,12 @@ app from other apps' pages, but not from everything:
 So protect state-changing requests as you would against CSRF in any web
 app, by checking `Origin`:
 
-- **Your app's own server**: `Origin` is `http://<id>.alt` (your `Host`),
+- **Your app's own server**: `Origin` is `https://<id>.alt` (your `Host`),
   or `Sec-Fetch-Site` is `same-origin`.
 - **A backend** (`Host: <backend id>.<app id>.alt`): the app's pages are
   another origin of the same site, so `Sec-Fetch-Site` is `same-site` and
-  `Origin` is `http://<app id>.alt`: `Host` without its first label. With
-  `kith-server`, that is `http://<ClientInfo::from>.alt`. A same-origin
+  `Origin` is `https://<app id>.alt`: `Host` without its first label. With
+  `kith-server`, that is `https://<ClientInfo::from>.alt`. A same-origin
   check refuses every request from the app.
 
 Or use CSRF tokens.
@@ -171,7 +176,7 @@ ignored.
 Rules, since the manifest comes from the server:
 
 - URLs (`start_url`, `scope`, icons) must be on your own origin
-  (`http://<id>.alt`, port 80), or they are ignored.
+  (`https://<id>.alt`, port 443), or they are ignored.
 - Colours must be hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`); alpha is
   dropped, and fully transparent counts as absent.
 - Icons: SVG is skipped, so provide PNG (or WebP). For each purpose (`any`
@@ -192,7 +197,7 @@ Rules, since the manifest comes from the server:
 An app can talk to other iroh servers besides its own, which the user adds
 to that app: from the app's menu (Servers), or when a page calls
 `kith.addBackend(link)` and the user allows it in Kith's own dialog. Each
-is at `http://<backend id>.<app id>.alt`, with an identity of the phone
+is at `https://<backend id>.<app id>.alt`, with an identity of the phone
 used only for that app and server. See
 [design.md](design.md#backends) for the model.
 
@@ -206,7 +211,7 @@ window.kith.addEventListener("backendschange", () => render(window.kith.backends
 ```
 
 - Requests to a backend are cross-origin (same site), so the backend has
-  to do CORS itself: answer with `Access-Control-Allow-Origin: http://<app
+  to do CORS itself: answer with `Access-Control-Allow-Origin: https://<app
   id>.alt` (plus `Access-Control-Allow-Credentials: true` for cookies) and
   handle preflights. Neither `kith serve` nor `kith-server` adds these
   headers; [`examples/backend.rs`](../crates/kith-server/examples/backend.rs)
@@ -228,7 +233,7 @@ a directory of static files (a build output) with a `kith.manifest` that
 lists each file's hash, signed with the publisher's key. Kith fetches the
 files from an https host (or takes them from a `.kith` file, below),
 checks them, keeps them on the phone and serves them itself at
-`http://<publisher key>.alt`. The pages then talk to iroh servers as
+`https://<publisher key>.alt`. The pages then talk to iroh servers as
 [backends](#other-servers-backends). See
 [design.md](design.md#signed-apps).
 
@@ -355,7 +360,7 @@ or `application/octet-stream`.
 
 Top-level navigations off your origin never happen inside the window:
 
-- Another saved Kith app's `http://<id>.alt` opens that app's window; an
+- Another saved Kith app's `https://<id>.alt` opens that app's window; an
   unknown `.alt` host offers to add it. Other schemes on `.alt` hosts are
   dropped.
 - Anything else (`https://` sites, `mailto:`, `tel:`, other apps' URL

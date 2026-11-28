@@ -84,10 +84,6 @@ in no particular order within each group.
   netwatch rebinds the same port), leaving that endpoint unable to send
   until the next major network change. Worth reporting; Kith could also
   replace an endpoint whose dials fail after a network change.
-- Gecko's insecure-form-submission check ignores
-  `dom.securecontext.allowlist`, which is why Kith turns the warning off
-  globally. Worth reporting, as is a suffix pref for `.alt` like the one
-  for `.onion`.
 - dumbpipe accepts only one stream per connection, so open mode costs a
   QUIC connection per browser connection. Accepting several would be
   backwards compatible.

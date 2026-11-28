@@ -4,7 +4,8 @@
 //! or username/password auth. Everything else is rejected. Once a request is
 //! accepted the server just copies bytes both ways, half-closing each
 //! direction independently, so HTTP bodies, WebSockets and streaming work
-//! without the proxy understanding any of it.
+//! without the proxy understanding any of it. With a [`LocalCa`] it serves
+//! port 443 only and ends TLS first ([`SocksServer::with_tls`]).
 //!
 //! The listener should only ever be bound to loopback. Any app on the device
 //! can reach a loopback port, so production use should always set
@@ -23,6 +24,7 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 
 use crate::connector::{ConnectError, Connector, normalize_host};
+use crate::tls::LocalCa;
 
 const VERSION: u8 = 0x05;
 const AUTH_VERSION: u8 = 0x01;
@@ -98,6 +100,7 @@ pub struct SocksServer {
     listener: TcpListener,
     auth: Option<Arc<Credentials>>,
     connector: Arc<dyn Connector>,
+    tls: Option<Arc<LocalCa>>,
 }
 
 impl SocksServer {
@@ -115,7 +118,16 @@ impl SocksServer {
             listener: TcpListener::bind(addr).await?,
             auth: auth.map(Arc::new),
             connector,
+            tls: None,
         })
+    }
+
+    /// Serves `https` only: ends TLS for `CONNECT host:443` with a leaf from
+    /// `ca`, and gives the connector the plain bytes. Any other port is
+    /// refused, so each host has one origin (`https://host`).
+    pub fn with_tls(mut self, ca: Arc<LocalCa>) -> Self {
+        self.tls = Some(ca);
+        self
     }
 
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -140,8 +152,9 @@ impl SocksServer {
                     };
                     let auth = self.auth.clone();
                     let connector = self.connector.clone();
+                    let tls = self.tls.clone();
                     tasks.spawn(async move {
-                        if let Err(e) = handle(stream, auth.as_deref(), &*connector).await {
+                        if let Err(e) = handle(stream, auth.as_deref(), &*connector, tls.as_deref()).await {
                             debug!(%peer, "socks connection ended: {e:#}");
                         }
                     });
@@ -157,11 +170,26 @@ async fn handle(
     mut client: TcpStream,
     auth: Option<&Credentials>,
     connector: &dyn Connector,
+    tls: Option<&LocalCa>,
 ) -> anyhow::Result<()> {
     client.set_nodelay(true).ok();
     let (host, port) = match timeout(HANDSHAKE_TIMEOUT, handshake(&mut client, auth)).await {
         Ok(result) => result?,
         Err(_) => anyhow::bail!("handshake timed out"),
+    };
+    let acceptor = match tls {
+        Some(_) if port != 443 => {
+            send_reply(&mut client, Reply::NotAllowed).await?;
+            anyhow::bail!("{host}:{port}: only https (port 443) is served");
+        }
+        Some(ca) => match ca.acceptor(&host) {
+            Ok(acceptor) => Some(acceptor),
+            Err(e) => {
+                send_reply(&mut client, Reply::NotAllowed).await?;
+                return Err(e);
+            }
+        },
+        None => None,
     };
 
     let upstream = match timeout(CONNECT_TIMEOUT, connector.connect(&host, port)).await {
@@ -190,7 +218,13 @@ async fn handle(
     debug!(%host, port, "tunnel open");
 
     let mut upstream = upstream;
-    let (up, down) = copy_bidirectional(&mut client, &mut upstream).await?;
+    let (up, down) = match acceptor {
+        Some(acceptor) => {
+            let mut client = acceptor.accept(client).await?;
+            copy_bidirectional(&mut client, &mut upstream).await?
+        }
+        None => copy_bidirectional(&mut client, &mut upstream).await?,
+    };
     debug!(%host, port, bytes_up = up, bytes_down = down, "tunnel closed");
     Ok(())
 }

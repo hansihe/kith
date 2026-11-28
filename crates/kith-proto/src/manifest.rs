@@ -1,6 +1,6 @@
 //! `kith.manifest`: what a signed app consists of, signed by its publisher.
 //!
-//! A signed app's origin is `http://<publisher key>.alt`. Its source (an
+//! A signed app's origin is `https://<publisher key>.alt`. Its source (an
 //! https base URL) or its bundle file has `kith.manifest` at its root: one
 //! header line, then the manifest as JSON.
 //!

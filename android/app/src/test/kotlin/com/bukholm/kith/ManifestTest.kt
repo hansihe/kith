@@ -7,19 +7,20 @@ import org.junit.Test
 
 class ManifestTest {
     private val host = "ph7se93cagiidtcynzkthopnbndxrx8zmkfced4hed5wiurafsio.alt"
-    private val base = "http://$host/app/manifest.json"
+    private val base = "https://$host/app/manifest.json"
 
     @Test
     fun urlsMustBeOnTheAppsOrigin() {
-        assertEquals("http://$host/app/start", appUrl("start", base, host))
-        assertEquals("http://$host/", appUrl("http://${host.uppercase()}:80", null, host))
-        assertEquals("http://$host/a?b=1", appUrl("/a?b=1#frag", base, host))
+        assertEquals("https://$host/app/start", appUrl("start", base, host))
+        assertEquals("https://$host/", appUrl("HTTPS://${host.uppercase()}:443", null, host))
+        assertEquals("https://$host/a?b=1", appUrl("/a?b=1#frag", base, host))
         for (other in listOf(
-            "https://$host/",
-            "http://$host:8080/",
-            "http://user@$host/",
-            "http://evil.example/",
-            "http://x.$host/",
+            // The tunnel serves .alt hosts over https only.
+            "http://$host/",
+            "https://$host:8443/",
+            "https://user@$host/",
+            "https://evil.example/",
+            "https://x.$host/",
             "javascript:alert(1)",
             "//evil.example/",
         )) {
@@ -29,7 +30,7 @@ class ManifestTest {
 
     @Test
     fun geckoManifestsOfAnotherOriginAreIgnored() {
-        val json = JSONObject().put("name", "Evil").put("start_url", "http://other.alt/")
+        val json = JSONObject().put("name", "Evil").put("start_url", "https://other.alt/")
         assertNull(AppManifest.fromGecko(json, host))
     }
 
@@ -62,11 +63,11 @@ class ManifestTest {
             .put(JSONObject().put("src", "i512.png").put("sizes", "512x512"))
             .put(JSONObject().put("src", "i256.png").put("sizes", "256x256"))
             .put(JSONObject().put("src", "logo.svg").put("sizes", "any"))
-            .put(JSONObject().put("src", "http://evil.example/i.png").put("sizes", "192x192"))
+            .put(JSONObject().put("src", "https://evil.example/i.png").put("sizes", "192x192"))
             .put(JSONObject().put("src", "m.png").put("sizes", "512x512").put("purpose", "maskable"))
         val manifest = AppManifest.fromRaw(JSONObject().put("icons", icons), base, host)
-        assertEquals("http://$host/app/i256.png", manifest.icon?.src)
-        assertEquals("http://$host/app/m.png", manifest.maskable?.src)
+        assertEquals("https://$host/app/i256.png", manifest.icon?.src)
+        assertEquals("https://$host/app/m.png", manifest.maskable?.src)
     }
 
     @Test

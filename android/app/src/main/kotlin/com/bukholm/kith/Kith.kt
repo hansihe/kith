@@ -301,14 +301,10 @@ object Kith {
         pushStates()
     }
 
-    /**
-     * Sends the extension the proxy and every host the tunnel serves (also
-     * after the debug build's test browser adds links of its own).
-     */
-    internal suspend fun pushConfig() {
-        val tunnel = tunnel.await()
-        val proxy = tunnel.proxyConfig()
-        Engine.configure(ProxyConfig(proxy.port.toInt(), proxy.username, proxy.password), tunnel.hosts())
+    /** Sends the extension the tunnel's proxy and CA. */
+    private suspend fun pushConfig() {
+        val proxy = tunnel.await().proxyConfig()
+        Engine.configure(ProxyConfig(proxy.port.toInt(), proxy.username, proxy.password, proxy.caDer))
     }
 
     /** Waits for the running tunnel. Throws if it couldn't start. */
@@ -344,7 +340,6 @@ object Kith {
             if (tunnel.signedApp(host) == null) {
                 tunnel.addLink(app.link)
                 Log.i(TAG, "SIGNED_APP_REINSTALLED $host")
-                pushConfig()
             }
             return ServerState(ConnectionState.Connected(ConnectionPath.DIRECT, 0u), null, 0uL)
         }
@@ -538,16 +533,15 @@ object Kith {
             tunnel().signedApp(host)?.let { _signed.value += host to it }
             Updates.schedule(context, apps.value.orEmpty())
         }
-        pushConfig()
         background("SHORTCUT_FAILED $host") { withContext(Dispatchers.IO) { Shortcuts.added(context, app) } }
         refresh(host)
         return app
     }
 
     /**
-     * Removes an app with its backends: from the tunnel, the list and the
-     * extension's allowlist, and clears their origins' data (cookies,
-     * storage, cache, service workers).
+     * Removes an app with its backends: from the tunnel and the list, and
+     * clears their origins' data (cookies, storage, cache, service
+     * workers).
      */
     fun remove(host: String) {
         scope.launch {
@@ -581,7 +575,6 @@ object Kith {
             Log.e(TAG, "SHORTCUT_FAILED $host: $e")
         }
         tunnel().removeApp(host)
-        pushConfig()
         for (origin in backends + host) clearOrigin(origin)
         // An icon download in progress deletes its file itself once it finds the app gone.
         withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
@@ -636,14 +629,13 @@ object Kith {
                 throw TunnelException.Other("$appHost isn't on the list")
             }
         Log.i(TAG, "BACKEND_ADDED app=$appHost host=$host backends=${after.backends.size}")
-        pushConfig()
         pushStates()
         return backend
     }
 
     /**
      * Removes the backend at [host] from the app at [appHost]: from the
-     * tunnel, the list and the allowlist, and clears its origin's data.
+     * tunnel and the list, and clears its origin's data.
      */
     fun removeBackend(appHost: String, host: String) {
         background("REMOVE_BACKEND_FAILED $host") {
@@ -651,7 +643,6 @@ object Kith {
             _states.value -= host
             pushStates()
             tunnel().remove(host)
-            pushConfig()
             clearOrigin(host)
             Log.i(TAG, "BACKEND_REMOVED app=$appHost host=$host")
         }
@@ -739,12 +730,12 @@ object Kith {
     }
 
     /**
-     * Waits until [host] can load: the tunnel serves it and the extension
-     * has it on the allowlist. Returns false on timeout (then a load fails
+     * Waits until `.alt` hosts can load: the extension has the tunnel's
+     * proxy and trusts its CA. Returns false on timeout (then a load fails
      * closed rather than going anywhere else).
      */
-    suspend fun awaitReady(host: String): Boolean =
-        withTimeoutOrNull(READY_TIMEOUT) { Engine.awaitHosts(listOf(host)) } != null
+    suspend fun awaitReady(): Boolean =
+        withTimeoutOrNull(READY_TIMEOUT) { Engine.awaitConfigured() } != null
 
     fun defaultName(endpointId: String) = com.bukholm.kith.defaultName(endpointId)
 
@@ -826,7 +817,7 @@ object Kith {
     private fun refresh(host: String) {
         if (fetching[host]?.isActive == true) return
         fetching[host] = background("MANIFEST_FETCH_FAILED $host") {
-            if (!awaitReady(host)) {
+            if (!awaitReady()) {
                 Log.w(TAG, "MANIFEST_FETCH host=$host result=not_ready")
                 return@background
             }

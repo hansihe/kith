@@ -72,7 +72,7 @@ const checks = {
     return css === "1" ? ok("app.js ran, app.css applied") : fail(`--css-loaded=${css}`);
   },
 
-  // 2. The allowlist makes http://*.alt a secure context.
+  // 2. Apps are https origins (TLS ended by the tunnel): a secure context.
   "2 isSecureContext": async () =>
     window.isSecureContext ? ok() : fail("window.isSecureContext is false"),
 
@@ -147,7 +147,7 @@ const checks = {
 
   // 4. WebSocket echo, text and binary.
   "4 WebSocket echo": async () => {
-    const ws = new WebSocket(`ws://${location.host}/ws`);
+    const ws = new WebSocket(`wss://${location.host}/ws`);
     ws.binaryType = "arraybuffer";
     const text = `hello ${randomToken()}`;
     const binary = randomBytes(64 * 1024);
@@ -219,7 +219,7 @@ const checks = {
   // 8. Images load (mixed-content upgrade bug 1918915). Images from the
   // other app are refused, like all its requests (10a).
   "8a image relative": () => checkImage(`/img.png?r=${randomToken()}`),
-  "8b image absolute": () => checkImage(`http://${location.host}/img.png?r=${randomToken()}`),
+  "8b image absolute": () => checkImage(`https://${location.host}/img.png?r=${randomToken()}`),
 
   // Extras: other request types that bypass fetch/XHR.
   "x EventSource": async () => {
@@ -332,7 +332,7 @@ const checks = {
   "13b backend: CORS with credentials": async () => {
     if (!BACKEND_HOST) return ok("skipped (no backend)");
     const token = randomToken();
-    const response = await fetch(`http://${BACKEND_HOST}/backend-whoami`, {
+    const response = await fetch(`https://${BACKEND_HOST}/backend-whoami`, {
       credentials: "include",
       headers: { "X-Kith-Check": token },
     });
@@ -346,7 +346,7 @@ const checks = {
     if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
     const backends = window.kith?.backends;
     if (!Array.isArray(backends)) return fail("window.kith.backends missing");
-    const backend = backends.find((b) => b.url === `http://${BACKEND_HOST}`);
+    const backend = backends.find((b) => b.url === `https://${BACKEND_HOST}`);
     if (!backend) return fail(`not listed: ${backends.map((b) => b.url).join(", ") || "none"}`);
     const c = backend.connection;
     const shown = `${backend.id.slice(0, 8)} ${c.state} ${c.path}, generation ${c.generation}`;

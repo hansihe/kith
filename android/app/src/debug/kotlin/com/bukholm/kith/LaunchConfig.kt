@@ -9,7 +9,7 @@ import android.content.Intent
  * loading the page. They are not saved to the app list:
  *
  *     am start -S -n com.bukholm.kith/.TestBrowserActivity \
- *         --es url http://<id>.alt/ --es add 'kith://add?ticket=… endpoint…'
+ *         --es url https://<id>.alt/ --es add 'kith://add?ticket=… endpoint…'
  *
  * `--es backend '<app host> <link> [<app host> <link> …]'` also adds the
  * server behind each link as a backend of that app (unsaved too, but on

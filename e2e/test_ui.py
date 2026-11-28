@@ -49,7 +49,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kith_e2e import (DEBUG_APP_WINDOW, HOME_ACTIVITY, PACKAGE, Backend, Ui, allowlist_of, app_windows,
+from kith_e2e import (DEBUG_APP_WINDOW, HOME_ACTIVITY, PACKAGE, Backend, Ui, app_windows,
                       bounds, colors_close, failed, free_port, paired_clients, plain_text, recent_tasks,
                       resumed_task, short_fingerprint, shortcut, testapp, tunnel_stats, without_invite)
 
@@ -70,7 +70,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
 
     app_host, other_host = backend.host_list
     app_link, other_link = backend.link_list
-    app_url = f"http://{app_host}/?other={other_host}"
+    app_url = f"https://{app_host}/?other={other_host}"
     # What one section leaves for a later one.
     state = {}
 
@@ -739,7 +739,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
         expect = f"display=minimal-ui bar=true source=cache fullscreen=false theme={APP_THEME}"
         step("shortcut, cold start: the app's task, cached chrome and start_url",
              node and shown == app_host and tasks == [task] and chrome and expect in chrome.group(1)
-             and load and load.group(1) == f"http://{app_host}/?source=manifest",
+             and load and load.group(1) == f"https://{app_host}/?source=manifest",
              f"task {task} shows {shown and short(shown)}; app's tasks {tasks};"
              f" {chrome.group(1) if chrome else 'no CHROME'}; loaded {load and load.group(1)}")
 
@@ -1265,7 +1265,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
         cached = {short(h): entry(h).get("manifest") or {} for h in (app_host, other_host)}
         step("store: cached manifests",
              cached["app"].get("name") == "Kith Check" and cached["app"].get("display") == "minimal-ui"
-             and cached["app"].get("startUrl") == f"http://{app_host}/?source=manifest"
+             and cached["app"].get("startUrl") == f"https://{app_host}/?source=manifest"
              and cached["app"].get("themeColor") == APP_THEME
              and cached["other"].get("name") == OTHER_NAME and cached["other"].get("display") == "standalone"
              and cached["other"].get("themeColor") == OTHER_THEME,
@@ -1302,7 +1302,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
 
     def remove_checks():
         """13. Both removed (menu and long-press); app's shortcuts, icons and
-        window after removal; the list, store and allowlist empty."""
+        window after removal; the list and store empty."""
         home(clear_log=True)
         ui.tap(rid=f"menu:{app_host}")
         ui.tap(rid="remove")
@@ -1320,9 +1320,6 @@ def make_flow(args, out, dev, ui, backend, step, info):
             time.sleep(0.3)
         step("both removed, list empty", dev.log().count("APP_REMOVED host=") == 2)
         step("store empty", store() == [], json.dumps(store()))
-        configs = [json.loads(m) for m in re.findall(r"CONFIGURED (\{.*\})", dev.log())]
-        step("allowlist empty", configs and configs[-1].get("ok") and not allowlist_of(configs[-1]),
-             json.dumps(configs[-1]["prefs"]) if configs else "no config")
         ui.screenshot(out / "list-removed.png")
         dev.save_log("ui-remove")
 

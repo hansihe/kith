@@ -1,17 +1,19 @@
 "use strict";
 
-// Routes *.alt through the app's loopback SOCKS5 proxy, and applies the
-// Gecko prefs the app needs (secure-context allowlist etc.) through the
-// kithPrefs experiment API.
+// Routes *.alt through the app's loopback SOCKS5 proxy, has Gecko trust
+// the tunnel's local CA, and applies the Gecko prefs the app needs, through
+// the kithPrefs experiment API. Apps are https origins (https://<id>.alt):
+// the tunnel ends TLS with a certificate from that CA, which is
+// name-constrained to .alt.
 //
 // The app sends { type: "config", id, proxy: { port, username, password },
-// prefs: { name: value } } over native messaging and gets back
-// { type: "configured", id, ok, prefs | error }. It sends a new config
-// whenever the proxy or the app list changes; each one re-applies the prefs
-// and replaces the proxy settings, in the order they arrived. The extension
+// ca: base64 DER, prefs: { name: value } } over native messaging and gets
+// back { type: "configured", id, ok, prefs, ca | error }. Each config
+// trusts the CA (replacing any earlier Kith CA), re-applies the prefs and
+// replaces the proxy settings, in the order they arrived. The extension
 // says { type: "ready" } on every (re)connect, and the app answers with its
 // current config. Desktop test runs provide the proxy config through
-// config.js and set prefs themselves.
+// config.js, and set prefs and trust the CA themselves.
 //
 // Requests made before the first config arrives fail closed. They must never
 // fall through to a direct connection, which would leak *.alt names to DNS.
@@ -224,8 +226,14 @@ async function applyConfig(port, msg) {
   };
   try {
     const prefs = await applyPrefs(msg.prefs);
+    // Before any .alt load goes out on this config: without the CA every
+    // one would fail its certificate check.
+    if (typeof msg.ca !== "string") throw new Error("no CA in the config");
+    const ca = await browser.kithPrefs.trustCa(msg.ca);
+    if (!ca.trusted) throw new Error(`the local CA isn't trusted: ${JSON.stringify(ca)}`);
+    console.info(`Kith: local CA ${JSON.stringify(ca)}`);
     setConfig(msg.proxy);
-    reply({ ok: true, prefs });
+    reply({ ok: true, prefs, ca });
   } catch (e) {
     // The previous config (if any) stays in force.
     console.error("Kith: config failed", e);
@@ -271,7 +279,7 @@ function viewOf(host) {
   const backends = (backendLists.get(host) ?? []).map((b) => ({
     id: b.host.split(".")[0],
     host: b.host,
-    url: `http://${b.host}`,
+    url: `https://${b.host}`,
     name: b.name ?? null,
     connection: pageStates.get(b.host) ?? NO_STATE,
   }));

@@ -118,7 +118,7 @@ fn add_url(s: &str) -> Result<Url, LinkParseError> {
 /// `kith://add?app=<publisher key>&src=<base URL>`: a signed app, served
 /// from the files its `kith.manifest` (at `<src>kith.manifest`) lists,
 /// signed by the key. The key is the app's id and origin
-/// (`http://<key>.alt`); the link is the trust anchor, as a ticket is for
+/// (`https://<key>.alt`); the link is the trust anchor, as a ticket is for
 /// a server.
 ///
 /// Without `src` (`kith://add?app=<key>`), the link names an app

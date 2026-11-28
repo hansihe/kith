@@ -53,7 +53,7 @@ import uniffi.tunnel_ffi.ConnectionState
 
 /**
  * One app's window: a GeckoSession on the app's start URL (the cached
- * manifest's start_url, else `http://<host>/`), in its own task
+ * manifest's start_url, else `https://<host>/`), in its own task
  * (`documentLaunchMode="intoExisting"` keyed by the intent's data URI, so
  * opening the app again, from the list or a shortcut, returns to this task).
  *
@@ -304,7 +304,7 @@ class AppActivity : ComponentActivity() {
         // The manifest's start_url (validated: same origin) if it's cached.
         val start = app.startUrl
         lifecycleScope.launch {
-            if (!Kith.awaitReady(host)) Log.w(TAG, "$host not ready; loading anyway (fails closed)")
+            if (!Kith.awaitReady()) Log.w(TAG, "$host not ready; loading anyway (fails closed)")
             if (restored != null) {
                 Log.i(TAG, "SESSION_RESTORED host=$host entries=${restored.size}")
                 sessionState = restored
@@ -357,7 +357,7 @@ class AppActivity : ComponentActivity() {
         view.setSession(session)
         val state = sessionState
         Log.i(TAG, "SESSION_REVIVED host=$host restored=${state != null}")
-        if (state != null) session.restoreState(state) else session.loadUri(app?.startUrl ?: "http://$host/")
+        if (state != null) session.restoreState(state) else session.loadUri(app?.startUrl ?: originOf(host) + "/")
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -522,7 +522,7 @@ class AppActivity : ComponentActivity() {
     }
 
     private fun isSameOrigin(uri: Uri) =
-        uri.scheme == "http" && uri.host == host && (uri.port == -1 || uri.port == 80)
+        uri.scheme == "https" && uri.host == host && (uri.port == -1 || uri.port == 443)
 
     private fun back() {
         Log.i(TAG, "BAR_ACTION host=$host action=back")

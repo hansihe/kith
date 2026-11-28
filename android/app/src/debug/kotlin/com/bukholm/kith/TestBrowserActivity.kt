@@ -63,11 +63,11 @@ class TestBrowserActivity : Activity() {
     }
 
     private suspend fun start(launch: LaunchConfig) {
-        val hosts = addLinks(launch.links, launch.backends) ?: return
+        addLinks(launch.links, launch.backends) ?: return
         // Fail-closed test: load straight away.
         if (!launch.skipConfig) {
-            withTimeoutOrNull(60.seconds) { Engine.awaitHosts(hosts) }
-                ?: Log.w(TAG, "extension not configured for $hosts; loading anyway")
+            withTimeoutOrNull(60.seconds) { Engine.awaitConfigured() }
+                ?: Log.w(TAG, "extension not configured; loading anyway")
         }
         session.loadUri(launch.url)
     }
@@ -110,7 +110,6 @@ class TestBrowserActivity : Activity() {
                 }
             }.awaitAll().filterNotNull()
         }
-        Kith.pushConfig()
         return hosts
     }
 
@@ -118,7 +117,6 @@ class TestBrowserActivity : Activity() {
     private suspend fun addUnsavedBackend(appHost: String, link: String): String? = try {
         val host = Kith.tunnel().addBackend(appHost, link)
         Kith.addUnsavedBackend(appHost, host)
-        Kith.pushConfig()
         host
     } catch (e: CancellationException) {
         throw e

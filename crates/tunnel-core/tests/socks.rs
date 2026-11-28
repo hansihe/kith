@@ -178,3 +178,77 @@ fn ip_address_requests_are_rejected() {
         assert_eq!(read_reply(&mut s).await, 0x08);
     });
 }
+
+mod https {
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::TlsConnector;
+    use tunnel_core::LocalCa;
+
+    use super::*;
+
+    async fn spawn_https_proxy() -> (SocketAddr, Arc<LocalCa>) {
+        let upstream = spawn_upstream().await;
+        let mut connector = DirectConnector::default();
+        connector.hosts.insert("myapp.alt".into(), upstream);
+        connector.hosts.insert("example.com".into(), upstream);
+        let ca = Arc::new(LocalCa::new().unwrap());
+        let server = SocksServer::bind("127.0.0.1:0".parse().unwrap(), None, Arc::new(connector))
+            .await
+            .unwrap()
+            .with_tls(ca.clone());
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.serve());
+        (addr, ca)
+    }
+
+    async fn connect(proxy: SocketAddr, host: &str, port: u16) -> (TcpStream, u8) {
+        let mut s = TcpStream::connect(proxy).await.unwrap();
+        s.write_all(&[0x05, 0x01, 0x00]).await.unwrap();
+        let mut method = [0; 2];
+        s.read_exact(&mut method).await.unwrap();
+        s.write_all(&connect_request(host, port)).await.unwrap();
+        let reply = read_reply(&mut s).await;
+        (s, reply)
+    }
+
+    fn client(ca: &LocalCa) -> TlsConnector {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from(ca.der().to_vec())).unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        TlsConnector::from(Arc::new(config))
+    }
+
+    #[test]
+    fn https_ends_here_and_the_connector_gets_plain_bytes() {
+        common::run(async {
+            let (proxy, ca) = spawn_https_proxy().await;
+            let (s, reply) = connect(proxy, "MyApp.alt", 443).await;
+            assert_eq!(reply, 0x00);
+            let name = ServerName::try_from("myapp.alt").unwrap();
+            let mut tls = client(&ca).connect(name, s).await.unwrap();
+            assert_eq!(tls.get_ref().1.alpn_protocol(), None);
+            tls.write_all(b"hello").await.unwrap();
+            tls.shutdown().await.unwrap();
+            let mut response = Vec::new();
+            tls.read_to_end(&mut response).await.unwrap();
+            assert_eq!(response, b"got:hello");
+        });
+    }
+
+    #[test]
+    fn only_port_443_and_alt_hosts() {
+        common::run(async {
+            let (proxy, _) = spawn_https_proxy().await;
+            // Plain http would be a second origin for the same app.
+            assert_eq!(connect(proxy, "myapp.alt", 80).await.1, 0x02);
+            // No certificate outside .alt, whatever the connector knows.
+            assert_eq!(connect(proxy, "example.com", 443).await.1, 0x02);
+        });
+    }
+}

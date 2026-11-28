@@ -1,12 +1,15 @@
 """The browser checks in desktop Firefox (check.py desktop), via
 geckodriver, with `kith socks` here as the proxy. The extension is loaded
 as a temporary add-on with the proxy config baked into config.js, and the
-runner sets the prefs the app sets. Each page's checks are steps of its
-test; check 9 (non-.alt traffic bypasses the proxy) is done here by
-navigation."""
+runner does what its experiment API does in the app: sets the prefs the
+app sets, and has the profile trust the proxy's CA (NSS certutil). Each
+page's checks are steps of its test; check 9 (non-.alt traffic bypasses
+the proxy) is done here by navigation."""
 
+import base64
 import json
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -44,6 +47,7 @@ def driver(args, out, backend, info):
         pytest.exit("desktop needs --extension and --firefox", returncode=2)
     xpi = build_xpi(args.extension, backend.proxy, out)
     opts = Options()
+    opts.profile = trusting_profile(out / "profile", backend.proxy["ca"])
     opts.binary_location = args.firefox
     if not (args.headed or args.keep_open):
         opts.add_argument("-headless")
@@ -51,9 +55,6 @@ def driver(args, out, backend, info):
         # Harness-only: show raw JSON so check 9 can read /whoami.
         "devtools.jsonview.enabled": False,
         # What the app sets (Engine.prefs in the Android app).
-        "dom.securecontext.allowlist": backend.hosts,
-        "browser.fixup.fallback-to-https": False,
-        "security.warn_submit_secure_to_insecure": False,
         "network.http.max-persistent-connections-per-server": 32,
     }
     prefs.update(dict(args.pref))
@@ -75,6 +76,22 @@ def driver(args, out, backend, info):
             input("Press Enter to close the browser… ")
     finally:
         driver.quit()
+
+
+def trusting_profile(path, ca):
+    """A new Firefox profile at `path` whose certificate database trusts
+    `ca` (base64 DER) for TLS servers, as the extension's trustCa does."""
+    certutil = shutil.which("certutil")
+    if not certutil:
+        pytest.exit("desktop needs NSS's certutil (nss.tools; in the dev shell)", returncode=2)
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True)
+    der = path.parent / "kith-ca.der"
+    der.write_bytes(base64.b64decode(ca))
+    db = f"sql:{path}"
+    subprocess.run([certutil, "-N", "-d", db, "--empty-password"], check=True)
+    subprocess.run([certutil, "-A", "-d", db, "-n", "Kith local CA", "-t", "C,,", "-i", str(der)], check=True)
+    return str(path)
 
 
 def page_results(args, driver, prompts, url, screenshot=None):

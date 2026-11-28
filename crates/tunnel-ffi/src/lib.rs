@@ -81,6 +81,10 @@ pub struct ProxyConfig {
     pub port: u16,
     pub username: String,
     pub password: String,
+    /// The local CA (DER) behind every `.alt` host's certificate: apps are
+    /// served over https only, and the browser must trust this CA (and
+    /// nothing else should). The same on every start, with storage.
+    pub ca_der: Vec<u8>,
 }
 
 /// What a link says, for the confirmation screen and the app list.
@@ -524,8 +528,9 @@ impl Tunnel {
     /// `storage_dir` is a private directory (e.g. `noBackupFilesDir`) where
     /// the tunnel keeps the direct addresses each server was last reached
     /// on, so the first connection after a restart can skip the relay, and
-    /// signed apps' files (in `signed/`). Only used locally; `None` keeps
-    /// addresses in memory and signed apps in a temporary directory.
+    /// signed apps' files (in `signed/`), and the local CA that https to
+    /// `.alt` hosts ends at. Only used locally; `None` keeps addresses and
+    /// the CA in memory and signed apps in a temporary directory.
     #[uniffi::constructor]
     pub fn new(master: Vec<u8>, storage_dir: Option<String>) -> Result<Arc<Self>, TunnelError> {
         logging::init_default();
@@ -562,13 +567,19 @@ impl Tunnel {
             signed: signed.clone(),
         });
         let creds = Credentials::random();
+        let ca = match &storage_dir {
+            Some(dir) => tunnel_core::LocalCa::load_or_create(std::path::Path::new(dir)),
+            None => tunnel_core::LocalCa::new(),
+        };
+        let ca = Arc::new(ca.map_err(|e| TunnelError::other(format!("the local CA: {e:#}")))?);
         let server = runtime
             .block_on(SocksServer::bind(
                 "127.0.0.1:0".parse().expect("valid address"),
                 Some(creds.clone()),
                 router,
             ))
-            .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?;
+            .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?
+            .with_tls(ca.clone());
         let port = server.local_addr().map_err(TunnelError::other)?.port();
         let server = runtime.spawn(async move {
             if let Err(e) = server.serve().await {
@@ -595,6 +606,7 @@ impl Tunnel {
                 port,
                 username: creds.username,
                 password: creds.password,
+                ca_der: ca.der().to_vec(),
             },
             listener,
             signed_listener,

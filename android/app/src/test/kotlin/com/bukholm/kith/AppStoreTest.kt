@@ -24,7 +24,7 @@ class AppStoreTest {
                 showBar = false,
                 lastOpened = 2,
                 lastSeen = 3,
-                manifest = AppManifest(name = "Notes app", startUrl = "http://$host/start"),
+                manifest = AppManifest(name = "Notes app", startUrl = "https://$host/start"),
                 backends = listOf(SavedBackend("b.$host", "kith://add?ticket=b", "Home", 4)),
             ),
             SavedApp(host = "x.alt", link = "kith://add?app=x&src=https%3A%2F%2Fexample.com%2F", name = "App x", added = 5),
@@ -60,10 +60,10 @@ class AppStoreTest {
     fun cachedManifestsAreCheckedAgain() {
         val saved = app(
             """{"host": "$host", "link": "l", "name": "n", "added": 1,
-                "manifest": {"startUrl": "http://evil.example/", "icon": {"src": "http://$host/i.png", "file": "../../x"}}}""",
+                "manifest": {"startUrl": "https://evil.example/", "icon": {"src": "https://$host/i.png", "file": "../../x"}}}""",
         )[0]
         assertEquals(null, saved.manifest?.startUrl)
-        assertEquals("http://$host/i.png", saved.manifest?.icon?.src)
+        assertEquals("https://$host/i.png", saved.manifest?.icon?.src)
         assertEquals(null, saved.manifest?.icon?.file)
     }
 

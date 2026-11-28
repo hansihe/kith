@@ -10,6 +10,7 @@ pub mod iroh_connector;
 mod ranged;
 pub mod signed;
 pub mod socks;
+pub mod tls;
 
 pub use bundle::Bundle;
 pub use connector::{BoxStream, ConnectError, Connector};
@@ -22,6 +23,7 @@ pub use signed::{
     SignedApps, UpdateCheck,
 };
 pub use socks::{Credentials, SocksServer};
+pub use tls::LocalCa;
 
 // Re-exported so users get the exact versions the connector was built with.
 pub use iroh;

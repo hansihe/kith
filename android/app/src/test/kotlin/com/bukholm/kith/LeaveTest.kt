@@ -10,15 +10,15 @@ class LeaveTest {
 
     @Test
     fun otherAppsOpenTheirWindow() {
-        assertEquals(Leave.App(app), Leave.of("http", app))
+        assertEquals(Leave.App(app), Leave.of("https", app))
         // Compared without case or a trailing dot.
-        assertEquals(Leave.App(app), Leave.of("HTTP", "${app.uppercase()}."))
+        assertEquals(Leave.App(app), Leave.of("HTTPS", "${app.uppercase()}."))
     }
 
     @Test
-    fun backendsAndNonHttpAltUrlsAreDropped() {
-        assertTrue(Leave.of("http", backend) is Leave.Drop)
-        for (scheme in listOf("https", "ws", "ftp", "intent")) {
+    fun backendsAndNonHttpsAltUrlsAreDropped() {
+        assertTrue(Leave.of("https", backend) is Leave.Drop)
+        for (scheme in listOf("http", "wss", "ftp", "intent")) {
             assertTrue(scheme, Leave.of(scheme, app) is Leave.Drop)
         }
     }
@@ -42,10 +42,10 @@ class LeaveTest {
     @Test
     fun targetsNameWhereItGoes() {
         val saved = mapOf(app to "Notes")
-        assertEquals("Notes", Leave.of("http", app).target { saved[it] })
+        assertEquals("Notes", Leave.of("https", app).target { saved[it] })
         assertEquals(
             "an app that isn't on your list",
-            Leave.of("http", "dwyjcywhqdpgcjynghksbmgwdxreo8uxjx3jd3kwsi4sxpoiya7o.alt").target { saved[it] },
+            Leave.of("https", "dwyjcywhqdpgcjynghksbmgwdxreo8uxjx3jd3kwsi4sxpoiya7o.alt").target { saved[it] },
         )
         assertEquals("a Kith link", Leave.of("kith", "add").target { null })
         assertEquals("example.com", Leave.of("https", "example.com").target { null })

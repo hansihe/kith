@@ -113,13 +113,13 @@ screenshots and logs.
 | Check | What it proves |
 |---|---|
 | 1 | page and assets load |
-| 2 | `isSecureContext` is true |
+| 2 | `isSecureContext` is true (the page is `https://<id>.alt`, TLS ended by the tunnel) |
 | 3a–3d | POST JSON (200 KB), PUT binary (1 MiB), multipart `fetch` (1 MiB), HTML form post |
-| 4 | WebSocket echo, text and 64 KiB binary |
+| 4 | WebSocket (`wss:`) echo, text and 64 KiB binary |
 | 5 | a service worker registers and controls the page |
 | 6 | `crypto.subtle` works |
 | 7 | a `Secure` cookie round trip |
-| 8a, 8b | images, relative and absolute (no mixed-content upgrade) |
+| 8a, 8b | images, relative and absolute |
 | x | EventSource, `sendBeacon` |
 | 9 | non-`.alt` traffic bypasses the proxy (loopback, and example.com unless `--no-internet`) |
 | 10a–10c | 17 kinds of request to the other app are refused, the same to the page's own app go through, and none from a page outside `.alt` arrive |
@@ -128,8 +128,8 @@ screenshots and logs.
 | 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (on the device) |
 | 14a–14f | a signed app (`e2e/signed-app`, signed with a fresh key by `kith sign` and served over http on loopback): it loads in a secure context, serves its manifest, 404s unlisted files and gives navigations the fallback, reaches the other server as its backend, can't reach the iroh app, and (on the device) has `window.kith` without a `connection`, and `window.kith.update` with the manifest's version |
 
-On a device, two more: the built-in extension is installed, and it set the
-prefs through its experiment API.
+On a device, three more: the built-in extension is installed, and it set
+the prefs and had Gecko trust the tunnel's CA through its experiment API.
 
 ### A quicker loop: `e2e/run.sh`
 
@@ -156,7 +156,9 @@ nix run .#desktop-check -- --pref name=value     # override a pref
 
 Desktop Firefox (geckodriver) with the real extension, loaded as a
 temporary add-on with the proxy settings baked in, and `kith socks` on the
-host as the proxy. The runner sets the prefs the app would set. Logs, a
+host as the proxy. The runner sets the prefs the app would set, and makes
+a profile that trusts the proxy's CA (NSS `certutil`, in the dev shell and
+`desktop-check`). Logs, a
 screenshot and `info.json` go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
 
 ### device-check
@@ -252,11 +254,16 @@ kith serve invite --state ./state --qr   # another link
 kith socks --identity ./phone.key --data-dir ./phone-data --add '<kith://add link>'
 ```
 
-`kith socks` prints one JSON line with its port, credentials and hostnames.
-Then:
+`kith socks` prints one JSON line with its port, credentials, hostnames and
+CA (`ca`, base64 DER). It serves https only, with certificates from that
+CA. Then:
 
 ```sh
-curl --proxy 'socks5h://<username>:<password>@127.0.0.1:<port>' 'http://<host>/'
+kith socks ... > socks.json   # keeps running; then, in another terminal:
+python3 -c 'import base64, json; print(json.load(open("socks.json"))["ca"])' \
+  | openssl base64 -d -A | openssl x509 -inform der -out kith-ca.pem
+curl --cacert kith-ca.pem \
+  --proxy 'socks5h://<username>:<password>@127.0.0.1:<port>' 'https://<host>/'
 ```
 
 Open mode works the same with `dumbpipe listen-tcp --host 127.0.0.1:3000`

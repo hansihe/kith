@@ -60,7 +60,7 @@ const checks = {
   "14c signed app: backend": async () => {
     if (!BACKEND_HOST) return fail("no backend");
     const token = Math.random().toString(16).slice(2);
-    const response = await fetch(`http://${BACKEND_HOST}/backend-whoami`, {
+    const response = await fetch(`https://${BACKEND_HOST}/backend-whoami`, {
       credentials: "include",
       headers: { "X-Kith-Check": token },
     });
@@ -72,7 +72,7 @@ const checks = {
   "14d signed app: other apps blocked": async () => {
     if (!OTHER_APP) return fail("no other app");
     try {
-      await fetch(`http://${OTHER_APP}/whoami`, { mode: "no-cors", signal: AbortSignal.timeout(5000) });
+      await fetch(`https://${OTHER_APP}/whoami`, { mode: "no-cors", signal: AbortSignal.timeout(5000) });
       return fail(`a request to ${OTHER_APP} went through`);
     } catch (e) {
       return ok("refused");
@@ -84,7 +84,7 @@ const checks = {
     const kith = window.kith;
     if (!kith) return fail("window.kith missing");
     if (kith.connection !== undefined) return fail(`kith.connection is ${JSON.stringify(kith.connection)}`);
-    const backend = kith.backends.find((b) => b.url === `http://${BACKEND_HOST}`);
+    const backend = kith.backends.find((b) => b.url === `https://${BACKEND_HOST}`);
     if (!backend) return fail(`backend not listed: ${kith.backends.map((b) => b.url).join(", ") || "none"}`);
     return backend.connection.state === "connected"
       ? ok(`no connection of its own; backend ${backend.id.slice(0, 8)} connected`)
@@ -134,7 +134,7 @@ async function main() {
   window.__results = report;
   if (BACKEND_HOST) {
     try {
-      await fetch(`http://${BACKEND_HOST}/results`, {
+      await fetch(`https://${BACKEND_HOST}/results`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(report),
