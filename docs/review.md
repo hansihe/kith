@@ -185,5 +185,4 @@ device suite kept for what needs a device.
      info, the leave prompt, the arming delay, the list; screenshot tests
      (Roborazzi) for layout, verified locally, compared in CI.
    - [x] An emulator job in CI (Linux, KVM): a smoke subset on pull
-     requests, the full suite nightly (`emulator.yml`; its first runs on
-     GitHub will tell whether the x86_64 16 KB image boots there).
+     requests, the full suite nightly (the emulator job in `ci.yml`).

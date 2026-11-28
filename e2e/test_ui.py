@@ -349,8 +349,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
         if not dev.wait_for_log(rf"APP_REMOVED host={re.escape(host)}", 20):
             raise RuntimeError("removal never finished")
         ui.tap(rid="add_app")
-        ui.tap(rid="paste_field")
-        ui.type(without_invite(link))
+        ui.set_text("paste_field", without_invite(link))
         ui.tap(rid="paste_next")
         ui.wait(rid="confirm_dialog")
         deadline = time.time() + 30
@@ -425,8 +424,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
 
         # Its action: paste a new invite; pairing again reopens the window.
         ui.tap(rid="offline_add_invite")
-        ui.tap(rid="paste_field")
-        ui.type(backend.invite("app"))
+        ui.set_text("paste_field", backend.invite("app"))
         ui.tap(rid="paste_next")
         ui.wait(rid="confirm_dialog")
         ui.tap(rid="confirm_add")
@@ -1180,10 +1178,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
         error = ui.wait(rid="add_error")
         step("invalid link explained", "isn't a Kith link" in error.get("text", ""),
              error.get("text", ""))
-        ui.tap(rid="paste_field")
-        dev.adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
-        dev.adb("shell", "input", "keyevent", *(["KEYCODE_DEL"] * len("kith-nonsense")))
-        ui.type(other_link)
+        ui.set_text("paste_field", other_link)
         ui.tap(rid="paste_next")
         ui.wait(rid="confirm_dialog")
         ui.tap(rid="confirm_add")

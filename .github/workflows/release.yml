@@ -1,8 +1,10 @@
 name: Release
 
-# Push a tag vX.Y.Z matching versionName in android/app/build.gradle.kts
-# (docs/releasing.md). Makes a draft GitHub release with the signed APK and
-# SHA256SUMS; publish it by hand.
+# Push a tag vX.Y.Z on a commit of main whose CI passed, matching versionName
+# in android/app/build.gradle.kts (docs/releasing.md). Signs the unsigned
+# APK that CI built from that commit (and found reproducible): no build
+# here, and the signing key never meets Gradle. Makes a draft GitHub
+# release with the signed APK and SHA256SUMS; publish it by hand.
 on:
   push:
     tags: ["v*"]
@@ -19,16 +21,16 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: Build and sign
+  find:
+    name: Find CI's build
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    # The signing secrets can live in this environment, restricted to v* tags.
-    environment: release
+    timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      run: ${{ steps.run.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,6 +44,41 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # A run of ci.yml on main (not a pull request's: those build a merge
+      # with the base) for this very commit, whose build and reproducibility
+      # check passed; the newest if several. The emulator's checks don't
+      # count here.
+      - name: Find the CI run
+        id: run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&branch=main&per_page=20" \
+            --jq '.workflow_runs[] | select(.event != "pull_request") | .id')
+          for run in $runs; do
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50" \
+              --jq '[.jobs[] | select((.name == "Android build, unit tests" or .name == "Reproducible APK") and .conclusion == "success")] | length')
+            if [ "$passed" = 2 ]; then
+              echo "CI run $run built $sha and found it reproducible"
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error::no CI run on main for $sha with a passed build and reproducibility check: tag a commit of main whose CI passed (or wait for it, or re-run it if its build expired)"
+          exit 1
+
+  sign:
+    name: Sign
+    needs: find
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The signing secrets live in this environment, limited to v* tags.
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    steps:
       - name: Check the signing secrets
         env:
           KITH_KEYSTORE_BASE64: ${{ secrets.KITH_KEYSTORE_BASE64 }}
@@ -57,47 +94,58 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: Free disk space
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      # For the flake (apksigner from its pinned build tools).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
       - uses: nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569 # v7
         with:
           primary-key: nix-android-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
           restore-prefixes-first-match: nix-android-${{ runner.os }}-
           save: false
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache-provider: basic
-          cache-read-only: true
+          name: kith-unsigned-apk
+          path: unsigned
+          run-id: ${{ needs.find.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Decode the keystore
         env:
           KITH_KEYSTORE_BASE64: ${{ secrets.KITH_KEYSTORE_BASE64 }}
         run: |
           umask 077
           printf '%s' "$KITH_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kith-release.jks"
-      # A clean build (no Rust cache), from the same tools as the reproducibility check.
-      - name: Build the signed APK
-        working-directory: android
+      # v2 and v3 signatures, as the Gradle build's release signing makes
+      # (minSdk 26 doesn't need v1). The APK is zip-aligned already; keeping
+      # its alignment leaves every entry as CI built it, so the signed APK is
+      # the reproducible build plus a signature (apksigcopier compare).
+      - name: Sign
         env:
-          KITH_KEYSTORE: ${{ runner.temp }}/kith-release.jks
+          VERSION: ${{ needs.find.outputs.version }}
           KITH_KEYSTORE_PASSWORD: ${{ secrets.KITH_KEYSTORE_PASSWORD }}
           KITH_KEY_ALIAS: ${{ secrets.KITH_KEY_ALIAS }}
           KITH_KEY_PASSWORD: ${{ secrets.KITH_KEY_PASSWORD }}
-        # No configuration cache: it would store the passwords.
-        run: nix develop .#android -c ./gradlew --no-configuration-cache assembleRelease
+        run: |
+          mkdir dist
+          sdk=$(nix develop .#android -c printenv ANDROID_HOME)
+          nix develop .#android -c "$sdk/build-tools/37.0.0/apksigner" sign \
+            --ks "$RUNNER_TEMP/kith-release.jks" --ks-key-alias "$KITH_KEY_ALIAS" \
+            --ks-pass env:KITH_KEYSTORE_PASSWORD --key-pass env:KITH_KEY_PASSWORD \
+            --v1-signing-enabled false --v2-signing-enabled true --v3-signing-enabled true \
+            --v4-signing-enabled false --alignment-preserved true \
+            --out "dist/kith-$VERSION.apk" unsigned/app-release-unsigned.apk
       - name: Remove the keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/kith-release.jks"
       - name: Verify the signature, write SHA256SUMS
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.find.outputs.version }}
           # Optional repository variable: the release certificate's SHA-256
           # fingerprint (lowercase hex, no colons), to catch a wrong keystore.
           EXPECTED_CERT_SHA256: ${{ vars.KITH_CERT_SHA256 }}
         run: |
-          mkdir dist
           apk=dist/kith-$VERSION.apk
-          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
           sdk=$(nix develop .#android -c printenv ANDROID_HOME)
           nix develop .#android -c "$sdk/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk" | tee verify.txt
           cert=$(grep -m1 'certificate SHA-256 digest: ' verify.txt | sed 's/.*digest: //')
@@ -117,7 +165,7 @@ jobs:
   # Separate from the signing secrets: only this job can write to the repository.
   publish:
     name: Draft the GitHub release
-    needs: build
+    needs: [find, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -131,7 +179,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.find.outputs.version }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --draft --verify-tag --generate-notes --title "Kith $VERSION"

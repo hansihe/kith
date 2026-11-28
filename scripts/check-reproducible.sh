@@ -2,11 +2,14 @@
 # Checks that the release APK is reproducible: builds the unsigned release APK
 # of one commit twice, from two clones at different paths, with different
 # CARGO_HOMEs and target dirs, and compares the two byte for byte. With
-# --against, one of the two is an APK built already (CI's, from the checkout
-# itself), and only the second clone is built.
+# --against, one of the two is an APK built already (from the checkout
+# itself), and only the second clone is built. With --second, only the
+# second clone is built, to compare elsewhere (CI builds the two in parallel
+# jobs).
 #
 #   scripts/check-reproducible.sh [<commit>]                  # default HEAD
 #   scripts/check-reproducible.sh --against <apk> [<commit>]  # <apk> of <commit>
+#   scripts/check-reproducible.sh --second [<commit>]         # just $OUT/b.apk
 #
 # Needs the Android build tools (the dev shell, `nix develop .#android`, or
 # docs/releasing.md's list) and network for the second CARGO_HOME. Only
@@ -16,10 +19,13 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
-against=
+against= second=
 if [ "${1:-}" = --against ]; then
     against=${2:?--against needs an APK}
     shift 2
+elif [ "${1:-}" = --second ]; then
+    second=1
+    shift
 fi
 commit=$(git -C "$repo" rev-parse --verify "${1:-HEAD}^{commit}")
 out=${OUT:-$repo/e2e/out/reproducible}
@@ -50,11 +56,12 @@ mkdir -p "$out"
 if [ -n "$against" ]; then
     echo "== a: $against"
     cp "$work/a.apk" "$out/a.apk"
-else
+elif [ -z "$second" ]; then
     build a "$work/a/kith"
 fi
 build b "$work/second/checkout/of/kith" \
     CARGO_HOME="$work/cargo-home" CARGO_TARGET_DIR="$work/target"
+[ -z "$second" ] || exit 0
 
 cd "$out"
 if command -v sha256sum >/dev/null; then sha256sum a.apk b.apk; else shasum -a 256 a.apk b.apk; fi

@@ -2,6 +2,7 @@
 #
 #   nix run .#emulator [-- start] [--window] [--wipe]
 #   nix run .#emulator -- stop | status
+#   nix run .#emulator -- adb <adb arguments>   # adb, at this emulator
 #
 # start boots it (headless unless --window), waits for sys.boot_completed and
 # prints the adb serial; if it's already running it just prints the serial.
@@ -17,7 +18,12 @@ port=5554
 serial="emulator-$port"
 avd=kith
 
-usage="usage: emulator [start [--window] [--wipe] | stop | status]"
+usage="usage: emulator [start [--window] [--wipe] | stop | status | adb ...]"
+
+if [[ ${1:-} == adb ]]; then
+  shift
+  exec adb -s "$serial" "$@"
+fi
 
 cmd=start window=0 wipe=0
 for arg in "$@"; do
@@ -151,9 +157,13 @@ else
     echo "creating AVD $avd ($KITH_SYSTEM_IMAGE, Pixel 8 profile)" >&2
     echo no | emu_env avdmanager create avd -n "$avd" -k "$KITH_SYSTEM_IMAGE" -d pixel_8 >/dev/null
     # GeckoView wants more than the default 2 GB. 1080x2400 at 420 dpi is
-    # close to many current phones (e.g. 1080x2340 at 416 dpi).
+    # close to many current phones (e.g. 1080x2340 at 416 dpi). The Pixel 8
+    # profile's 12 GB of user data is more than the checks need and than a
+    # CI runner has free; 4 cores, as CI's runners have.
     sed -i.orig \
       -e 's/^hw.ramSize=.*/hw.ramSize=4096/' \
+      -e 's/^disk.dataPartition.size=.*/disk.dataPartition.size=6G/' \
+      -e 's/^hw.cpu.ncore=.*/hw.cpu.ncore=4/' \
       -e 's/^hw.audioInput=.*/hw.audioInput=no/' \
       -e 's/^hw.audioOutput=.*/hw.audioOutput=no/' \
       -e 's/^showDeviceFrame=.*/showDeviceFrame=no/' \

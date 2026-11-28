@@ -19,11 +19,10 @@ CI runs the Rust checks, the extension's and the app's unit tests, `desktop-chec
 check on every push and pull request, and on pushes to `main` a second build
 to compare the release build with
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
-The device checks run on the flake's emulator in
-[`.github/workflows/emulator.yml`](../.github/workflows/emulator.yml)
-(x86_64 Linux with KVM): on pull requests and pushes to `main` the page
-checks and the UI sections marked `smoke` (`-m smoke`), nightly every UI
-section and the network checks. Logs, screenshots and JUnit reports are
+The device checks run on the flake's emulator in CI's emulator job
+(x86_64 Linux with KVM), with the debug APK the Android job built: on pull
+requests and pushes to `main` the page checks and the UI sections marked
+`smoke` (`-m smoke`), nightly every UI section and the network checks. Logs, screenshots and JUnit reports are
 its `device-checks` artifact. A phone still needs a run by hand.
 
 ## Extension unit tests

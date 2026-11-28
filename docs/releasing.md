@@ -1,11 +1,15 @@
 # Releasing
 
-Releases are built by GitHub Actions (`.github/workflows/release.yml`) when a
-`vX.Y.Z` tag is pushed: it checks the tag against the app's version, builds
-the release APK from a clean checkout, signs it with the release key from the
-repository's secrets, verifies the signature and makes a **draft** GitHub
-release with `kith-X.Y.Z.apk` and `SHA256SUMS`. Write the notes, then publish
-the draft.
+Releases come from CI's builds. On every push to `main`, CI
+(`.github/workflows/ci.yml`) builds the unsigned release APK, runs the unit
+tests, and builds it a second time from a clean clone elsewhere to check
+the two are identical; it keeps that APK for 30 days. When a `vX.Y.Z` tag
+is pushed, `.github/workflows/release.yml` checks the tag against the app's
+version, finds that CI run for the tagged commit, signs its APK with the
+release key from the `release` environment's secrets (no build: the key
+never meets Gradle), verifies the signature and makes a **draft** GitHub
+release with `kith-X.Y.Z.apk` and `SHA256SUMS`. Write the notes, then
+publish the draft.
 
 ## Cutting a release
 
@@ -14,8 +18,9 @@ the draft.
    equal `versionCode`). Both stay plain literals there.
    If dependencies changed since the last release, the licence notices
    must be up to date (CI checks; see [Licence notices](#licence-notices)).
-2. Commit, and push to `main`. Wait for CI, including the reproducibility
-   check.
+2. Commit, and push to `main`. Wait for CI: the release needs its
+   "Android build, unit tests" and "Reproducible APK" jobs to have passed
+   (the emulator's checks don't hold it up).
 3. Tag that commit and push the tag:
 
    ```sh
@@ -26,8 +31,9 @@ the draft.
 4. When the Release workflow is done, review the draft release on GitHub,
    edit the notes and publish it.
 
-If the tag doesn't match `versionName`, or a signing secret is missing, the
-workflow fails before building. Delete the tag (`git push --delete origin
+If the tag doesn't match `versionName`, CI hasn't built that commit on
+`main` (or not successfully, or more than 30 days ago: re-run its CI), or a
+signing secret is missing, the workflow fails before signing. Delete the tag (`git push --delete origin
 v0.2.0; git tag -d v0.2.0`), fix it and tag again.
 
 ## Licence notices
@@ -156,12 +162,15 @@ nix develop .#android -c scripts/check-reproducible.sh [<commit>]
 which builds the commit twice, from clones at different paths with different
 `CARGO_HOME`s and target dirs, and compares the APKs. With `--against <apk>`
 it builds only the second clone and compares with an APK already built from
-that commit: CI does that on every push to `main`, against its release build.
+that commit; with `--second` it only builds the second clone. CI does the
+two builds in parallel jobs on every push to `main` and compares them.
 If they differ, `nix run nixpkgs#diffoscope -- e2e/out/reproducible/a.apk
 e2e/out/reproducible/b.apk` shows where.
 
-To check a published APK against the source, build the tag's commit, then
-compare everything but the signature, e.g. with
+A published APK is CI's build of the tag's commit plus a signature: the
+release workflow signs it keeping its alignment, so every entry is as built.
+To check one against the source, build the tag's commit, then compare
+everything but the signature, e.g. with
 [apksigcopier](https://github.com/obfusk/apksigcopier):
 `apksigcopier compare --unsigned kith-X.Y.Z.apk app-release-unsigned.apk`.
 The tool versions matter (the Nix shells pin all of them), not where they come

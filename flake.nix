@@ -58,6 +58,10 @@
           ]
         );
         androidHome = "${androidSdk}/share/android-sdk";
+        # adb alone, for the device checks: the same platform-tools as
+        # androidSdk (so adb's client and server versions match), without
+        # the NDK and build tools.
+        platformTools = android-nixpkgs.packages.${system}.platform-tools;
 
         # The emulator and its system image (a few GB), kept out of the dev
         # shell. Same platform-tools as androidSdk, so either adb works. The
@@ -101,6 +105,14 @@
             "testapp"
           ];
           cargoTestFlags = [ "--workspace" ];
+          # The binaries name the toolchain's std sources in panic
+          # locations; that string would make the whole toolchain (some
+          # GB) part of their closure.
+          nativeBuildInputs = [ pkgs.removeReferencesTo ];
+          postFixup = ''
+            remove-references-to -t ${rustToolchain} $out/bin/*
+          '';
+          disallowedReferences = [ rustToolchain ];
         };
 
         firefoxBin =
@@ -185,13 +197,13 @@
         };
         deviceCheck = pkgs.writeShellApplication {
           name = "device-check";
-          # Same SDK as the dev shell, so adb client and server versions match.
           runtimeInputs = [
             kith
             pkgs.dumbpipe
-            androidSdk
           ];
+          # adb is at the package's top, not in bin/.
           text = ''
+            export PATH="${platformTools}:$PATH"
             exec ${checkPython}/bin/python3 -I ${./e2e}/check.py device \
               --signed-app ${./e2e/signed-app} \
               "$@"
