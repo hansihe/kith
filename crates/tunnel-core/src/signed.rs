@@ -1,0 +1,923 @@
+//! Signed apps: apps whose pages come from files a publisher signed (see
+//! [`SignedManifest`]), not from an iroh server.
+//!
+//! [`SignedApps`] fetches the files a `kith.manifest` lists from the app's
+//! source (an [`AppLink`]'s `src`), checks each against its hash, keeps
+//! them on disk and serves them itself at the app's origin, `<publisher
+//! key>.alt`, with a small HTTP server on each SOCKS connection. Nothing is
+//! proxied to the source: the page never talks to it, so it needs no
+//! header rewriting, and the app works offline.
+//!
+//! Updates: on a top-level page load ([`is_page_load`]) an update that is
+//! ready is switched to, and at most every [`UPDATE_INTERVAL`] the
+//! manifest is fetched again in the background. A validly signed manifest
+//! with a higher version has its new files fetched, and is applied at the
+//! next page load once all of them are verified. Old files are deleted
+//! when a version is applied.
+//!
+//! [`AppRouter`] puts this in front of an [`IrohConnector`]: `<id>.alt` of
+//! a signed app is served here, everything else (backends,
+//! `<backend>.<app>.alt`, included) goes over iroh.
+//!
+//! On disk, under the directory given to [`SignedApps::new`]:
+//!
+//! ```text
+//! <app z-base-32>/current.manifest   the version served
+//! <app z-base-32>/staged.manifest    the next one, all its files present
+//! <app z-base-32>/files/<sha256>     every file of both, by hash
+//! ```
+
+use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use async_trait::async_trait;
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use iroh::PublicKey;
+use kith_proto::{
+    AppLink, FileEntry, MANIFEST_FILE, MAX_MANIFEST_LEN, ManifestError, SignedManifest,
+};
+use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
+use tracing::{debug, info, warn};
+use url::Url;
+
+use crate::connector::{BoxStream, ConnectError, Connector};
+use crate::{IrohConnector, host_for, id_from_host};
+
+/// How often a page load checks for an update, at most.
+pub const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Largest file a manifest may list.
+pub const MAX_FILE_LEN: u64 = 256 << 20;
+
+/// Files fetched at the same time.
+const PARALLEL_FETCHES: usize = 6;
+
+const CURRENT: &str = "current.manifest";
+const STAGED: &str = "staged.manifest";
+const FILES: &str = "files";
+
+/// Why installing or updating a signed app failed.
+#[derive(Debug, thiserror::Error)]
+pub enum SignedAppError {
+    /// No answer, or not a 200 (offline, the source is down, a file isn't
+    /// uploaded yet). Trying again later may work.
+    #[error("fetching {url}: {error}")]
+    Fetch { url: String, error: String },
+    /// The source's `kith.manifest` isn't validly signed by the app's key.
+    #[error("{url}: {error}")]
+    Manifest {
+        url: String,
+        #[source]
+        error: ManifestError,
+    },
+    /// A file's bytes don't match its hash in the manifest (a partial
+    /// upload, a stale cache, or tampering).
+    #[error("{path}: not the file the manifest lists")]
+    Hash { path: String },
+    #[error("{path}: larger than {MAX_FILE_LEN} bytes")]
+    TooLarge { path: String },
+    #[error("{0} isn't added")]
+    NotAdded(String),
+    #[error("storage: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// What [`SignedApps::check_update`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateCheck {
+    /// Nothing newer than `version` (the installed or the staged one).
+    UpToDate { version: u64 },
+    /// `version` is fetched and verified, and applies at the next page load.
+    Staged { version: u64 },
+}
+
+/// What [`SignedApps::info`] says about an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    pub version: u64,
+    /// A newer version waiting for the next page load.
+    pub staged: Option<u64>,
+    pub src: Url,
+    /// When an update check last finished, in this process.
+    pub checked: Option<SystemTime>,
+}
+
+/// The signed apps this phone has, see the [module docs](self).
+pub struct SignedApps {
+    dir: PathBuf,
+    http: reqwest::Client,
+    apps: Mutex<HashMap<PublicKey, Arc<App>>>,
+    /// One [`add`](Self::add) at a time.
+    adding: tokio::sync::Mutex<()>,
+}
+
+struct App {
+    id: PublicKey,
+    dir: PathBuf,
+    state: Mutex<AppState>,
+    /// Held while fetching or deleting files, so deleting old files never
+    /// races fetching new ones.
+    files: tokio::sync::Mutex<()>,
+}
+
+struct AppState {
+    link: AppLink,
+    current: Arc<SignedManifest>,
+    staged: Option<Arc<SignedManifest>>,
+    /// When the last update check started (for [`UPDATE_INTERVAL`]).
+    check_started: Option<Instant>,
+    checked: Option<SystemTime>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl SignedApps {
+    /// Keeps apps' files under `dir` (created if missing).
+    pub fn new(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        Ok(Self {
+            dir,
+            http: http_client(),
+            apps: Mutex::default(),
+            adding: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    /// Adds the app behind `link` and returns its host, `<key>.alt`. If
+    /// it is installed already (on disk, from an earlier run) that version
+    /// is used without going online, and an update check follows on the
+    /// first page load. Otherwise the manifest is fetched from the source,
+    /// must be signed by the link's key, and every file is fetched and
+    /// verified before the app is added.
+    ///
+    /// Adding an app that is added already takes the link's source for
+    /// later updates.
+    pub async fn add(&self, link: &AppLink) -> Result<String, SignedAppError> {
+        let id = link.publisher;
+        let _adding = self.adding.lock().await;
+        if let Some(app) = self.app(id) {
+            lock(&app.state).link = link.clone();
+            return Ok(host_for(id));
+        }
+        let dir = self.dir.join(id.to_z32());
+        let app = match load(&dir, link)? {
+            Some(app) => {
+                info!(app = %id.fmt_short(), version = app.state().current.version(), "signed app loaded");
+                app
+            }
+            None => {
+                let manifest = self.fetch_manifest(link).await?;
+                fs::create_dir_all(dir.join(FILES))?;
+                self.fetch_files(link, &manifest, &dir).await?;
+                write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
+                info!(app = %id.fmt_short(), version = manifest.version(), "signed app installed");
+                App::new(id, dir, link.clone(), Arc::new(manifest), None)
+            }
+        };
+        let app = Arc::new(app);
+        app.delete_unused().await;
+        lock(&self.apps).insert(id, app);
+        Ok(host_for(id))
+    }
+
+    /// Unregisters the app and deletes its files. Returns whether it was
+    /// added.
+    pub fn remove(&self, id: PublicKey) -> bool {
+        let Some(app) = lock(&self.apps).remove(&id) else {
+            return false;
+        };
+        if let Err(e) = fs::remove_dir_all(&app.dir) {
+            warn!(app = %id.fmt_short(), "deleting its files: {e}");
+        }
+        true
+    }
+
+    /// Whether `id` is an added signed app.
+    pub fn contains(&self, id: PublicKey) -> bool {
+        lock(&self.apps).contains_key(&id)
+    }
+
+    /// Every added app's host, in no particular order.
+    pub fn hosts(&self) -> Vec<String> {
+        lock(&self.apps).keys().map(|id| host_for(*id)).collect()
+    }
+
+    pub fn info(&self, id: PublicKey) -> Option<AppInfo> {
+        let app = self.app(id)?;
+        let state = app.state();
+        Some(AppInfo {
+            version: state.current.version(),
+            staged: state.staged.as_ref().map(|m| m.version()),
+            src: state.link.src.clone(),
+            checked: state.checked,
+        })
+    }
+
+    /// Fetches the app's manifest and, if it is newer than what the phone
+    /// has, its new files. A newer version applies at the next page load.
+    /// A manifest by another key, or with a version that isn't higher, is
+    /// ignored (the second one isn't an error: caches can lag).
+    pub async fn check_update(&self, id: PublicKey) -> Result<UpdateCheck, SignedAppError> {
+        let app = self
+            .app(id)
+            .ok_or_else(|| SignedAppError::NotAdded(id.fmt_short().to_string()))?;
+        let result = self.update(&app).await;
+        lock(&app.state).checked = Some(SystemTime::now());
+        match &result {
+            Ok(check) => debug!(app = %id.fmt_short(), ?check, "update check"),
+            Err(e) => warn!(app = %id.fmt_short(), "update check failed: {e}"),
+        }
+        result
+    }
+
+    async fn update(&self, app: &Arc<App>) -> Result<UpdateCheck, SignedAppError> {
+        let link = {
+            let mut state = app.state();
+            state.check_started = Some(Instant::now());
+            state.link.clone()
+        };
+        let manifest = self.fetch_manifest(&link).await?;
+        let _files = app.files.lock().await;
+        let newest = app.state().newest();
+        if manifest.version() <= newest {
+            if manifest.version() < newest {
+                info!(app = %app.id.fmt_short(), got = manifest.version(), have = newest, "source has an older version");
+            }
+            return Ok(UpdateCheck::UpToDate { version: newest });
+        }
+        let fetched = self.fetch_files(&link, &manifest, &app.dir).await;
+        if !self.is_added(app) {
+            // Removed meanwhile: the fetch may have made the directory
+            // again (unless it was added again since, and it's in use).
+            if !self.contains(app.id) {
+                fs::remove_dir_all(&app.dir).ok();
+            }
+            return Err(SignedAppError::NotAdded(app.id.fmt_short().to_string()));
+        }
+        fetched?;
+        let version = manifest.version();
+        {
+            // Under the state lock, as applying renames the file.
+            let mut state = app.state();
+            write_atomic(&app.dir.join(STAGED), manifest.as_bytes())?;
+            state.staged = Some(Arc::new(manifest));
+        }
+        info!(app = %app.id.fmt_short(), version, "update ready for the next page load");
+        drop(_files);
+        app.delete_unused().await;
+        Ok(UpdateCheck::Staged { version })
+    }
+
+    /// A stream to the app's file server, if `id` is an added signed app.
+    pub fn connect(self: &Arc<Self>, id: PublicKey) -> Option<BoxStream> {
+        let app = self.app(id)?;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let apps = self.clone();
+        tokio::spawn(async move {
+            let service = hyper::service::service_fn(move |req| {
+                let (apps, app) = (apps.clone(), app.clone());
+                async move { Ok::<_, Infallible>(apps.respond(&app, req).await) }
+            });
+            let conn = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server), service);
+            if let Err(e) = conn.await {
+                debug!("signed app connection: {e}");
+            }
+        });
+        Some(Box::new(client))
+    }
+
+    fn app(&self, id: PublicKey) -> Option<Arc<App>> {
+        lock(&self.apps).get(&id).cloned()
+    }
+
+    fn is_added(&self, app: &Arc<App>) -> bool {
+        lock(&self.apps)
+            .get(&app.id)
+            .is_some_and(|a| Arc::ptr_eq(a, app))
+    }
+
+    async fn respond(
+        self: &Arc<Self>,
+        app: &Arc<App>,
+        req: Request<Incoming>,
+    ) -> Response<Full<Bytes>> {
+        if req.method() != Method::GET && req.method() != Method::HEAD {
+            let mut res = text(StatusCode::METHOD_NOT_ALLOWED, "Only GET and HEAD.\n");
+            res.headers_mut()
+                .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+            return res;
+        }
+        let navigation = is_navigation(&req);
+        if is_page_load(&req) {
+            app.apply_staged();
+            self.check_in_background(app);
+        }
+        let current = app.state().current.clone();
+        let Some(path) = decode_path(req.uri().path()) else {
+            return text(StatusCode::NOT_FOUND, "Not found.\n");
+        };
+        if path.strip_prefix('/') == Some(MANIFEST_FILE) {
+            let file = FileEntry::of(current.as_bytes());
+            return file_response(
+                &req,
+                file,
+                "text/plain; charset=utf-8",
+                Bytes::copy_from_slice(current.as_bytes()),
+            );
+        }
+        let Some(resolved) = current.manifest().resolve(&path, navigation) else {
+            return text(StatusCode::NOT_FOUND, "Not found.\n");
+        };
+        let content_type = content_type(resolved.path);
+        if etag_matches(&req, &resolved.file) {
+            return file_response(&req, resolved.file, content_type, Bytes::new());
+        }
+        match tokio::fs::read(app.file_path(&resolved.file)).await {
+            Ok(bytes) => file_response(&req, resolved.file, content_type, bytes.into()),
+            Err(e) => {
+                warn!(app = %app.id.fmt_short(), path = resolved.path, "reading: {e}");
+                text(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Couldn't read the file.\n",
+                )
+            }
+        }
+    }
+
+    /// Starts an update check if none started within [`UPDATE_INTERVAL`].
+    fn check_in_background(self: &Arc<Self>, app: &Arc<App>) {
+        {
+            let mut state = app.state();
+            if state
+                .check_started
+                .is_some_and(|t| t.elapsed() < UPDATE_INTERVAL)
+            {
+                return;
+            }
+            state.check_started = Some(Instant::now());
+        }
+        let (apps, id) = (self.clone(), app.id);
+        tokio::spawn(async move {
+            apps.check_update(id).await.ok();
+        });
+    }
+
+    async fn fetch_manifest(&self, link: &AppLink) -> Result<SignedManifest, SignedAppError> {
+        fetch_manifest_with(&self.http, &link.src, Some(link.publisher)).await
+    }
+
+    /// Fetches every file of `manifest` that isn't in `dir` yet, verified.
+    async fn fetch_files(
+        &self,
+        link: &AppLink,
+        manifest: &SignedManifest,
+        dir: &Path,
+    ) -> Result<(), SignedAppError> {
+        let files = dir.join(FILES);
+        fs::create_dir_all(&files)?;
+        let mut wanted: HashMap<FileEntry, &str> = HashMap::new();
+        for (path, file) in &manifest.manifest().files {
+            if !files.join(file.hex()).exists() {
+                wanted.entry(*file).or_insert(path);
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        debug!(app = %link.publisher.fmt_short(), count = wanted.len(), "fetching files");
+        let limit = Arc::new(Semaphore::new(PARALLEL_FETCHES));
+        let mut tasks = JoinSet::new();
+        for (file, path) in wanted {
+            let url = link.file_url(path).map_err(|e| SignedAppError::Fetch {
+                url: format!("{}{path}", link.src),
+                error: e.to_string(),
+            })?;
+            let (http, limit, files, path) = (
+                self.http.clone(),
+                limit.clone(),
+                files.clone(),
+                path.to_owned(),
+            );
+            tasks.spawn(async move {
+                let _permit = limit.acquire_owned().await.expect("never closed");
+                fetch_file(&http, &url, &path, file, &files).await
+            });
+        }
+        while let Some(result) = tasks.join_next().await {
+            // Dropping the set on an error cancels the other fetches.
+            result.map_err(|e| SignedAppError::Io(io::Error::other(e)))??;
+        }
+        Ok(())
+    }
+}
+
+/// Fetches and verifies the `kith.manifest` of the source at `src` (a
+/// base URL, see [`AppLink::src`]), by whichever key signed it.
+pub async fn fetch_manifest(src: &Url) -> Result<SignedManifest, SignedAppError> {
+    fetch_manifest_with(&http_client(), src, None).await
+}
+
+async fn fetch_manifest_with(
+    http: &reqwest::Client,
+    src: &Url,
+    expected: Option<PublicKey>,
+) -> Result<SignedManifest, SignedAppError> {
+    let url = src
+        .join(MANIFEST_FILE)
+        .expect("a file name joins any base URL");
+    let mut body = Vec::new();
+    fetch(http, &url, MAX_MANIFEST_LEN as u64, |chunk| {
+        body.extend_from_slice(chunk);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.for_path(MANIFEST_FILE))?;
+    SignedManifest::verify(&body, expected).map_err(|error| SignedAppError::Manifest {
+        url: url.to_string(),
+        error,
+    })
+}
+
+impl App {
+    fn new(
+        id: PublicKey,
+        dir: PathBuf,
+        link: AppLink,
+        current: Arc<SignedManifest>,
+        staged: Option<Arc<SignedManifest>>,
+    ) -> Self {
+        Self {
+            id,
+            dir,
+            state: Mutex::new(AppState {
+                link,
+                current,
+                staged,
+                check_started: None,
+                checked: None,
+            }),
+            files: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, AppState> {
+        lock(&self.state)
+    }
+
+    fn file_path(&self, file: &FileEntry) -> PathBuf {
+        self.dir.join(FILES).join(file.hex())
+    }
+
+    /// Switches to the staged version, if there is one. Its old files are
+    /// deleted by the next [`delete_unused`](Self::delete_unused).
+    fn apply_staged(self: &Arc<Self>) {
+        let mut state = self.state();
+        let Some(staged) = state.staged.clone() else {
+            return;
+        };
+        if let Err(e) = fs::rename(self.dir.join(STAGED), self.dir.join(CURRENT)) {
+            warn!(app = %self.id.fmt_short(), "applying version {}: {e}", staged.version());
+            return;
+        }
+        info!(app = %self.id.fmt_short(), from = state.current.version(), to = staged.version(), "update applied");
+        state.current = staged;
+        state.staged = None;
+        drop(state);
+        let app = self.clone();
+        tokio::spawn(async move { app.delete_unused().await });
+    }
+
+    /// Deletes files that neither the current nor the staged version lists,
+    /// and leftovers of interrupted fetches.
+    async fn delete_unused(&self) {
+        let _files = self.files.lock().await;
+        let keep: HashSet<String> = {
+            let state = self.state();
+            [Some(&state.current), state.staged.as_ref()]
+                .into_iter()
+                .flatten()
+                .flat_map(|m| m.manifest().files.values().map(FileEntry::hex))
+                .collect()
+        };
+        let Ok(entries) = fs::read_dir(self.dir.join(FILES)) else {
+            return;
+        };
+        let mut deleted = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !keep.contains(name.to_string_lossy().as_ref())
+                && fs::remove_file(entry.path()).is_ok()
+            {
+                deleted += 1;
+            }
+        }
+        if deleted > 0 {
+            debug!(app = %self.id.fmt_short(), deleted, "deleted old files");
+        }
+    }
+}
+
+impl AppState {
+    fn newest(&self) -> u64 {
+        self.staged.as_ref().unwrap_or(&self.current).version()
+    }
+}
+
+/// The installed app in `dir`, if there is one whose files are all there.
+fn load(dir: &Path, link: &AppLink) -> Result<Option<App>, SignedAppError> {
+    let read = |name: &str| -> Result<Option<SignedManifest>, SignedAppError> {
+        let raw = match fs::read(dir.join(name)) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let manifest = match SignedManifest::verify(&raw, Some(link.publisher)) {
+            Ok(m) => m,
+            Err(e) => {
+                warn!(path = %dir.join(name).display(), "ignoring stored manifest: {e}");
+                return Ok(None);
+            }
+        };
+        let complete = manifest
+            .manifest()
+            .files
+            .values()
+            .all(|f| dir.join(FILES).join(f.hex()).exists());
+        if !complete {
+            warn!(path = %dir.join(name).display(), "files missing, ignoring stored manifest");
+            return Ok(None);
+        }
+        Ok(Some(manifest))
+    };
+    let Some(current) = read(CURRENT)? else {
+        return Ok(None);
+    };
+    let staged = read(STAGED)?.filter(|s| s.version() > current.version());
+    Ok(Some(App::new(
+        link.publisher,
+        dir.to_owned(),
+        link.clone(),
+        Arc::new(current),
+        staged.map(Arc::new),
+    )))
+}
+
+enum FetchError {
+    Fetch { url: String, error: String },
+    TooLarge,
+    Io(io::Error),
+}
+
+impl FetchError {
+    fn for_path(self, path: &str) -> SignedAppError {
+        match self {
+            Self::Fetch { url, error } => SignedAppError::Fetch { url, error },
+            Self::TooLarge => SignedAppError::TooLarge {
+                path: path.to_owned(),
+            },
+            Self::Io(e) => SignedAppError::Io(e),
+        }
+    }
+}
+
+/// GETs `url` (redirects followed, caches bypassed) and hands the body to
+/// `sink`, failing beyond `limit` bytes.
+async fn fetch(
+    http: &reqwest::Client,
+    url: &Url,
+    limit: u64,
+    mut sink: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Result<(), FetchError> {
+    let failed = |error: String| FetchError::Fetch {
+        url: url.to_string(),
+        error,
+    };
+    let mut response = http
+        .get(url.clone())
+        .header(header::CACHE_CONTROL, "no-cache")
+        .send()
+        .await
+        .map_err(|e| failed(format!("{e:#}")))?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(failed(response.status().to_string()));
+    }
+    if response.content_length().is_some_and(|n| n > limit) {
+        return Err(FetchError::TooLarge);
+    }
+    let mut len = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| failed(format!("{e:#}")))?
+    {
+        len += chunk.len() as u64;
+        if len > limit {
+            return Err(FetchError::TooLarge);
+        }
+        sink(&chunk).map_err(FetchError::Io)?;
+    }
+    Ok(())
+}
+
+/// Fetches one file into `files/<hash>`, written to a temporary file and
+/// renamed into place only if the hash matches.
+async fn fetch_file(
+    http: &reqwest::Client,
+    url: &Url,
+    path: &str,
+    file: FileEntry,
+    files: &Path,
+) -> Result<(), SignedAppError> {
+    use sha2::{Digest, Sha256};
+    let tmp = files.join(format!("{}.{:016x}.tmp", file.hex(), rand::random::<u64>()));
+    let result = async {
+        let mut out = fs::File::create(&tmp)?;
+        let mut hash = Sha256::new();
+        fetch(http, url, MAX_FILE_LEN, |chunk| {
+            hash.update(chunk);
+            out.write_all(chunk)
+        })
+        .await
+        .map_err(|e| e.for_path(path))?;
+        if <[u8; 32]>::from(hash.finalize()) != file.sha256 {
+            return Err(SignedAppError::Hash {
+                path: path.to_owned(),
+            });
+        }
+        out.sync_all()?;
+        fs::rename(&tmp, files.join(file.hex()))?;
+        Ok(())
+    }
+    .await;
+    if result.is_err() {
+        fs::remove_file(&tmp).ok();
+    }
+    result
+}
+
+/// Writes `path` all or nothing: a temporary file, then a rename.
+fn write_atomic(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension(format!("{:016x}.tmp", rand::random::<u64>()));
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        fs::remove_file(&tmp).ok();
+    }
+    result
+}
+
+fn http_client() -> reqwest::Client {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports the default versions")
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .user_agent(concat!("kith/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .expect("a valid client configuration")
+}
+
+/// A navigation: a page or frame load, which gets the fallback for an
+/// unlisted path. `Sec-Fetch-Mode: navigate`, or without Fetch Metadata,
+/// an `Accept` that asks for HTML.
+fn is_navigation<B>(req: &Request<B>) -> bool {
+    let headers = req.headers();
+    match headers.get("sec-fetch-mode") {
+        Some(mode) => mode == "navigate",
+        None => headers
+            .get(header::ACCEPT)
+            .and_then(|a| a.to_str().ok())
+            .is_some_and(|a| a.contains("text/html")),
+    }
+}
+
+/// A top-level page load (`Sec-Fetch-Dest: document`), where an update
+/// that is ready is applied. Without Fetch Metadata, any navigation.
+pub fn is_page_load<B>(req: &Request<B>) -> bool {
+    match req.headers().get("sec-fetch-dest") {
+        Some(dest) => dest == "document",
+        None => is_navigation(req),
+    }
+}
+
+/// The request path, percent-decoded; `None` if it isn't UTF-8.
+fn decode_path(path: &str) -> Option<String> {
+    percent_encoding::percent_decode_str(path)
+        .decode_utf8()
+        .ok()
+        .map(|p| p.into_owned())
+}
+
+fn etag(file: &FileEntry) -> String {
+    format!("\"{}\"", file.hex())
+}
+
+fn etag_matches<B>(req: &Request<B>, file: &FileEntry) -> bool {
+    let tag = etag(file);
+    req.headers()
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| {
+            let t = t.trim();
+            t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
+        })
+}
+
+/// 200 with `body`, or 304 if the request's `If-None-Match` has the file.
+fn file_response<B>(
+    req: &Request<B>,
+    file: FileEntry,
+    content_type: &str,
+    body: Bytes,
+) -> Response<Full<Bytes>> {
+    let not_modified = etag_matches(req, &file);
+    let mut res = Response::new(if not_modified {
+        Full::default()
+    } else {
+        Full::new(body)
+    });
+    if not_modified {
+        *res.status_mut() = StatusCode::NOT_MODIFIED;
+    }
+    let headers = res.headers_mut();
+    headers.insert(
+        header::ETAG,
+        etag(&file).parse().expect("hex is a valid header"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if !not_modified {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(content_type).expect("a valid content type"),
+        );
+    }
+    res
+}
+
+fn text(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
+    let mut res = Response::new(Full::new(Bytes::from_static(body.as_bytes())));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    res
+}
+
+/// The `Content-Type` for a file, by its extension.
+pub fn content_type(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "js" | "mjs" | "cjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "csv" => "text/csv; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp3" => "audio/mpeg",
+        "ogg" | "oga" => "audio/ogg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The tunnel's [`Connector`]: a signed app's origin is served by
+/// [`SignedApps`], every other host goes to the [`IrohConnector`].
+pub struct AppRouter {
+    pub iroh: Arc<IrohConnector>,
+    pub signed: Arc<SignedApps>,
+}
+
+impl AppRouter {
+    /// Every host either side serves.
+    pub fn hosts(&self) -> Vec<String> {
+        let mut hosts = self.iroh.hosts();
+        hosts.extend(self.signed.hosts());
+        hosts
+    }
+}
+
+#[async_trait]
+impl Connector for AppRouter {
+    async fn connect(&self, host: &str, port: u16) -> Result<BoxStream, ConnectError> {
+        if let Some(stream) = id_from_host(host).and_then(|id| self.signed.connect(id)) {
+            return Ok(stream);
+        }
+        self.iroh.connect(host, port).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_types() {
+        assert_eq!(content_type("/index.html"), "text/html; charset=utf-8");
+        assert_eq!(
+            content_type("/a.b/APP.JS"),
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(content_type("/x.wasm"), "application/wasm");
+        assert_eq!(content_type("/README"), "application/octet-stream");
+        assert_eq!(content_type("/.hidden"), "application/octet-stream");
+    }
+
+    #[test]
+    fn request_kinds() {
+        let req = |headers: &[(&str, &str)]| {
+            let mut b = Request::builder();
+            for (k, v) in headers {
+                b = b.header(*k, *v);
+            }
+            b.body(()).unwrap()
+        };
+        let page = req(&[
+            ("sec-fetch-mode", "navigate"),
+            ("sec-fetch-dest", "document"),
+        ]);
+        assert!(is_navigation(&page) && is_page_load(&page));
+        let frame = req(&[("sec-fetch-mode", "navigate"), ("sec-fetch-dest", "iframe")]);
+        assert!(is_navigation(&frame) && !is_page_load(&frame));
+        let fetch = req(&[
+            ("sec-fetch-mode", "cors"),
+            ("sec-fetch-dest", "empty"),
+            ("accept", "text/html"),
+        ]);
+        assert!(!is_navigation(&fetch) && !is_page_load(&fetch));
+        let old = req(&[("accept", "text/html,application/xhtml+xml")]);
+        assert!(is_navigation(&old) && is_page_load(&old));
+        assert!(!is_navigation(&req(&[])));
+    }
+
+    #[test]
+    fn etags() {
+        let file = FileEntry::of(b"x");
+        let req = |v: &str| {
+            Request::builder()
+                .header(header::IF_NONE_MATCH, v)
+                .body(())
+                .unwrap()
+        };
+        let tag = etag(&file);
+        assert!(etag_matches(&req(&tag), &file));
+        assert!(etag_matches(&req(&format!("\"a\", W/{tag}")), &file));
+        assert!(etag_matches(&req("*"), &file));
+        assert!(!etag_matches(&req("\"other\""), &file));
+    }
+}

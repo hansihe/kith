@@ -144,8 +144,11 @@ interface Kith extends EventTarget {
    * before it opens any streams. Should the state change while the page
    * loads, the page may start with the value before; `change` follows
    * within moments.
+   *
+   * Undefined for a signed app, whose files the phone keeps and serves
+   * itself: it has no server of its own (its backends have connections).
    */
-  readonly connection: KithConnection;
+  readonly connection?: KithConnection;
 
   /**
    * The app's backends, in the order they were added. A frozen array,

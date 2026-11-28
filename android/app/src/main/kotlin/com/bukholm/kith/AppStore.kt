@@ -41,8 +41,15 @@ data class SavedApp(
     /** The servers the app's pages talk to besides its own, in the order added. */
     val backends: List<SavedBackend> = emptyList(),
 ) {
-    /** The endpoint id in z-base-32. */
+    /** The endpoint id (a signed app's publisher key) in z-base-32. */
     val endpointId: String get() = host.removeSuffix(".alt")
+
+    /**
+     * A signed app: served from files the phone keeps, signed by its
+     * publisher, rather than by a server. It has no connection of its own
+     * (only its backends do). Its [link] is `kith://add?app=…&src=…`.
+     */
+    val signed: Boolean get() = link.startsWith("kith://add?app=")
 
     val fingerprint: String get() = fingerprint(endpointId)
 

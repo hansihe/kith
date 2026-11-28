@@ -16,6 +16,13 @@
 //! an offline screen's retry), instead of waiting for the background
 //! dialler.
 //!
+//! A signed app (`kith://add?app=<key>&src=<url>`) has no server: its
+//! files are fetched, verified and kept on the phone, and the tunnel
+//! serves them at `<key>.alt` itself (see `tunnel_core::signed`). It has
+//! no [`ServerState`]; [`Tunnel::signed_app`] says which version it has,
+//! and [`Tunnel::check_update`] looks for a newer one. Its backends work as
+//! an iroh app's.
+//!
 //! On Android, call `KithNative.installContext` (see [`android`]) before
 //! creating a [`Tunnel`], so iroh reads the system's DNS servers.
 
@@ -33,10 +40,10 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
-use tunnel_core::kith_proto::{AddLink, PairClientError, PairError};
+use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, Credentials, IrohConnector, PathKind, Probe, ServerStatus, SocksServer, TargetId,
-    host_for, id_from_host,
+    AddLinkError, AppRouter, Credentials, IrohConnector, PathKind, Probe, ServerStatus,
+    SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck, host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -76,7 +83,8 @@ pub struct LinkInfo {
     /// The app's host, `<endpoint id>.alt`: its origin, so the key the app
     /// list uses.
     pub host: String,
-    /// The endpoint id in z-base-32 (the host's label), for fingerprints.
+    /// The endpoint id (a signed app's publisher key) in z-base-32 (the
+    /// host's label), for fingerprints.
     pub endpoint_id: String,
     /// Whether adding pairs first.
     pub has_invite: bool,
@@ -84,20 +92,58 @@ pub struct LinkInfo {
     /// keep for adding the app again. Invites are single-use, so they are
     /// spent once added.
     pub saved_link: String,
+    /// For a signed app's link: the base URL its files come from. `None`
+    /// for a server's.
+    pub source: Option<String>,
 }
 
 /// Parses a link (anything [`Tunnel::add_link`] accepts) without adding it.
 #[uniffi::export]
 pub fn inspect_link(link: String) -> Result<LinkInfo, TunnelError> {
-    let mut link = parse_link(&link)?;
-    let id = link.addr().id;
-    let has_invite = link.invite.take().is_some();
-    Ok(LinkInfo {
-        host: host_for(id),
-        endpoint_id: id.to_z32(),
-        has_invite,
-        saved_link: link.to_string(),
-    })
+    match parse_any_link(&link)? {
+        Link::Server(mut link) => {
+            let id = link.addr().id;
+            let has_invite = link.invite.take().is_some();
+            Ok(LinkInfo {
+                host: host_for(id),
+                endpoint_id: id.to_z32(),
+                has_invite,
+                saved_link: link.to_string(),
+                source: None,
+            })
+        }
+        Link::App(link) => Ok(LinkInfo {
+            host: host_for(link.publisher),
+            endpoint_id: link.publisher.to_z32(),
+            has_invite: false,
+            saved_link: link.to_string(),
+            source: Some(link.src.to_string()),
+        }),
+    }
+}
+
+/// A signed app the tunnel has, see [`Tunnel::signed_app`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignedAppInfo {
+    /// The version served.
+    pub version: u64,
+    /// A newer version, fetched and verified, served from the next page
+    /// load on.
+    pub staged_version: Option<u64>,
+    /// Where updates come from.
+    pub source: String,
+    /// When an update check last finished in this process (ms since the
+    /// Unix epoch).
+    pub checked_ms: Option<i64>,
+}
+
+/// What [`Tunnel::check_update`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UpdateResult {
+    /// Nothing newer than `version` (the one served, or one staged).
+    UpToDate { version: u64 },
+    /// `version` is ready and applies at the next page load.
+    Staged { version: u64 },
 }
 
 /// Why a server refused an invite.
@@ -270,9 +316,15 @@ pub enum TunnelError {
     /// The server answered and refused the invite.
     #[error("pairing refused: {reason:?}")]
     PairingRefused { reason: PairRefusal },
-    /// No answer from the server (offline, or no path to it).
+    /// No answer from the server (offline, or no path to it), or for a
+    /// signed app, from its source (or a file isn't there).
     #[error("unreachable: {detail}")]
     Unreachable { detail: String },
+    /// A signed app's source answered with something that isn't the app
+    /// its link names: a manifest by another key or with a bad signature,
+    /// or a file that doesn't match its hash.
+    #[error("invalid app: {detail}")]
+    InvalidApp { detail: String },
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -304,7 +356,20 @@ impl From<AddLinkError> for TunnelError {
     }
 }
 
-/// The in-app proxy: SOCKS5 on 127.0.0.1 in front of iroh.
+impl From<SignedAppError> for TunnelError {
+    fn from(e: SignedAppError) -> Self {
+        let detail = e.to_string();
+        match e {
+            SignedAppError::Fetch { .. } => Self::Unreachable { detail },
+            SignedAppError::Manifest { .. }
+            | SignedAppError::Hash { .. }
+            | SignedAppError::TooLarge { .. } => Self::InvalidApp { detail },
+            SignedAppError::NotAdded(_) | SignedAppError::Io(_) => Self::Other { detail },
+        }
+    }
+}
+
+/// The in-app proxy: SOCKS5 on 127.0.0.1 in front of iroh and signed apps.
 ///
 /// Create one per process. Each host is reached from its own iroh endpoint,
 /// keyed from the master secret and the app's and server's endpoint ids, so
@@ -315,6 +380,7 @@ pub struct Tunnel {
     runtime: Mutex<Option<Runtime>>,
     handle: Handle,
     connector: Arc<IrohConnector>,
+    signed: Arc<SignedApps>,
     server: Mutex<Option<JoinHandle<()>>>,
     proxy: ProxyConfig,
     listener: Arc<Mutex<Option<Arc<dyn StateListener>>>>,
@@ -333,8 +399,9 @@ impl Tunnel {
     ///
     /// `storage_dir` is a private directory (e.g. `noBackupFilesDir`) where
     /// the tunnel keeps the direct addresses each server was last reached
-    /// on, so the first connection after a restart can skip the relay. Only
-    /// used locally; `None` keeps them in memory.
+    /// on, so the first connection after a restart can skip the relay, and
+    /// signed apps' files (in `signed/`). Only used locally; `None` keeps
+    /// addresses in memory and signed apps in a temporary directory.
     #[uniffi::constructor]
     pub fn new(master: Vec<u8>, storage_dir: Option<String>) -> Result<Arc<Self>, TunnelError> {
         logging::init_default();
@@ -349,9 +416,9 @@ impl Tunnel {
             .map_err(TunnelError::other)?;
         let handle = runtime.handle().clone();
 
-        let connector = match storage_dir {
+        let connector = match &storage_dir {
             Some(dir) => IrohConnector::with_n0(master)
-                .storage_dir(&dir)
+                .storage_dir(dir)
                 .unwrap_or_else(|e| {
                     warn!(%dir, "can't keep direct addresses there: {e}");
                     IrohConnector::with_n0(master)
@@ -359,12 +426,23 @@ impl Tunnel {
             None => IrohConnector::with_n0(master),
         };
         let connector = Arc::new(connector);
+        let signed_dir = match &storage_dir {
+            Some(dir) => std::path::Path::new(dir).join("signed"),
+            None => std::env::temp_dir().join(format!("kith-signed-{}", std::process::id())),
+        };
+        let signed = Arc::new(SignedApps::new(&signed_dir).map_err(|e| {
+            TunnelError::other(format!("signed apps in {}: {e}", signed_dir.display()))
+        })?);
+        let router = Arc::new(AppRouter {
+            iroh: connector.clone(),
+            signed: signed.clone(),
+        });
         let creds = Credentials::random();
         let server = runtime
             .block_on(SocksServer::bind(
                 "127.0.0.1:0".parse().expect("valid address"),
                 Some(creds.clone()),
-                connector.clone(),
+                router,
             ))
             .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?;
         let port = server.local_addr().map_err(TunnelError::other)?.port();
@@ -385,6 +463,7 @@ impl Tunnel {
             runtime: Mutex::new(Some(runtime)),
             handle,
             connector,
+            signed,
             server: Mutex::new(Some(server)),
             proxy: ProxyConfig {
                 port,
@@ -404,10 +483,49 @@ impl Tunnel {
     /// or a `<id>.alt` host, and returns its host. With an invite in the
     /// link this pairs first; otherwise the server picks paired or open
     /// mode on the first connection.
+    ///
+    /// A signed app's link installs it: its manifest and every file are
+    /// fetched and verified first (no time limit beyond each request's).
+    /// One installed before (in an earlier run) is used as it is, without
+    /// going online.
     pub async fn add_link(&self, link: String) -> Result<String, TunnelError> {
-        let link = parse_link(&link)?;
-        let target = TargetId::own(link.addr().id);
-        self.add_target(target, link).await
+        match parse_any_link(&link)? {
+            Link::Server(link) => {
+                let target = TargetId::own(link.addr().id);
+                self.add_target(target, link).await
+            }
+            Link::App(link) => self.add_signed(link).await,
+        }
+    }
+
+    /// The signed app at `host`, if it is one the tunnel has.
+    pub fn signed_app(&self, host: String) -> Option<SignedAppInfo> {
+        let info = self.signed.info(id_from_host(&host)?)?;
+        Some(SignedAppInfo {
+            version: info.version,
+            staged_version: info.staged,
+            source: info.src.to_string(),
+            checked_ms: info.checked.map(epoch_ms),
+        })
+    }
+
+    /// Fetches the signed app's manifest from its source and, if it has a
+    /// higher version, the new files. The new version is served from the
+    /// next page load on. (Page loads check by themselves at most hourly.)
+    pub async fn check_update(&self, host: String) -> Result<UpdateResult, TunnelError> {
+        let id = id_from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
+            detail: format!("not an app host: {host:?}"),
+        })?;
+        let signed = self.signed.clone();
+        let check = self
+            .handle
+            .spawn(async move { signed.check_update(id).await })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))??;
+        Ok(match check {
+            UpdateCheck::UpToDate { version } => UpdateResult::UpToDate { version },
+            UpdateCheck::Staged { version } => UpdateResult::Staged { version },
+        })
     }
 
     /// Adds the server behind `link` (anything [`add_link`] accepts) as a
@@ -493,9 +611,15 @@ impl Tunnel {
         Ok(state)
     }
 
-    /// Unregisters a host (an app's own server or one backend) and closes
-    /// this phone's endpoint for it. Returns whether it was registered.
+    /// Unregisters a host (an app's own server, a signed app, or one
+    /// backend) and closes this phone's endpoint for it, or deletes the
+    /// signed app's files. Returns whether it was registered.
     pub fn remove(&self, host: String) -> bool {
+        if let Some(app) = id_from_host(&host)
+            && self.signed.remove(app)
+        {
+            return true;
+        }
         let Some(id) = TargetId::from_host(&host) else {
             return false;
         };
@@ -505,19 +629,23 @@ impl Tunnel {
     }
 
     /// Unregisters every host of the app at `app_host` (`<app id>.alt`):
-    /// its own server and all its backends. Returns how many there were.
+    /// its own server (or as a signed app, its files) and all its
+    /// backends. Returns how many there were.
     pub fn remove_app(&self, app_host: String) -> u32 {
         let Some(app) = id_from_host(&app_host) else {
             return 0;
         };
         let _guard = self.handle.enter();
-        self.connector.remove_app(app) as u32
+        let signed = u32::from(self.signed.remove(app));
+        signed + self.connector.remove_app(app) as u32
     }
 
-    /// Every registered host (apps' own servers and backends), in no
-    /// particular order.
+    /// Every registered host (apps' own servers, signed apps and
+    /// backends), in no particular order.
     pub fn hosts(&self) -> Vec<String> {
-        self.connector.hosts()
+        let mut hosts = self.connector.hosts();
+        hosts.extend(self.signed.hosts());
+        hosts
     }
 
     /// Call when the system reports a network change: iroh can't see those
@@ -552,6 +680,19 @@ impl Tunnel {
 }
 
 impl Tunnel {
+    async fn add_signed(&self, link: AppLink) -> Result<String, TunnelError> {
+        let signed = self.signed.clone();
+        let id = link.publisher;
+        let host = self
+            .handle
+            .spawn(async move { signed.add(&link).await })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
+            .inspect_err(|e| warn!(app = %id.fmt_short(), "adding signed app failed: {e}"))?;
+        info!(%host, "signed app added");
+        Ok(host)
+    }
+
     async fn add_target(&self, target: TargetId, link: AddLink) -> Result<String, TunnelError> {
         let connector = self.connector.clone();
         let host = self
@@ -671,6 +812,25 @@ fn backend_target(app_host: &str, link: &AddLink) -> Result<TargetId, TunnelErro
     Ok(TargetId::backend(app, server))
 }
 
+/// [`parse_link`], or a signed app's link.
+fn parse_any_link(s: &str) -> Result<Link, TunnelError> {
+    match s.trim().parse::<AppLink>() {
+        Ok(link) => return Ok(Link::App(link)),
+        // Its own errors only for what is a signed app's link.
+        Err(
+            e @ (LinkParseError::AppKey(_)
+            | LinkParseError::MissingSource
+            | LinkParseError::Source(_)),
+        ) if s.contains("app=") => {
+            return Err(TunnelError::InvalidLink {
+                detail: e.to_string(),
+            });
+        }
+        Err(_) => {}
+    }
+    parse_link(s).map(Link::Server)
+}
+
 /// Parses what a user might paste or scan: a link or a bare ticket (both
 /// [`AddLink`]), an endpoint id or a `<id>.alt` host.
 fn parse_link(s: &str) -> Result<AddLink, TunnelError> {
@@ -751,6 +911,41 @@ mod tests {
             inspect_link("nope".into()),
             Err(TunnelError::InvalidLink { .. })
         ));
+    }
+
+    #[test]
+    fn inspects_signed_app_links() {
+        let key = SecretKey::generate().public();
+        let link = format!(
+            "kith://add?app={}&src=https://example.com/notes",
+            key.to_z32()
+        );
+        let info = inspect_link(link).unwrap();
+        assert_eq!(info.host, host_for(key));
+        assert_eq!(info.endpoint_id, key.to_z32());
+        assert!(!info.has_invite);
+        assert_eq!(info.source.as_deref(), Some("https://example.com/notes/"));
+        assert_eq!(
+            info.saved_link,
+            AppLink::new(key, "https://example.com/notes/")
+                .unwrap()
+                .to_string()
+        );
+        assert!(inspect_link(info.saved_link).is_ok());
+
+        for bad in [
+            format!("kith://add?app={}&src=http://example.com/", key.to_z32()),
+            format!("kith://add?app={}", key.to_z32()),
+            "kith://add?app=nope&src=https://example.com/".into(),
+        ] {
+            assert!(
+                matches!(
+                    inspect_link(bad.clone()),
+                    Err(TunnelError::InvalidLink { .. })
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -851,7 +1046,22 @@ mod tests {
         assert_eq!(tunnel.hosts().len(), 2);
         assert_eq!(tunnel.remove_app(app_host.clone()), 2);
         assert!(tunnel.hosts().is_empty());
-        assert_eq!(tunnel.remove_app(app_host), 0);
+        assert_eq!(tunnel.remove_app(app_host.clone()), 0);
+        assert!(tunnel.signed_app(app_host.clone()).is_none());
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.check_update(app_host)),
+            Err(TunnelError::Other { .. })
+        ));
+        // A signed app whose source doesn't answer isn't added.
+        let link = format!(
+            "kith://add?app={}&src=http://127.0.0.1:1/",
+            SecretKey::generate().public().to_z32()
+        );
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.add_link(link)),
+            Err(TunnelError::Unreachable { .. })
+        ));
+        assert!(tunnel.hosts().is_empty());
 
         tunnel.stop();
         tunnel.stop();

@@ -96,7 +96,8 @@ class HomeModel : ViewModel() {
         Log.i(TAG, "ADD_CONFIRM host=${info.host} invite=${info.hasInvite} saved=${saved != null}")
         step = Step.Confirm(link, info, saved?.label ?: Kith.defaultName(info.endpointId), saved = saved != null)
         probing?.cancel()
-        if (!info.hasInvite) probe(link)
+        // A signed app has no server to ask: adding fetches and checks it.
+        if (!info.hasInvite && info.source == null) probe(link)
     }
 
     private fun probe(link: String) {

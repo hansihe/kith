@@ -120,15 +120,18 @@ object Engine {
 
     /**
      * Every host's connection state (apps' own servers and backends), and
-     * every app's backends, by app host, for the pages' `window.kith`. The
-     * full maps each time: hosts that are missing are gone.
+     * every app's backends (an empty list for none), by app host, for the
+     * pages' `window.kith`. The full maps each time: hosts that are
+     * missing are gone.
      */
     fun setStates(states: Map<String, ServerState>, backends: Map<String, List<SavedBackend>>) {
         val json = JSONObject()
         for ((host, state) in states) json.put(host, pageState(state))
         val lists = JSONObject()
+        // Every app, also without backends: the extension gives the pages
+        // of each app listed here or in [states] their window.kith (a
+        // signed app has no state of its own).
         for ((app, list) in backends) {
-            if (list.isEmpty()) continue
             lists.put(
                 app,
                 JSONArray(

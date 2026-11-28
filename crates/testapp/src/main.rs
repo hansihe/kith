@@ -153,7 +153,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/echo-cookie", get(echo_cookie))
         .route("/beacon", post(beacon))
         .route("/beacon-status", get(beacon_status))
-        .route("/results", post(store_results))
+        // Also from other origins (a signed app reports through its
+        // backend, as its own origin only serves files).
+        .route("/results", post(store_results).options(results_preflight))
         .route("/results/latest", get(latest_results))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(middleware::from_fn(log_and_no_store))
@@ -696,7 +698,36 @@ async fn beacon_status(State(state): State<Shared>, Query(q): Query<IdQuery>) ->
     Json(json!({ "seen": seen }))
 }
 
-async fn store_results(State(state): State<Shared>, Json(results): Json<Value>) -> StatusCode {
+/// CORS for a report from another origin (`Origin` reflected).
+fn results_cors(headers: &HeaderMap) -> [(header::HeaderName, HeaderValue); 3] {
+    let origin = headers
+        .get(header::ORIGIN)
+        .cloned()
+        .unwrap_or(HeaderValue::from_static("null"));
+    [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, origin),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type"),
+        ),
+        (header::VARY, HeaderValue::from_static("Origin")),
+    ]
+}
+
+async fn results_preflight(headers: HeaderMap) -> Response {
+    (StatusCode::NO_CONTENT, results_cors(&headers)).into_response()
+}
+
+async fn store_results(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(results): Json<Value>,
+) -> Response {
+    let cors = results_cors(&headers);
+    (cors, record_results(&state, results)).into_response()
+}
+
+fn record_results(state: &AppState, results: Value) -> StatusCode {
     let checks = results["checks"].as_array().cloned().unwrap_or_default();
     let failed: Vec<&str> = checks
         .iter()

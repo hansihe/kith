@@ -201,6 +201,43 @@ window.kith.addEventListener("backendschange", () => render(window.kith.backends
 - A backend can set cookies for the app's whole site. Use `__Host-`
   cookies, or none, if your app adds backends you don't control.
 
+## Signed apps: no server for the pages
+
+An app's pages don't have to come from an iroh server. A **signed app** is
+a directory of static files (a build output) with a `kith.manifest` that
+lists each file's hash, signed with the publisher's key. Kith fetches the
+files from an https host, checks them, keeps them on the phone and serves
+them itself at `http://<publisher key>.alt`. The pages then talk to iroh
+servers as [backends](#other-servers-backends). See
+[apps-and-backends.md](apps-and-backends.md#signed-apps).
+
+```sh
+npm run build
+kith sign dist --key ~/keys/notes.key --fallback /index.html \
+  --src https://example.com/notes/
+# upload dist/ with kith.manifest last; share the printed link:
+# kith://add?app=<publisher key>&src=https%3A%2F%2Fexample.com%2Fnotes%2F
+```
+
+- **The key is the app.** Its public key is the origin: a new key is a new
+  app with empty storage. Keep it secret (a CI secret, or offline) and back
+  it up. Anyone with the key can ship code to every phone that has the app.
+- **Versions** must increase; `kith sign` uses the Unix time unless given
+  `--version`. Kith checks for an update at most hourly, when a page of the
+  app loads, and serves a new version from the load after it has every new
+  file. Hashed asset names (as bundlers emit) keep an open page working
+  while an update arrives.
+- **What Kith serves**: `GET` and `HEAD` only, the query string ignored,
+  `ETag` (the hash) and `Cache-Control: no-cache`, `Content-Type` from the
+  extension. A page load of an unlisted path gets `--fallback`
+  (client-side routing); anything else unlisted is 404. `/kith.manifest`
+  is the manifest.
+- **`window.kith.connection` is undefined**: there is no server of the
+  app's own. `kith.backends` and `kith.addBackend` work as for any app.
+- Upload files before `kith.manifest`: a manifest whose files aren't there
+  yet just fails to install, and phones keep the version they have.
+- `kith manifest show <dir|url>` verifies a manifest and prints it.
+
 ## Links that leave the app
 
 Top-level navigations off your origin never happen inside the window:

@@ -1,5 +1,6 @@
 package com.bukholm.kith
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +33,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+import uniffi.tunnel_ffi.SignedAppInfo
+import uniffi.tunnel_ffi.UpdateResult
+import kotlin.coroutines.cancellation.CancellationException
 
 /*
  * An app's menu items and dialogs, shared by the list (long-press and ⋮),
@@ -57,7 +64,8 @@ sealed interface AppDialog {
 @Composable
 fun AppMenuItems(app: SavedApp, close: () -> Unit, show: (AppDialog) -> Unit, onConnection: (() -> Unit)? = null) {
     val context = LocalContext.current
-    if (onConnection != null) {
+    // A signed app has no connection of its own.
+    if (onConnection != null && !app.signed) {
         DropdownMenuItem(
             text = { Text("Connection") },
             onClick = {
@@ -164,6 +172,14 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
     val manifest = app.manifest
     val connection = rememberConnection(app)
     val now = rememberNow()
+    val scope = rememberCoroutineScope()
+    // A signed app: what the tunnel has, and the last update check.
+    var signed by remember { mutableStateOf<SignedAppInfo?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    var checked by remember { mutableStateOf<String?>(null) }
+    if (app.signed) {
+        LaunchedEffect(app.host, checking) { if (!checking) signed = Kith.signedApp(app.host) }
+    }
     AlertDialog(
         onDismissRequest = dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("app_info_dialog"),
@@ -172,8 +188,24 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InfoRow("Fingerprint", app.fingerprint, monospace = true, tag = "info_fingerprint")
-                InfoRow("Connection", connection.stateText, tag = "info_connection")
-                InfoRow("Last seen", connection.lastSeenText(now), tag = "info_last_seen")
+                if (app.signed) {
+                    val info = signed
+                    InfoRow("Source", info?.source?.let { Uri.parse(it).host } ?: "…", tag = "info_source")
+                    InfoRow(
+                        "Version",
+                        when {
+                            info == null -> "Not installed"
+                            info.stagedVersion != null ->
+                                "${info.version} (${info.stagedVersion} on the next load)"
+                            else -> info.version.toString()
+                        },
+                        tag = "info_version",
+                    )
+                    checked?.let { InfoRow("Update", it, tag = "info_update") }
+                } else {
+                    InfoRow("Connection", connection.stateText, tag = "info_connection")
+                    InfoRow("Last seen", connection.lastSeenText(now), tag = "info_last_seen")
+                }
                 InfoRow(
                     "Display",
                     if (manifest == null) "${app.display.value} (no manifest)" else app.display.value,
@@ -189,6 +221,33 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
+        dismissButton = if (app.signed) {
+            {
+                TextButton(
+                    onClick = {
+                        checking = true
+                        scope.launch {
+                            checked = try {
+                                when (val result = Kith.checkUpdate(app.host)) {
+                                    is UpdateResult.UpToDate -> "Up to date"
+                                    is UpdateResult.Staged -> "Version ${result.version} is ready: reload to use it"
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Kith.describe(e)
+                            } finally {
+                                checking = false
+                            }
+                        }
+                    },
+                    enabled = !checking,
+                    modifier = Modifier.testTag("check_update"),
+                ) { Text(if (checking) "Checking…" else "Check for updates") }
+            }
+        } else {
+            null
+        },
     )
 }
 

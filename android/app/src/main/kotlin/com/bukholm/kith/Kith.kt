@@ -23,14 +23,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
+import uniffi.tunnel_ffi.ConnectionPath
 import uniffi.tunnel_ffi.ConnectionState
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.ServerState
+import uniffi.tunnel_ffi.SignedAppInfo
 import uniffi.tunnel_ffi.StateListener
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
+import uniffi.tunnel_ffi.UpdateResult
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -264,12 +267,43 @@ object Kith {
      * Dials [host] now (or answers at once if connected) and returns its
      * state once the attempt is over, within 15 s.
      *
-     * @throws TunnelException if the tunnel doesn't serve [host].
+     * A signed app has no server: if the tunnel doesn't have its files
+     * (restoring found none and couldn't fetch them), this installs it
+     * again, and once it is there it counts as connected.
+     *
+     * @throws TunnelException if the tunnel doesn't serve [host], or a
+     * signed app can't be installed.
      */
     suspend fun retry(host: String): ServerState {
+        val app = find(host)
+        if (app != null && app.signed) {
+            val tunnel = tunnel()
+            if (tunnel.signedApp(host) == null) {
+                tunnel.addLink(app.link)
+                Log.i(TAG, "SIGNED_APP_REINSTALLED $host")
+                pushConfig()
+            }
+            return ServerState(ConnectionState.Connected(ConnectionPath.DIRECT, 0u), null, 0uL)
+        }
         val state = tunnel().retry(host)
         Log.i(TAG, "RETRY $host ${state.connection.label()}")
         return state
+    }
+
+    /** What the tunnel has of the signed app at [host]; null if it isn't one it has. */
+    suspend fun signedApp(host: String): SignedAppInfo? = tunnel().signedApp(host)
+
+    /**
+     * Looks for a newer version of the signed app at [host] and fetches
+     * it; it applies at the next page load.
+     *
+     * @throws TunnelException if the source can't be reached or has
+     * something invalid.
+     */
+    suspend fun checkUpdate(host: String): UpdateResult {
+        val result = tunnel().checkUpdate(host)
+        Log.i(TAG, "UPDATE_CHECK $host $result")
+        return result
     }
 
     /**
@@ -720,7 +754,14 @@ object Kith {
             PairRefusal.USED_UP -> "This invite has been used already. Ask for a new one."
             PairRefusal.DENIED -> "The server refused this phone."
         }
-        is TunnelException.Unreachable -> "Couldn't reach the server. It may be offline; try again later."
+        // A signed app's source (the tunnel says "fetching <url>: …").
+        is TunnelException.Unreachable -> if (e.detail.startsWith("fetching ")) {
+            "Couldn't download the app. Check the connection, or try again later."
+        } else {
+            "Couldn't reach the server. It may be offline; try again later."
+        }
+        is TunnelException.InvalidApp ->
+            "The app's source doesn't have the app this link names: a signature or a file doesn't match."
         is TunnelException.Other -> "Something went wrong: ${e.detail}"
         else -> "Something went wrong: ${e.message ?: e::class.simpleName}"
     }

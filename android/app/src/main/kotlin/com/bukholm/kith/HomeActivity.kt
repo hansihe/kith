@@ -1,6 +1,7 @@
 package com.bukholm.kith
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -308,8 +309,12 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                         modifier = Modifier.testTag("fingerprint"),
                     )
                 }
+                val source = step.info.source
                 Text(
                     when {
+                        source != null ->
+                            "A signed app. Its files come from ${Uri.parse(source).host} and are checked " +
+                                "against the publisher's signature, then kept on this phone."
                         step.saved -> "Has an invite: this phone will pair with the server again."
                         step.info.hasInvite -> "Has an invite: this phone will pair with the server."
                         else -> "No invite: works if the server is open, or already knows this phone."
@@ -317,7 +322,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("invite_info"),
                 )
-                if (!step.info.hasInvite) ProbeInfo(step.probe)
+                if (!step.info.hasInvite && source == null) ProbeInfo(step.probe)
                 OutlinedTextField(
                     value = step.name,
                     onValueChange = model::rename,
@@ -330,7 +335,11 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp).testTag("add_progress"), strokeWidth = 2.dp)
                         Text(
-                            if (step.info.hasInvite) "  Pairing…" else "  Adding…",
+                            when {
+                                step.info.hasInvite -> "  Pairing…"
+                                source != null -> "  Installing…"
+                                else -> "  Adding…"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

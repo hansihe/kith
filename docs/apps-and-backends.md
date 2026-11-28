@@ -1,9 +1,10 @@
 # Proposal: apps, backends and app sources
 
-Status: backends for iroh apps are built (step 1 of the
-[order of work](#order-of-work)); signed apps and local bundles are a
-proposal. Where this disagrees with [design.md](design.md) or
-[protocol.md](protocol.md), those describe what exists today.
+Status: backends for iroh apps and signed apps from https are built
+(steps 1 and 2 of the [order of work](#order-of-work), see
+[What was built](#what-was-built)); local bundles are a proposal. Where
+this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
+those describe what exists today.
 
 Today an app is one iroh server: its pages are loaded from it at
 `http://<endpoint id>.alt` and talk only to it. This proposal splits that
@@ -188,8 +189,8 @@ kith-manifest-v1 <publisher key, z-base-32> <signature, base64url>
   CI after the build and served as is.
 - **`version`** must increase. Kith never accepts a version lower than or
   equal to the one it has.
-- **`files`** lists every file the app may serve, with its SHA-256. Paths
-  ending in `/` mean `index.html` in that directory.
+- **`files`** lists every file the app may serve, with its SHA-256. A
+  request for a path ending in `/` gets `index.html` in that directory.
 - **`fallback`** (optional): served for navigations (`Sec-Fetch-Mode:
   navigate`) to unlisted paths, for single-page apps with client-side
   routing. Other unlisted paths are 404.
@@ -264,6 +265,44 @@ origin is the key in both cases, so an app can move from being served by
 its iroh server to being a signed app (or back) and keep its origin and
 storage. How Kith offers that is left open.
 
+## What was built
+
+Steps 1 and 2. Where the details above left a choice, this is what the
+code does:
+
+- **The manifest** (`kith_proto::SignedManifest`): paths are absolute and
+  decoded (`/a b.txt`), without empty, `.` or `..` segments, `\`, `?`, `#`
+  or control characters; `/kith.manifest` is reserved. At most 20,000
+  files and 4 MiB of manifest; each file at most 256 MiB.
+- **Serving** (`tunnel_core::signed`): Kith also serves the manifest at
+  `/kith.manifest`, so a page can read its own version. Responses have
+  `X-Content-Type-Options: nosniff`; `If-None-Match` gets a 304. No range
+  requests yet. Navigations are recognized by `Sec-Fetch-Mode: navigate`
+  (or, without Fetch Metadata, an `Accept` with `text/html`).
+- **Updates** apply at the next top-level page load (`Sec-Fetch-Dest:
+  document`), not on a frame's or subresource's request. The same load
+  starts a background check when none started within the hour; the
+  version found applies at the load after. Files are stored by hash, so
+  an update fetches only changed ones; files neither the served nor the
+  staged version lists are deleted when a version is applied. The app
+  info dialog has "Check for updates".
+- **Sources**: `https://`, or `http://` on a loopback host (for testing:
+  `adb reverse` makes the computer's port the phone's). Requests send
+  `Cache-Control: no-cache` and follow redirects; TLS uses Mozilla's root
+  store (webpki-roots), not the system's, so user-installed CAs don't
+  count.
+- **On the phone**: files live in the tunnel's storage directory
+  (`no_backup/signed/<key>/`), so they aren't in backups; restoring the app
+  list on a new phone installs signed apps again from their source, and a
+  window's Try again does the same if that failed. Signed apps have no
+  status pill, connection sheet or "Connection" menu item.
+- **`kith sign`** defaults the version to the Unix time in seconds, so
+  every build is newer without keeping state. `kith socks --add` takes
+  signed apps' links too, so desktop Firefox can use them.
+- **Checks**: `cargo test -p tunnel-core --test signed`, and check 14 of
+  `desktop-check` and `device-check` (a signed page served from loopback,
+  with a backend).
+
 ## Alternatives considered
 
 - **One identity per backend, shared by apps through grants** (the app asks
@@ -295,10 +334,6 @@ storage. How Kith offers that is left open.
 
 ## Open questions
 
-- `window.kith.backends`: exact types, and an event for backends being
-  added or removed.
-- What the status pill and connection sheet show for a signed app, which
-  has no own server: probably nothing, with backends listed in the sheet.
 - Whether open-mode (dumbpipe) servers can be backends. Probably yes; they
   have no identity to derive.
 - Response headers from the manifest (`Content-Security-Policy` and
@@ -306,8 +341,9 @@ storage. How Kith offers that is left open.
 - Large apps: fetching files on first use instead of at install.
 - Publisher key loss and rotation: as for servers, a new key is a new
   origin.
-- When an update applies to a page that is already open, and whether a page
-  can ask for an update check.
+- Whether a page can ask for an update check, or learn that a new version
+  is waiting (it applies at the next page load).
+- Range requests, for media in signed apps.
 - `kith socks` on a desktop: the same hostnames, so the same client works
   there.
 

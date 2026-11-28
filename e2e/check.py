@@ -71,7 +71,9 @@ What each mode covers, and how to run the emulator: docs/testing.md.
 
 import argparse
 import base64
+import functools
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -81,6 +83,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -175,12 +178,17 @@ class Backend:
     transport: "paired" (`kith serve`) or "dumbpipe".
     socks: run `kith socks` with the links (desktop); without it, `links`
     are for the app to add.
+    signed_app: a directory to sign with `kith sign` and serve over http on
+    loopback, as a signed app with the other server as its backend (check
+    14); `page_links` and `page_hosts` then include it.
     """
 
-    def __init__(self, out, transport="paired", socks=False):
+    def __init__(self, out, transport="paired", socks=False, signed_app=None):
         self.out = out
         self.transport = transport
         self.socks = socks
+        self.signed_app = signed_app
+        self.signed_server = None
         self.procs = []
         # `kith serve` processes by name, so the UI check can stop and
         # restart them.
@@ -189,6 +197,13 @@ class Backend:
         self.socks_log = None
 
     def __enter__(self):
+        try:
+            return self.start()
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def start(self):
         self.app_port = free_port()
         self.app_log = self.out / "testapp.log"
         self.procs.append(subprocess.Popen(
@@ -210,6 +225,19 @@ class Backend:
         # pairing (a separate identity of the phone).
         self.backend_link = self.invite("other") if self.transport == "paired" else self.link_list[1]
         self.backend_host = f"{hosts[1].removesuffix('.alt')}.{hosts[0]}"
+        # Check 14: a signed app, with the other server as its backend
+        # (paired once more: another identity of the phone).
+        signed_links, backends = [], [(hosts[0], self.backend_link)]
+        if self.signed_app:
+            self.start_signed_app()
+            self.signed_backend_link = (self.invite("other") if self.transport == "paired"
+                                        else self.link_list[1])
+            self.signed_backend_host = f"{hosts[1].removesuffix('.alt')}.{self.signed_host}"
+            signed_links = [self.signed_link]
+            backends.append((self.signed_host, self.signed_backend_link))
+        signed_hosts = [self.signed_host] if self.signed_app else []
+        expected = hosts + signed_hosts + [self.backend_host] + (
+            [self.signed_backend_host] if self.signed_app else [])
         if self.socks:
             # A fresh phone identity, so pairing really happens every run.
             identity = self.out / "identity"
@@ -217,29 +245,36 @@ class Backend:
             self.socks_log = self.out / "socks.log"
             socks = subprocess.Popen(
                 ["kith", "socks", "--identity", str(identity),
-                 *[a for link in self.link_list for a in ("--add", link)],
-                 "--backend", hosts[0], self.backend_link],
+                 *[a for link in self.link_list + signed_links for a in ("--add", link)],
+                 *[a for app, link in backends for a in ("--backend", app, link)]],
                 env={**os.environ, "RUST_LOG": "info,tunnel_core=debug"},
                 stdout=subprocess.PIPE, stderr=open(self.socks_log, "w"), text=True)
             self.procs.append(socks)
-            self.proxy = json.loads(socks.stdout.readline())
-            if self.proxy["hosts"][:2] != hosts:
-                raise RuntimeError(f"kith socks serves {self.proxy['hosts']}, servers say {hosts}")
-            if self.proxy["hosts"][2] != self.backend_host:
-                raise RuntimeError(f"backend host {self.proxy['hosts'][2]}, expected {self.backend_host}")
+            line = socks.stdout.readline()
+            if not line:
+                raise RuntimeError(f"kith socks didn't start (see {self.socks_log})")
+            self.proxy = json.loads(line)
+            if self.proxy["hosts"] != expected:
+                raise RuntimeError(f"kith socks serves {self.proxy['hosts']}, expected {expected}")
             print(f"test app on 127.0.0.1:{self.app_port}, SOCKS5 on 127.0.0.1:{self.proxy['port']}, via {via}")
         else:
             # The phone pairs itself, from the identity it keeps.
             print(f"test app on 127.0.0.1:{self.app_port}, no proxy here (in-app), via {via}")
         self.app_host, self.other_host = hosts
         self.host_list = hosts
+        # What the page checks add: the servers' links, and the signed app's.
+        self.page_links = " ".join(self.link_list + signed_links)
+        self.page_hosts = hosts + signed_hosts
         # Every host the browser may reach: the allowlist, and check 10c's
         # targets.
-        self.all_hosts = hosts + [self.backend_host]
+        self.all_hosts = expected
         self.hosts = ",".join(self.all_hosts)
         self.page_url = f"http://{self.app_host}/?other={self.other_host}&backend={self.backend_host}"
+        if self.signed_app:
+            self.signed_page_url = (f"http://{self.signed_host}/?backend={self.signed_backend_host}"
+                                    f"&other={self.app_host}")
         # For the debug test browser's `backend` extra.
-        self.backend_extra = f"{self.app_host} {self.backend_link}"
+        self.backend_extra = " ".join(a for pair in backends for a in pair)
         # Check 10c: a page outside .alt (the test app's loopback address)
         # sending requests to both apps.
         self.xapp_page_url = f"http://127.0.0.1:{self.app_port}/xapp-page?targets={self.hosts}"
@@ -263,6 +298,36 @@ class Backend:
     def __exit__(self, *exc):
         for p in self.procs:
             p.terminate()
+        if self.signed_server:
+            self.signed_server.shutdown()
+
+    def start_signed_app(self):
+        """Copies the signed test app, signs it with a fresh publisher key
+        (a new origin every run) and serves it over http on loopback."""
+        src = self.out / "signed-app"
+        shutil.rmtree(src, ignore_errors=True)
+        shutil.copytree(self.signed_app, src)
+        # From the Nix store: read-only, and kith sign writes kith.manifest.
+        for path in [src, *src.rglob("*")]:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        key = self.out / "signed.key"
+        key.unlink(missing_ok=True)
+        self.signed_port = free_port()
+        signed = json.loads(subprocess.run(
+            ["kith", "sign", str(src), "--key", str(key), "--fallback", "/index.html",
+             "--src", f"http://127.0.0.1:{self.signed_port}/"],
+            check=True, capture_output=True, text=True).stdout)
+        self.signed_link, self.signed_host = signed["link"], signed["host"]
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        self.signed_server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", self.signed_port), functools.partial(Quiet, directory=str(src)))
+        threading.Thread(target=self.signed_server.serve_forever, daemon=True).start()
+        print(f"signed app: {signed['files']} files, version {signed['version']},"
+              f" served on 127.0.0.1:{self.signed_port}")
 
     def start_kith_server(self, name, timeout=30):
         """Starts `kith serve` in front of the test app with a fresh state
@@ -417,7 +482,7 @@ def run_desktop(args, out):
             time.sleep(0.5)
         raise RuntimeError("page never reported results (see checks.png)")
 
-    with Backend(out, transport=args.transport, socks=True) as backend:
+    with Backend(out, transport=args.transport, socks=True, signed_app=args.signed_app) as backend:
         xpi = build_xpi(args.extension, backend.proxy, out)
 
         opts = Options()
@@ -459,6 +524,13 @@ def run_desktop(args, out):
             # 10c. A page outside .alt can't reach the apps.
             driver.get(backend.xapp_page_url)
             checks += wait_for_results(driver, prompts)["checks"]
+
+            # 14. A signed app, served by `kith socks` from verified files.
+            driver.get(backend.signed_page_url)
+            try:
+                checks += wait_for_results(driver, prompts)["checks"]
+            finally:
+                driver.save_screenshot(str(out / "signed.png"))
 
             # 9. Hosts outside *.alt go direct.
             driver.get(f"http://127.0.0.1:{backend.app_port}/whoami")
@@ -549,15 +621,17 @@ def run_device(args, out):
     # with a fresh identity.
     dev.adb("shell", "pm", "clear", PACKAGE)
 
-    with Backend(out, transport=args.transport) as backend:
+    with Backend(out, transport=args.transport, signed_app=args.signed_app) as backend:
         dev.adb("reverse", f"tcp:{backend.app_port}", f"tcp:{backend.app_port}")
+        # The signed app's source, at the same address on the phone.
+        dev.adb("reverse", f"tcp:{backend.signed_port}", f"tcp:{backend.signed_port}")
         checks, prompts, stats, info = [], [], {"times": []}, {}
         try:
             # Main run: the page checks.
             print(f"device: {model}; running page checks…")
             # Every launch is a new process, so the app adds the links each
             # time; after the first, pairing finds the phone already allowed.
-            dev.launch(url=backend.page_url, add=backend.links, backend=backend.backend_extra)
+            dev.launch(url=backend.page_url, add=backend.page_links, backend=backend.backend_extra)
             ready = wait_for_tunnel(dev, backend, checks)
             if ready:
                 info["tunnel_ready"] = ready
@@ -593,8 +667,22 @@ def run_device(args, out):
             else:
                 checks.append(check("page checks", False, "page never reported results"))
 
+            # 14. A signed app, served by the in-app tunnel from verified
+            # files (installed by the first launch, loaded from storage
+            # now). It reports through its backend.
+            dev.launch(url=backend.signed_page_url, add=backend.page_links, backend=backend.backend_extra)
+            deadline = time.time() + 90
+            signed = None
+            while time.time() < deadline and not signed:
+                latest = backend.latest_results()
+                signed = latest if latest and latest["url"] == backend.signed_page_url else None
+                time.sleep(1)
+            checks += signed["checks"] if signed else [check("14 signed app", False,
+                                                             "page never reported results")]
+            dev.save_log("signed-app")
+
             # 10c. A page outside .alt can't reach the apps.
-            dev.launch(url=backend.xapp_page_url, add=backend.links, backend=backend.backend_extra)
+            dev.launch(url=backend.xapp_page_url, add=backend.page_links, backend=backend.backend_extra)
             deadline = time.time() + 90
             xapp = None
             while time.time() < deadline and not xapp:
@@ -684,9 +772,9 @@ def wait_for_tunnel(dev, backend, checks, timeout=90):
                             m.group(1) if m else f"no TUNNEL_READY within {timeout} s"))
         return None
     hosts = m.group(3).split(",")
-    if hosts != backend.host_list:
+    if hosts != backend.page_hosts:
         checks.append(check("3 in-app tunnel ready", False,
-                            f"app reports hosts {hosts}, servers say {backend.host_list}"))
+                            f"app reports hosts {hosts}, expected {backend.page_hosts}"))
         return None
     return m.group(1)
 
@@ -2269,6 +2357,8 @@ def main():
     common.add_argument("--out", type=Path, default=Path("e2e/out"))
     common.add_argument("--timeout", type=float, default=240, help="seconds to wait for page results")
     common.add_argument("--no-internet", action="store_true", help="skip the example.com direct check")
+    common.add_argument("--signed-app", type=Path, default=Path(__file__).parent / "signed-app",
+                        help="the signed test app's files (check 14)")
     common.add_argument("--open", dest="transport", action="store_const", const="dumbpipe",
                         default="paired",
                         help="put `dumbpipe listen-tcp` endpoints in front of the test app and add"

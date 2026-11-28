@@ -63,7 +63,7 @@ class TestBrowserActivity : Activity() {
     }
 
     private suspend fun start(launch: LaunchConfig) {
-        val hosts = addLinks(launch.links, launch.backend) ?: return
+        val hosts = addLinks(launch.links, launch.backends) ?: return
         // Fail-closed test: load straight away.
         if (!launch.skipConfig) {
             withTimeoutOrNull(60.seconds) { Engine.awaitHosts(hosts) }
@@ -73,16 +73,16 @@ class TestBrowserActivity : Activity() {
     }
 
     /**
-     * Adds [links] (and [backend]) to the in-app tunnel; returns every host
+     * Adds [links] (and [backends]) to the in-app tunnel; returns every host
      * added, or null if the tunnel isn't running.
      */
-    private suspend fun addLinks(links: List<String>, backend: Pair<String, String>?): List<String>? = try {
+    private suspend fun addLinks(links: List<String>, backends: List<Pair<String, String>>): List<String>? = try {
         val added = addUnsaved(links)
-        val backendHost = backend?.let { (app, link) -> addUnsavedBackend(app, link) }
+        val backendHosts = backends.mapNotNull { (app, link) -> addUnsavedBackend(app, link) }
         val proxy = Kith.tunnel().proxyConfig()
         Log.i(TAG, "TUNNEL_READY port=${proxy.port} hosts=[${added.joinToString(",")}]")
-        backendHost?.let { Log.i(TAG, "BACKEND_READY host=$it") }
-        added + listOfNotNull(backendHost)
+        for (host in backendHosts) Log.i(TAG, "BACKEND_READY host=$host")
+        added + backendHosts
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

@@ -143,6 +143,7 @@
           text = ''
             exec ${checkPython}/bin/python3 -I ${./e2e/check.py} desktop \
               --extension ${./extension} \
+              --signed-app ${./e2e/signed-app} \
               --firefox "''${FIREFOX:-${firefoxBin}}" \
               "$@"
           '';
@@ -156,7 +157,9 @@
             androidSdk
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} device "$@"
+            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} device \
+              --signed-app ${./e2e/signed-app} \
+              "$@"
           '';
         };
         # `nix run .#emulator`: boots the AVD in .emulator/ (e2e/emulator.sh).

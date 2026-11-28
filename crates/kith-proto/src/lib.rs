@@ -18,11 +18,14 @@
 //! sides can add fields without a new ALPN.
 //!
 //! Adding an app is a link, [`AddLink`]: `kith://add?ticket=<ticket>&invite=<token>`.
+//! A signed app ([`SignedManifest`]) is added with an [`AppLink`]:
+//! `kith://add?app=<publisher key>&src=<https base URL>`.
 
 mod client;
 mod frame;
 mod key;
 mod link;
+mod manifest;
 mod messages;
 mod token;
 
@@ -32,7 +35,11 @@ pub use client::{
 };
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
 pub use key::{derive_backend_key, derive_client_key};
-pub use link::{AddLink, LinkParseError};
+pub use link::{AddLink, AppLink, Link, LinkParseError};
+pub use manifest::{
+    FileEntry, MANIFEST_FILE, MANIFEST_TAG, MAX_FILES, MAX_MANIFEST_LEN, Manifest, ManifestError,
+    Resolved, SIGNING_CONTEXT, SignedManifest,
+};
 pub use messages::{PROTOCOL_VERSION, PairError, PairRequest, PairResponse, StreamHeader, Welcome};
 pub use token::{InviteToken, TokenParseError};
 

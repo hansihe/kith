@@ -43,6 +43,10 @@ authenticates both ends, so there is no TLS inside: the browser speaks plain
   top-level domain as a public suffix, so each `<id>.alt` is its own site.
   With `<id>.kith.alt`, every app would share the site `kith.alt`: apps could
   set each other's cookies and SameSite would stop separating them.
+- **Or a signed app**: static files signed by a publisher key, at
+  `http://<publisher key>.alt`. The phone fetches them from an https host,
+  verifies them and serves them itself (see
+  [apps-and-backends.md](apps-and-backends.md#signed-apps)).
 - **One app per endpoint.** The subdomain level is for an app's backends
   (`<backend id>.<app id>.alt`, see
   [apps-and-backends.md](apps-and-backends.md)), not for several apps under
@@ -120,7 +124,9 @@ with every server again.
 SOCKS5 server on 127.0.0.1 that accepts only `CONNECT` to a domain name,
 with a random username and password that only the extension knows, and an
 `IrohConnector` that maps `<id>.alt` to an endpoint id. Only hosts that were
-added are dialled.
+added are dialled. In front of it, `AppRouter` answers a signed app's
+`<key>.alt` from `SignedApps`, a small HTTP server over the files on the
+phone, and sends everything else (its backends too) to iroh.
 
 ### Connection state
 

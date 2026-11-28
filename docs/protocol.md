@@ -99,11 +99,36 @@ kith://add?ticket=<endpoint ticket>[&invite=<token>]
 Without an invite, the phone offers `kith/0` and `DUMBPIPEV0` in one
 connection attempt and remembers which the server picked.
 
+A signed app's link names its publisher key and where its files are:
+
+```
+kith://add?app=<publisher key, z-base-32 (or hex)>&src=<base URL, percent-encoded>
+```
+
+`src` is an `https://` URL (or `http://` on a loopback host), without
+query or fragment; a missing trailing `/` is added. The manifest is
+`<src>kith.manifest`.
+
+## Signed app manifests
+
+`kith.manifest` is one header line, then a JSON body:
+
+```
+kith-manifest-v1 <publisher key, z-base-32> <signature, base64url without padding>
+{"version": 42, "fallback": "/index.html", "files": {"/index.html": {"sha256": "<hex>"}}}
+```
+
+The signature is Ed25519 (strict verification) by the publisher key over
+`"kith-manifest-v1\0" || body`, the body being every byte after the first
+`\n`. Unknown JSON fields are ignored. See
+[apps-and-backends.md](apps-and-backends.md#the-manifest) for the rules.
+
 ## Hostnames
 
 An app's host is `<endpoint id in z-base-32>.alt` (52 characters, then
 `.alt`). The endpoint id is the server's public key, so the host, and with
-it the browser origin, is derived from the server's secret key.
+it the browser origin, is derived from the server's secret key. A signed
+app's host is its publisher key's, the same way.
 
 A server that an app's pages use as a backend is at
 `<backend id>.<app id>.alt`: another origin, the same site. The same server

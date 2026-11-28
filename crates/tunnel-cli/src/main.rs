@@ -1,4 +1,5 @@
 mod serve;
+mod sign;
 
 use std::fs;
 use std::io::{self, Write};
@@ -14,8 +15,10 @@ use kith_server::{DEFAULT_INVITE_EXPIRY, InviteOptions, LinkStyle, QrStyle};
 use tracing::{info, warn};
 use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
-use tunnel_core::kith_proto::AddLink;
-use tunnel_core::{Credentials, IrohConnector, SocksServer, TargetId, id_from_host};
+use tunnel_core::kith_proto::{AddLink, Link};
+use tunnel_core::{
+    AppRouter, Credentials, IrohConnector, SignedApps, SocksServer, TargetId, id_from_host,
+};
 
 #[derive(Parser)]
 #[command(name = "kith", about = "Kith tunnel tools")]
@@ -38,10 +41,11 @@ enum Command {
         /// Add an app from a `kith://add?...` link (pairs first if it has an
         /// invite), or a bare ticket, endpoint id or `<id>.alt` hostname
         /// (the server picks paired or open mode, e.g. for `dumbpipe
-        /// listen-tcp`). Repeatable; hostnames are printed in argument
-        /// order.
-        #[arg(long, required_unless_present = "backend", value_parser = parse_link)]
-        add: Vec<AddLink>,
+        /// listen-tcp`), or a signed app's `kith://add?app=...&src=...`
+        /// link (its files are fetched, verified and served here).
+        /// Repeatable; hostnames are printed in argument order.
+        #[arg(long, required_unless_present = "backend", value_parser = parse_any_link)]
+        add: Vec<Link>,
         /// Add the server behind LINK (as for --add) as a backend of the
         /// app APP (its endpoint id or `<id>.alt` hostname), reached at
         /// `<backend id>.<app id>.alt` with this phone's identity for that
@@ -55,10 +59,43 @@ enum Command {
         identity: Option<PathBuf>,
         /// Directory (created if missing) where the proxy keeps the direct
         /// addresses it last reached each server on, so the first
-        /// connection after a restart can skip the relay. Like the app's
-        /// storage; without it they are only kept in memory.
+        /// connection after a restart can skip the relay, and signed apps'
+        /// files. Like the app's storage; without it addresses are only
+        /// kept in memory, and signed apps in a temporary directory.
         #[arg(long)]
         data_dir: Option<PathBuf>,
+    },
+    /// Sign a built web app: hash every file under DIR and write
+    /// DIR/kith.manifest, signed with the publisher key. Upload the files
+    /// first and kith.manifest last.
+    ///
+    /// Prints one JSON line with the app's id, hostname and version (and
+    /// its add link, with --src) on stdout.
+    Sign {
+        /// The build output: every file under it is part of the app.
+        dir: PathBuf,
+        /// File with the publisher's secret key (hex), created if missing.
+        /// The key is the app's identity and origin: keep it secret and
+        /// back it up.
+        #[arg(long)]
+        key: PathBuf,
+        /// Version number; must be higher than the last release's.
+        /// Default: the current Unix time in seconds.
+        #[arg(long)]
+        version: Option<u64>,
+        /// File served for page loads of paths that aren't files, for
+        /// client-side routing, e.g. /index.html.
+        #[arg(long)]
+        fallback: Option<String>,
+        /// The https URL the files will be served from, to print the add
+        /// link.
+        #[arg(long)]
+        src: Option<String>,
+    },
+    /// Signed apps' manifests.
+    Manifest {
+        #[command(subcommand)]
+        command: ManifestCommand,
     },
     /// Serve a local TCP app in paired mode: only phones that redeemed an
     /// invite get in.
@@ -66,6 +103,18 @@ enum Command {
     /// Prints one JSON line with the server's id and hostname on stdout;
     /// logs (and the invite of --invite) go to stderr.
     Serve(Serve),
+}
+
+#[derive(Subcommand)]
+enum ManifestCommand {
+    /// Verify a kith.manifest and print what it says: a file, a directory
+    /// with one, or a source's base URL.
+    Show {
+        source: String,
+        /// List every file and its hash.
+        #[arg(long)]
+        files: bool,
+    },
 }
 
 #[derive(Args)]
@@ -197,6 +246,13 @@ fn parse_link(s: &str) -> Result<AddLink, String> {
     }
 }
 
+fn parse_any_link(s: &str) -> Result<Link, String> {
+    match Link::from_str(s) {
+        Ok(link) => Ok(link),
+        Err(_) => parse_link(s).map(Link::Server),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -233,6 +289,22 @@ async fn main() -> anyhow::Result<()> {
                 .collect::<anyhow::Result<Vec<_>>>()?;
             socks(listen, add, backends, IrohOptions { identity, data_dir }).await
         }
+        Command::Sign {
+            dir,
+            key,
+            version,
+            fallback,
+            src,
+        } => sign::sign(sign::Sign {
+            dir,
+            key,
+            version,
+            fallback,
+            src,
+        }),
+        Command::Manifest {
+            command: ManifestCommand::Show { source, files },
+        } => sign::show(&source, files).await,
         Command::Serve(Serve {
             command: None,
             upstream: Some(upstream),
@@ -270,12 +342,16 @@ struct IrohOptions {
 
 async fn socks(
     listen: SocketAddr,
-    links: Vec<AddLink>,
+    links: Vec<Link>,
     backends: Vec<(EndpointId, AddLink)>,
     options: IrohOptions,
 ) -> anyhow::Result<()> {
     let pairs = links
         .iter()
+        .filter_map(|l| match l {
+            Link::Server(l) => Some(l),
+            Link::App(_) => None,
+        })
         .chain(backends.iter().map(|(_, l)| l))
         .any(|l| l.invite.is_some());
     let master = match &options.identity {
@@ -298,14 +374,38 @@ async fn socks(
             .with_context(|| format!("data dir {}", dir.display()))?;
     }
     let connector = Arc::new(connector);
+    let (signed_dir, _temp) = match &options.data_dir {
+        Some(dir) => (dir.join("signed"), None),
+        None => {
+            let temp = TempDir::new()?;
+            (temp.0.clone(), Some(temp))
+        }
+    };
+    let signed = Arc::new(
+        SignedApps::new(&signed_dir).with_context(|| format!("{}", signed_dir.display()))?,
+    );
     let mut hosts = Vec::new();
     for link in links {
-        let id = link.addr().id;
-        let host = connector
-            .add_link(&link)
-            .await
-            .with_context(|| format!("adding {}", id.fmt_short()))?;
-        info!(%host, me = %connector.client_id(id), "app added");
+        let host = match link {
+            Link::Server(link) => {
+                let id = link.addr().id;
+                let host = connector
+                    .add_link(&link)
+                    .await
+                    .with_context(|| format!("adding {}", id.fmt_short()))?;
+                info!(%host, me = %connector.client_id(id), "app added");
+                host
+            }
+            Link::App(link) => {
+                let host = signed
+                    .add(&link)
+                    .await
+                    .with_context(|| format!("adding signed app {}", link.publisher.fmt_short()))?;
+                let version = signed.info(link.publisher).map(|i| i.version);
+                info!(%host, ?version, src = %link.src, "signed app added");
+                host
+            }
+        };
         hosts.push(host);
     }
     for (app, link) in backends {
@@ -318,7 +418,11 @@ async fn socks(
         hosts.push(host);
     }
     let creds = Credentials::random();
-    let server = SocksServer::bind(listen, Some(creds.clone()), connector.clone())
+    let router = Arc::new(AppRouter {
+        iroh: connector.clone(),
+        signed,
+    });
+    let server = SocksServer::bind(listen, Some(creds.clone()), router)
         .await
         .with_context(|| format!("binding {listen}"))?;
     let addr = server.local_addr()?;
@@ -341,6 +445,23 @@ async fn socks(
     }
     connector.close().await;
     Ok(())
+}
+
+/// A directory removed again on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("kith-socks-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
 }
 
 /// Reads the master secret from `path` (64 hex characters, or 32 raw
