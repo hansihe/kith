@@ -3,18 +3,45 @@
 | What | Command | Time (roughly) |
 |---|---|---|
 | Rust tests, lints | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | a few minutes on a cold build |
+| Extension unit tests | `node --test extension-test/*.test.js` | a second |
+| App unit tests (JVM) | `cd android && ./gradlew testDebugUnitTest` | seconds, after the app's build |
 | Browser checks in desktop Firefox | `nix run .#desktop-check` | under a minute |
 | Browser checks in the app | `nix run .#device-check` | under a minute per suite |
-| The app's own screens | `nix run .#device-check -- --ui` | about 6 minutes |
+| The app's own screens | `nix run .#device-check -- --ui` | about 12 minutes, plus the build |
 | Connection status under network trouble | `nix run .#device-check -- --network` | several minutes |
 | Reproducible APK | `nix develop .#android -c scripts/check-reproducible.sh` | two release builds |
 | Licence notices up to date | `nix develop .#licenses -c scripts/update-licenses.sh`, then `git status` | a few minutes |
 
-CI runs the Rust checks, `desktop-check`, a release build and the licence
+While working, `e2e/run.sh` runs the end-to-end checks without the Nix
+build ([below](#a-quicker-loop-e2erunsh)).
+
+CI runs the Rust checks, the extension's and the app's unit tests, `desktop-check`, a release build and the licence
 check on every push and pull request, and on pushes to `main` a second build
 to compare the release build with
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
 The device checks need a phone or the emulator, so they run by hand.
+
+## Extension unit tests
+
+[`extension-test/`](../extension-test) runs
+[`extension/background.js`](../extension/background.js) under Node's own
+test runner, against a fake `browser`: which requests to `.alt` hosts the
+cross-app rule lets out, that both checks fail closed, the wait for the
+app's config, `window.kith`'s registrations and views, and
+`kith.addBackend`'s requests. No dependencies; `nix flake check` runs them
+too (`checks.extension`). They live outside `extension/`, which ships in
+the app as it is.
+
+## App unit tests
+
+[`android/app/src/test`](../android/app/src/test) has JVM tests (JUnit 4)
+of the app's logic that doesn't need Android: where a link off an app's
+origin goes (`Leave`), manifest checks (URLs on the app's origin, names,
+colours, icons), the saved app list's format, and how the list shows a
+signed app's updates. Android's classes are stubs there that do nothing
+(`unitTests.isReturnDefaultValues`), so code under test takes strings and
+org.json (the real one, a test dependency) rather than `Uri` or `Context`.
+Screens and the activities aren't covered yet ([review.md](review.md#test-suite)).
 
 ## End-to-end checks
 
@@ -54,6 +81,20 @@ the host and the device need internet.
 
 On a device, two more: the built-in extension is installed, and it set the
 prefs through its experiment API.
+
+### A quicker loop: `e2e/run.sh`
+
+The flake's `desktop-check` and `device-check` build `kith` and the test
+app in Nix, from scratch whenever a crate changes: minutes, plus the
+workspace's tests. While working on a change, run the same checks with
+binaries from cargo's incremental build instead (seconds to rebuild):
+
+```sh
+nix develop -c e2e/run.sh desktop
+nix develop -c e2e/run.sh device --ui     # after ./gradlew installDebug
+```
+
+It takes the same options as below.
 
 ### desktop-check
 

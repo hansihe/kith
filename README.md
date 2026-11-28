@@ -206,6 +206,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 |---|---|
 | [`android/`](android) | The Android app (Kotlin, Compose, GeckoView 158). Gradle builds the Rust library, generates its bindings and bundles `extension/`. |
 | [`extension/`](extension) | The built-in WebExtension: proxies `*.alt` (failing closed until configured), refuses cross-app requests, provides `window.kith`, sets Gecko prefs. |
+| [`extension-test/`](extension-test) | The extension's unit tests (Node's test runner). |
 | [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing, signed manifests. |
 | [`crates/kith-server`](crates/kith-server) | Server SDK: allowed phones and invites, axum integration, `proxy_to_tcp`, QR codes. |
 | [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy, the iroh connector with per-server connection state, and the signed apps' store, updates and file server. |

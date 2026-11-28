@@ -92,6 +92,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // JVM unit tests (src/test): Android's classes are stubs there, and
+    // with this their methods do nothing instead of throwing (Log, say).
+    // Code under test takes plain values (strings, org.json) instead.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -109,6 +116,10 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.work.runtime)
+
+    testImplementation(libs.junit)
+    // The real org.json: Android's is a stub on the JVM.
+    testImplementation(libs.json)
 }
 
 /**

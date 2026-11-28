@@ -105,6 +105,11 @@ jobs:
         id: build
         working-directory: android
         run: nix develop .#android -c ./gradlew assembleRelease
+      # JVM unit tests (app/src/test). AGP makes them for the debug variant
+      # only; the Rust library is one build for all variants, already done.
+      - name: Unit tests
+        working-directory: android
+        run: nix develop .#android -c ./gradlew testDebugUnitTest
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kith-unsigned-apk

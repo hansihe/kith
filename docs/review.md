@@ -139,3 +139,42 @@ empty (anything deferred moves to [roadmap.md](roadmap.md)).
 - [ ] Inherent limits worth stating: a compromised host can serve a stale
   version on first install; manifests don't expire (freeze); a version of
   `u64::MAX` ends updates.
+
+## Test suite
+
+The Rust crates have conventional unit and integration tests. Everything
+else is tested only end to end: the Kotlin app (no `test` or `androidTest`
+sources) and the extension go through `e2e/check.py`, one script that
+drives the device with `adb input` and `uiautomator dump` (about a second
+per look at the screen), reads logcat markers as its oracle, can't run a
+part of itself, and isn't run in CI. A UI run takes about 16 minutes: 4
+for the Nix build (release, plus the whole workspace's tests again), 12 on
+the device. The aim: logic tested in seconds where it lives, and the
+device suite kept for what needs a device.
+
+1. Quick wins
+   - [x] A quick local loop: `e2e/run.sh` runs the checks with `kith` and
+     the test app from cargo's incremental build (the flake apps stay as
+     CI's, whose `nix flake check` relies on the package's test phase).
+   - [x] Extension unit tests with `node:test` (no dependencies):
+     `crossAppRefusal` and the proxy decisions, as a table
+     (`extension-test/`, in `nix flake check`).
+   - [x] Kotlin JVM unit tests for pure logic: update status
+     (`failing`/`listText`), leave rules (now `Leave.kt`), manifests,
+     saved-app parsing (`AppStore.decode`/`encode`); in CI.
+   - [ ] A seam in front of the `Kith` singleton so `HomeModel` (the add
+     flow) can be tested. Link parsing is Rust's (`inspectLink`), tested
+     there.
+2. The device suite
+   - [ ] `check.py` as pytest: sections as test modules, servers, device
+     and added apps as fixtures; `-k` to pick, `--durations`, JUnit XML.
+   - [ ] A faster driver (uiautomator2: on-device server, waits on the
+     device) instead of polling `uiautomator dump`.
+   - [ ] Fewer logcat markers as the oracle: results from the test app's
+     reports or debug hooks; logcat for diagnosis.
+3. Screens and CI
+   - [ ] Compose screen tests on the JVM (Robolectric): add sheet, App
+     info, the leave prompt, the arming delay; screenshot tests
+     (Roborazzi) for layout.
+   - [ ] An emulator job in CI (Linux, KVM): a smoke subset on pull
+     requests, the full suite nightly.

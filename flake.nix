@@ -207,6 +207,24 @@
         };
 
         checks.kith = kith;
+        # The extension's unit tests (Node's own runner, no dependencies).
+        checks.extension =
+          pkgs.runCommand "extension-tests"
+            {
+              nativeBuildInputs = [ pkgs.nodejs ];
+              src = lib.fileset.toSource {
+                root = ./.;
+                fileset = lib.fileset.unions [
+                  ./extension
+                  ./extension-test
+                ];
+              };
+            }
+            ''
+              cd "$src"
+              node --test extension-test/*.test.js
+              touch "$out"
+            '';
 
         devShells = {
           default = pkgs.mkShell (
@@ -219,6 +237,7 @@
                 pkgs.dumbpipe
                 checkPython
                 pkgs.curl
+                pkgs.nodejs
                 pkgs.websocat
                 pkgs.nixfmt
               ];
