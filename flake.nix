@@ -128,10 +128,38 @@
           SPDX_LICENSE_TEXTS = "${pkgs.spdx-license-list-data.text}/text";
         };
 
-        checkPython = pkgs.python3.withPackages (ps: [ ps.selenium ]);
+        # The device UI checks' driver, not in nixpkgs: its wheel, which
+        # carries the server it pushes to the device (u2.jar).
+        uiautomator2 =
+          ps:
+          ps.buildPythonPackage rec {
+            pname = "uiautomator2";
+            version = "3.7.1";
+            format = "wheel";
+            src = ps.fetchPypi {
+              inherit pname version format;
+              dist = "py3";
+              python = "py3";
+              hash = "sha256-VczBb3xS0wNdvBThQAUk52UQ3DU/n8Sgv6hb9YxRzGc=";
+            };
+            dependencies = with ps; [
+              adbutils
+              click
+              lxml
+              pillow
+              requests
+              retry2
+            ];
+            pythonImportsCheck = [ "uiautomator2" ];
+          };
+        checkPython = pkgs.python3.withPackages (ps: [
+          ps.selenium
+          ps.pytest
+          (uiautomator2 ps)
+        ]);
 
-        # Check runner (e2e/check.py): the test app and SOCKS proxy run
-        # here; the browser is desktop Firefox or the app on a USB device.
+        # Check runner (e2e/check.py, pytest): the test app and SOCKS proxy
+        # run here; the browser is desktop Firefox or the app on a device.
         # dumbpipe is the iroh server for `--open` runs.
         desktopCheck = pkgs.writeShellApplication {
           name = "desktop-check";
@@ -141,7 +169,7 @@
             pkgs.geckodriver
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} desktop \
+            exec ${checkPython}/bin/python3 -I ${./e2e}/check.py desktop \
               --extension ${./extension} \
               --signed-app ${./e2e/signed-app} \
               --firefox "''${FIREFOX:-${firefoxBin}}" \
@@ -157,7 +185,7 @@
             androidSdk
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} device \
+            exec ${checkPython}/bin/python3 -I ${./e2e}/check.py device \
               --signed-app ${./e2e/signed-app} \
               "$@"
           '';

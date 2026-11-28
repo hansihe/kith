@@ -166,10 +166,13 @@ device suite kept for what needs a device.
      flow) can be tested. Link parsing is Rust's (`inspectLink`), tested
      there.
 2. The device suite
-   - [ ] `check.py` as pytest: sections as test modules, servers, device
-     and added apps as fixtures; `-k` to pick, `--durations`, JUnit XML.
-   - [ ] A faster driver (uiautomator2: on-device server, waits on the
-     device) instead of polling `uiautomator dump`.
+   - [x] `check.py` as pytest: a module per mode, a test per section,
+     servers, device and added apps as fixtures, steps as subtests; `-k`
+     to pick, `--durations`, JUnit XML (`e2e/test_*.py`, `kith_e2e.py`;
+     `check.py` maps the old modes onto them).
+   - [x] A faster driver: uiautomator2's on-device server for looking at
+     the screen instead of `uiautomator dump`. The UI run went from about
+     12 minutes to about 5.
    - [ ] Fewer logcat markers as the oracle: results from the test app's
      reports or debug hooks; logcat for diagnosis.
 3. Screens and CI

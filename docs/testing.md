@@ -7,7 +7,7 @@
 | App unit tests (JVM) | `cd android && ./gradlew testDebugUnitTest` | seconds, after the app's build |
 | Browser checks in desktop Firefox | `nix run .#desktop-check` | under a minute |
 | Browser checks in the app | `nix run .#device-check` | under a minute per suite |
-| The app's own screens | `nix run .#device-check -- --ui` | about 12 minutes, plus the build |
+| The app's own screens | `nix run .#device-check -- --ui` | about 5 minutes, plus the build |
 | Connection status under network trouble | `nix run .#device-check -- --network` | several minutes |
 | Reproducible APK | `nix develop .#android -c scripts/check-reproducible.sh` | two release builds |
 | Licence notices up to date | `nix develop .#licenses -c scripts/update-licenses.sh`, then `git status` | a few minutes |
@@ -45,8 +45,9 @@ Screens and the activities aren't covered yet ([review.md](review.md#test-suite)
 
 ## End-to-end checks
 
-[`e2e/check.py`](../e2e/check.py) runs through the flake, so every tool is
-pinned. It starts the test app ([`crates/testapp`](../crates/testapp)) on
+The end-to-end checks are pytest modules in [`e2e/`](../e2e), one per
+mode, run by [`e2e/check.py`](../e2e/check.py) through the flake so every
+tool is pinned. Each starts the test app ([`crates/testapp`](../crates/testapp)) on
 the host with two servers in front of it, one per origin, so the browser
 sees two apps (`app` and `other`):
 
@@ -58,6 +59,24 @@ sees two apps (`app` and `other`):
 A Gecko browser routes `*.alt` through the tunnel and loads the check page,
 and the runner collects the results. The links are short (relay only), so
 the host and the device need internet.
+
+Each test is a section of a mode (a page, or a part of the app such as its
+dialogs), and records steps: each is printed as it happens and reported as
+a subtest, and the test fails if one does but carries on to its next step.
+An exception ends just that test; on a device the screen and logcat are
+saved as `failure-<test>.*`. Everything after the mode is passed to pytest:
+
+```sh
+nix run .#device-check -- --ui -k dialogs            # one section
+nix run .#device-check -- --ui -k "not lifecycle"    # all but one
+nix run .#device-check -- --ui --collect-only -q     # the sections
+nix run .#device-check -- --ui -x --junitxml out.xml # stop at a failure; a report
+```
+
+The UI sections leave the apps as they found them, and the ones that need
+both apps add them if an earlier section didn't. Timings and connect
+times go to `info.json` in the mode's output directory, beside the
+screenshots and logs.
 
 ### The page checks
 
@@ -94,7 +113,7 @@ nix develop -c e2e/run.sh desktop
 nix develop -c e2e/run.sh device --ui     # after ./gradlew installDebug
 ```
 
-It takes the same options as below.
+It takes the same options as below, `-k` included.
 
 ### desktop-check
 
@@ -107,8 +126,8 @@ nix run .#desktop-check -- --pref name=value     # override a pref
 
 Desktop Firefox (geckodriver) with the real extension, loaded as a
 temporary add-on with the proxy settings baked in, and `kith socks` on the
-host as the proxy. The runner sets the prefs the app would set. Results and
-logs go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
+host as the proxy. The runner sets the prefs the app would set. Logs, a
+screenshot and `info.json` go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
 
 ### device-check
 
@@ -133,7 +152,7 @@ test app's port is reversed over adb, for check 9. Output goes to
 
 - **Default:** the page checks in a debug-only test browser activity, with
   the links passed as intent extras.
-- **`--ui`** drives the app through its own screens with uiautomator: About
+- **`--ui`** drives the app through its own screens: About
   and the licence notices; adding apps by paste and by `kith://add` link;
   the page checks in an app window; a restart that reopens the saved app
   without a new invite; every web dialog and a file upload; the window
@@ -159,6 +178,14 @@ test app's port is reversed over adb, for check 9. Output goes to
   force-stopped (the next connection must be direct, from remembered
   addresses), and the phone removed from a server. It changes the device's
   network settings and restores them at the end, also on failure.
+
+The UI and network modes look at the screen through
+[uiautomator2](https://github.com/openatx/uiautomator2), which pushes a
+small server to the device (`/data/local/tmp/u2.jar`, run with
+`app_process`; nothing is installed) and answers a look at the screen in
+tens of milliseconds; `uiautomator dump` waits for the screen to go idle,
+seconds while a web page is showing. Taps and keys go through `adb shell
+input`.
 
 ### Emulator
 
