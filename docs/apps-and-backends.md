@@ -1,8 +1,10 @@
 # Proposal: apps, backends and app sources
 
-Status: built, all three steps of the [order of work](#order-of-work):
-backends for iroh apps, signed apps from https, and local bundles. See
-[What was built](#what-was-built) for where the code chose details. Where
+Status: steps 1 to 3 of the [order of work](#order-of-work) are built
+(backends for iroh apps, signed apps from https, local bundles; see
+[What was built](#what-was-built) for where the code chose details). Of
+step 4, [releases and updates](#releases-and-updates), part 1 is built;
+parts 2 and 3 are a proposal. Where
 this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
 those describe what exists today.
 
@@ -270,6 +272,110 @@ origin is the key in both cases, so an app can move from being served by
 its iroh server to being a signed app (or back) and keep its origin and
 storage. How Kith offers that is left open.
 
+## Releases and updates
+
+Step 4. Signed apps update today, but only from a directory of files on a
+static host, only while the app is open, and silently. Publishers build in
+CI and publish releases; users should see that updates work, and when they
+don't.
+
+### Sources a manifest declares
+
+Two optional manifest fields:
+
+```
+{"version": 43,
+ "source": "https://github.com/alice/notes/releases/latest/download/",
+ "bundle": "notes.kith",
+ "files": {…}}
+```
+
+- **`source`**: the base URL updates come from, with the same rules as an
+  add link's `src`. An app installed from a `.kith` file with a `source`
+  updates from there, and a publisher can move hosting by shipping one
+  version that names the new place, without sharing new links.
+- **`bundle`**: the source has the whole app as this one `.kith` file
+  (a file name, no `/`) next to `kith.manifest`, instead of a directory of
+  files. That fits hosts with flat file lists, GitHub Releases foremost:
+  `releases/latest/download/<name>` always answers with the newest
+  release's file.
+
+Which source a phone uses:
+
+- It remembers one source per app: the add link's `src`, or none for an
+  app from a file.
+- A check asks every known source, at most two: the one the newest
+  manifest declares, and the remembered one if it differs. The newest
+  validly signed manifest wins, and the source it came from becomes the
+  remembered one. So a source a release names takes over once it works,
+  and a typo in `source` strands no one: the old source keeps answering,
+  and the failure shows (below).
+- **Escape hatch:** a link with the app's key and another `src`, or a
+  `.kith` file, opened by the user for an app they have, updates it from
+  there; a link's `src` becomes the remembered source. The app info
+  dialog offers both, "Update from a link" and "Update from a file".
+
+### Cheap checks
+
+- A check fetches only `kith.manifest`, with the `ETag` or
+  `Last-Modified` of the last one it processed from that URL; an
+  unchanged manifest is a `304` with no body. GitHub release files, Pages,
+  S3 and nginx all answer conditional requests. Validators are only kept
+  for a manifest whose update was fetched completely, so a failed
+  download is retried.
+- Only a higher version downloads anything else: changed files from a
+  directory source (files are kept by hash), the bundle from a release
+  source. The bundle's manifest must be the one checked, byte for byte (a
+  release still uploading fails and is tried again).
+- Later, **ranges into the bundle**: a zip compresses each entry by
+  itself and lists them at its end, so an update can fetch that list with
+  one `Range` request, then only the entries whose hashes the phone
+  lacks, in merged ranges, into a sparse local copy that the zip reader
+  opens as usual. It falls back to the whole file when the server answers
+  `200`, when most bytes changed, or on a first install.
+
+### Publishing from CI
+
+- `kith sign --src <url>` writes `source`; `--bundle <name>` writes
+  `bundle`. The publisher key comes from `--key <file>` or the environment
+  (`KITH_PUBLISHER_KEY`, hex), so a CI secret works as it is.
+- [web-apps.md](web-apps.md) has a GitHub Actions workflow: build, sign,
+  `kith bundle`, then a draft release with `notes.kith` and
+  `kith.manifest`, published once both are uploaded. The add link is
+  `kith://add?app=<key>&src=https://github.com/<owner>/<repo>/releases/latest/download/`.
+- Versions are the Unix time by default. `latest` is the newest
+  non-prerelease, and phones ignore lower versions, so re-running an old
+  workflow rolls nothing back.
+
+### Updates on the phone
+
+- **In the background**: a daily WorkManager job, on an unmetered
+  network and not on low battery, checks every signed app with a source
+  and downloads what is new. It uses the signed-app store only, without
+  the tunnel's iroh endpoints. Page loads still check (at most hourly).
+- **Automatic**: a downloaded version applies at the app's next page
+  load, as now. An open window shows a bar, "Version N is ready", with
+  Reload.
+- **The list** shows "Update ready" for an app with a staged version, and
+  "Update failed" when the last check failed; its menu has "Check for
+  updates" for every app.
+- **App info** shows the source, the version (and one waiting), when the
+  last check ran and what it found or why it failed: no answer, a bad
+  signature, a file that doesn't match, a declared source that doesn't
+  work. "Check for updates", "Update from a link" and "Update from a
+  file" are there.
+- **Pages**: `window.kith.update` (`{version, ready}`: the version served
+  and one waiting, if any) and an `updateready` event, so an app can offer
+  its own reload.
+- No system notifications: updates apply by themselves, and failures
+  show where the user looks for them.
+
+### Privacy
+
+Each check tells the source's host the phone's IP address, once a day per
+app at most from the background job. Publishers should know that their
+host sees this; users see the host in app info.
+
 ## What was built
 
 All three steps. Where the details above left a choice, this is what the
@@ -339,6 +445,31 @@ Step 3, local bundles:
 - **Checks**: `cargo test -p tunnel-core --test signed` (bundles too), and
   check 12b of `device-check --ui`.
 
+Step 4, part 1 (releases):
+
+- **The manifest** has `source` and `bundle` as above; `kith sign --src`
+  writes `source` (so the add link's source is also where updates come
+  from) and `--bundle` writes `bundle`. `kith bundle` warns when the file
+  it writes isn't named as the manifest says.
+- **Sources** (`tunnel_core::signed`): the remembered source and the
+  validators of the last manifest processed per URL are in
+  `<app>/source.json`. On a restart it wins over the add link's `src`; a
+  link's `src` given for an app that is added (the escape hatch) replaces
+  it. A check asks the newest manifest's declared source and the
+  remembered one, takes the newest answer (the declared one on a tie),
+  and remembers the source that answered with a version at least as new
+  as the app's. Validators aren't sent for a version above the app's
+  newest (one whose files went missing), and are kept only once an
+  answer is fully processed.
+- **Bundle sources**: the bundle is downloaded (at most 1 GiB) to a
+  temporary file in the app's directory, and must hold the manifest the
+  source served, byte for byte; it is downloaded only if a listed file is
+  missing.
+- **Checks**: `cargo test -p tunnel-core --test signed`: a release source
+  with one bundle (and one whose bundle lags its manifest), `304`s through
+  a redirect and after a restart, a declared source taking over (and a
+  typo not), and a link or a file rescuing an app.
+
 ## Alternatives considered
 
 - **One identity per backend, shared by apps through grants** (the app asks
@@ -377,8 +508,6 @@ Step 3, local bundles:
 - Large apps: fetching files on first use instead of at install.
 - Publisher key loss and rotation: as for servers, a new key is a new
   origin.
-- Whether a page can ask for an update check, or learn that a new version
-  is waiting (it applies at the next page load).
 - Range requests, for media in signed apps.
 - Sharing a `.kith` file to Kith (`SEND`), besides opening it.
 - `kith socks` on a desktop: the same hostnames, so the same client works
@@ -395,5 +524,13 @@ Step 3, local bundles:
    the CLI, the store and the file server in the tunnel, https fetching and
    updates, the add link.
 3. **Local bundles**, on top of 2.
+4. **Releases and updates**, in three parts:
+   1. `source` and `bundle` in the manifest, source selection, conditional
+      checks, bundle sources; `kith sign --src --bundle` and the key from
+      the environment; the GitHub workflow.
+   2. The phone's side: the background job, the window's bar, the list's
+      states, app info with the last check and the escape hatches,
+      `window.kith.update`.
+   3. Range requests into bundles.
 
-All three are built.
+1 to 3, and part 1 of 4, are built.

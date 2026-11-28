@@ -169,7 +169,7 @@ fn file_url(src: &Url, path: &str) -> Option<Url> {
     Some(url)
 }
 
-fn check_src(src: &str) -> Result<Url, LinkParseError> {
+pub(crate) fn check_src(src: &str) -> Result<Url, LinkParseError> {
     let bad = |why: &str| Err(LinkParseError::Source(format!("{src:?}: {why}")));
     let mut url = match Url::parse(src.trim()) {
         Ok(url) => url,

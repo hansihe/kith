@@ -1,8 +1,8 @@
 //! `kith.manifest`: what a signed app consists of, signed by its publisher.
 //!
 //! A signed app's origin is `http://<publisher key>.alt`. Its source (an
-//! https base URL, later a bundle file) has `kith.manifest` at its root:
-//! one header line, then the manifest as JSON.
+//! https base URL) or its bundle file has `kith.manifest` at its root: one
+//! header line, then the manifest as JSON.
 //!
 //! ```text
 //! kith-manifest-v1 <publisher key, z-base-32> <signature, base64url>
@@ -23,6 +23,9 @@ use data_encoding::{BASE64URL_NOPAD, HEXLOWER, HEXLOWER_PERMISSIVE};
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use url::Url;
+
+use crate::link::check_src;
 
 /// The manifest's file name, at the root of a signed app's source. Kith
 /// serves it at `/kith.manifest` too, so it can't be one of the app's files.
@@ -43,7 +46,7 @@ pub const MAX_MANIFEST_LEN: usize = 4 << 20;
 pub const MAX_FILES: usize = 20_000;
 
 /// A manifest's body: the app's version and every file it may serve.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     /// Must increase with every release. The phone never installs a version
     /// lower than or equal to the one it has.
@@ -52,6 +55,17 @@ pub struct Manifest {
     /// with client-side routing). Must be one of [`files`](Self::files).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
+    /// Where updates come from: a base URL with the rules of an add link's
+    /// `src` ([`AppLink::src`](crate::AppLink::src)). Phones use it besides
+    /// the source they know, and switch to it once it answers with a newer
+    /// version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The source has the whole app as this `.kith` file (a file name, no
+    /// `/`) next to `kith.manifest`, rather than every file at its path:
+    /// for hosts with flat file lists, like GitHub Releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<String>,
     /// Every file, by path (`/` first, decoded, e.g. `/a b.txt`).
     pub files: BTreeMap<String, FileEntry>,
 }
@@ -107,7 +121,20 @@ impl Manifest {
                 "fallback {fallback:?} isn't one of the files"
             )));
         }
+        if let Some(source) = &self.source {
+            check_src(source).map_err(|e| ManifestError::Invalid(format!("source: {e}")))?;
+        }
+        if let Some(bundle) = &self.bundle {
+            check_file_name(bundle)?;
+        }
         Ok(())
+    }
+
+    /// [`source`](Self::source) as a URL, normalised as an add link's
+    /// (a trailing `/` added). `None` without one, or if it isn't valid
+    /// (which [`validate`](Self::validate) refuses).
+    pub fn source_url(&self) -> Option<Url> {
+        check_src(self.source.as_ref()?).ok()
     }
 
     /// The file for a request to `path` (decoded, without the query): the
@@ -163,6 +190,24 @@ fn check_path(path: &str) -> Result<(), ManifestError> {
     }
     if rest == MANIFEST_FILE {
         return bad("reserved for the manifest");
+    }
+    Ok(())
+}
+
+/// A bundle's file name: one path segment, as in a URL.
+fn check_file_name(name: &str) -> Result<(), ManifestError> {
+    let bad = |why: &str| Err(ManifestError::Invalid(format!("bundle {name:?}: {why}")));
+    if name.is_empty() || name == "." || name == ".." || name.len() > 255 {
+        return bad("not a file name");
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        return bad("control character, /, \\, ? or #");
+    }
+    if name == MANIFEST_FILE {
+        return bad("that's the manifest");
     }
     Ok(())
 }
@@ -328,6 +373,7 @@ mod tests {
             .into_iter()
             .map(|(p, b)| (p.to_owned(), FileEntry::of(b)))
             .collect(),
+            ..Default::default()
         }
     }
 
@@ -422,6 +468,51 @@ mod tests {
             SignedManifest::verify(&vec![b'x'; MAX_MANIFEST_LEN + 1], None),
             Err(ManifestError::TooLarge)
         ));
+    }
+
+    #[test]
+    fn sources_and_bundles() {
+        let key = SecretKey::generate();
+        let with = Manifest {
+            source: Some("https://github.com/a/b/releases/latest/download".into()),
+            bundle: Some("notes.kith".into()),
+            ..manifest()
+        };
+        let signed = SignedManifest::sign(&key, with.clone()).unwrap();
+        let verified = SignedManifest::verify(signed.as_bytes(), None).unwrap();
+        assert_eq!(verified.manifest(), &with);
+        assert_eq!(
+            with.source_url().unwrap().as_str(),
+            "https://github.com/a/b/releases/latest/download/"
+        );
+        // Without them, the JSON doesn't mention them.
+        let plain = SignedManifest::sign(&key, manifest()).unwrap();
+        let text = std::str::from_utf8(plain.as_bytes()).unwrap();
+        assert!(
+            !text.contains("source") && !text.contains("bundle"),
+            "{text}"
+        );
+        assert_eq!(manifest().source_url(), None);
+
+        for (source, bundle) in [
+            (Some("http://example.com/"), None),
+            (Some("nope"), None),
+            (Some("https://example.com/?x"), None),
+            (None, Some("")),
+            (None, Some("a/b.kith")),
+            (None, Some("..")),
+            (None, Some("kith.manifest")),
+        ] {
+            let bad = Manifest {
+                source: source.map(Into::into),
+                bundle: bundle.map(Into::into),
+                ..manifest()
+            };
+            assert!(
+                matches!(bad.validate(), Err(ManifestError::Invalid(_))),
+                "{source:?} {bundle:?}"
+            );
+        }
     }
 
     #[test]

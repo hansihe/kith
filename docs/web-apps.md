@@ -227,7 +227,11 @@ kith sign dist --key ~/keys/notes.key --fallback /index.html \
   `--version`. Kith checks for an update at most hourly, when a page of the
   app loads, and serves a new version from the load after it has every new
   file. Hashed asset names (as bundlers emit) keep an open page working
-  while an update arrives.
+  while an update arrives. A check that finds nothing new costs a `304`
+  where the host supports `ETag` or `Last-Modified` (most do).
+- **`--src` is written to the manifest** as where updates come from. To
+  move hosting, ship a version with the new `--src`: phones switch once
+  the new place answers, and keep the old one until then.
 - **What Kith serves**: `GET` and `HEAD` only, the query string ignored,
   `ETag` (the hash) and `Cache-Control: no-cache`, `Content-Type` from the
   extension. A page load of an unlisted path gets `--fallback`
@@ -239,6 +243,50 @@ kith sign dist --key ~/keys/notes.key --fallback /index.html \
   yet just fails to install, and phones keep the version they have.
 - `kith manifest show <dir|url|file.kith>` verifies a manifest and prints
   it.
+
+### From CI, as GitHub releases
+
+A source can have the app as one `.kith` file next to `kith.manifest`
+(`kith sign --bundle <name>`), instead of every file at its path. GitHub
+Releases fit that: `releases/latest/download/<file>` is always the newest
+release's. Make a key once (`kith sign <dir> --key notes.key` creates one),
+store the file's contents as the repository secret `KITH_PUBLISHER_KEY`,
+and keep the key itself offline too: it is the app.
+
+```yaml
+# .github/workflows/release.yml
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm run build
+      - run: cargo install --locked --git https://github.com/hansihe/kith tunnel-cli
+      - name: Sign and bundle
+        env:
+          KITH_PUBLISHER_KEY: ${{ secrets.KITH_PUBLISHER_KEY }}
+        run: |
+          kith sign dist --fallback /index.html --bundle notes.kith \
+            --src "https://github.com/${{ github.repository }}/releases/latest/download/"
+          kith bundle dist notes.kith
+      # A draft first: "latest" moves only once both files are there.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" --draft notes.kith dist/kith.manifest
+          gh release edit "${{ github.ref_name }}" --draft=false
+```
+
+The add link `kith sign` prints is
+`kith://add?app=<key>&src=https%3A%2F%2Fgithub.com%2F<owner>%2F<repo>%2Freleases%2Flatest%2Fdownload%2F`.
+Phones check `kith.manifest` and download `notes.kith` only for a newer
+version; prereleases aren't `latest`, so they don't reach phones.
 
 ### Without a host: `.kith` files
 
@@ -252,9 +300,11 @@ download page or in a chat, and opening it on the phone offers to add the
 app (Kith's Add app dialog has **Open file** too). It is the same app as
 from an https source: same key, same origin, same checks. An app added
 from a file has no source, so it only updates when the user opens a newer
-file of it; a file of an app the phone already has updates it, whichever
-way it was added, and an older or the same version just opens it. Serve
-`.kith` files as `application/vnd.kith.bundle` or `application/octet-stream`.
+file of it, unless its manifest names a source (`kith sign --src`), from
+which it then updates like any other. A file of an app the phone already
+has updates it, whichever way it was added, and an older or the same
+version just opens it. Serve `.kith` files as `application/vnd.kith.bundle`
+or `application/octet-stream`.
 
 ## Links that leave the app
 

@@ -78,9 +78,10 @@ enum Command {
         dir: PathBuf,
         /// File with the publisher's secret key (hex), created if missing.
         /// The key is the app's identity and origin: keep it secret and
-        /// back it up.
+        /// back it up. Without --key, the key (hex) comes from the
+        /// KITH_PUBLISHER_KEY environment variable, e.g. a CI secret.
         #[arg(long)]
-        key: PathBuf,
+        key: Option<PathBuf>,
         /// Version number; must be higher than the last release's.
         /// Default: the current Unix time in seconds.
         #[arg(long)]
@@ -89,10 +90,16 @@ enum Command {
         /// client-side routing, e.g. /index.html.
         #[arg(long)]
         fallback: Option<String>,
-        /// The https URL the files will be served from, to print the add
-        /// link.
+        /// The https URL the files will be served from: written to the
+        /// manifest as where updates come from, and used for the add link
+        /// printed.
         #[arg(long)]
         src: Option<String>,
+        /// The source has the app as this one .kith file (made with `kith
+        /// bundle` after signing) next to kith.manifest, as on GitHub
+        /// Releases, rather than every file at its path.
+        #[arg(long, value_name = "NAME")]
+        bundle: Option<String>,
     },
     /// Pack a signed app (a directory `kith sign` signed) into a .kith
     /// bundle: one file with kith.manifest and every file it lists, which
@@ -324,12 +331,14 @@ async fn main() -> anyhow::Result<()> {
             version,
             fallback,
             src,
+            bundle,
         } => sign::sign(sign::Sign {
             dir,
             key,
             version,
             fallback,
             src,
+            bundle,
         }),
         Command::Bundle { dir, out } => sign::bundle(&dir, &out),
         Command::Manifest {

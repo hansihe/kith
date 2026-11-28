@@ -4237,6 +4237,8 @@ dependencies = [
  "rand 0.10.3",
  "reqwest",
  "rustls",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror 2.0.21",

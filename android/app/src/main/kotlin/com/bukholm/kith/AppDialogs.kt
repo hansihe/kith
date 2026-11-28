@@ -193,8 +193,8 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                     InfoRow(
                         "Source",
                         when {
-                            app.local -> "A file"
-                            info == null -> "…"
+                            info == null -> if (app.local) "A file" else "…"
+                            // An app from a file has one if its manifest names one.
                             else -> info.source?.let { Uri.parse(it).host } ?: "A file"
                         },
                         tag = "info_source",
@@ -229,8 +229,8 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
-        // An app from a file updates when a newer file is opened.
-        dismissButton = if (app.signed && !app.local) {
+        // Without a source, an app updates when a newer file is opened.
+        dismissButton = if (app.signed && signed?.source != null) {
             {
                 TextButton(
                     onClick = {

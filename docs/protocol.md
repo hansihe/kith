@@ -127,6 +127,13 @@ The signature is Ed25519 (strict verification) by the publisher key over
 `\n`. Unknown JSON fields are ignored. See
 [apps-and-backends.md](apps-and-backends.md#the-manifest) for the rules.
 
+Two optional fields say where updates come from
+([apps-and-backends.md](apps-and-backends.md#sources-a-manifest-declares)):
+`source`, a base URL with the rules of a link's `src`, and `bundle`, a
+file name: the source has the app as that `.kith` file next to
+`kith.manifest`, rather than each file at `<source><path>`. A bundle
+fetched from a source must hold the very manifest the source served.
+
 ## Signed app bundles
 
 A `.kith` file is a zip archive (stored or deflated entries) with

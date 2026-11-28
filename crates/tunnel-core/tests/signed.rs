@@ -15,11 +15,16 @@ use tunnel_core::iroh::{PublicKey, SecretKey};
 use tunnel_core::kith_proto::{AppLink, FileEntry, Manifest, SignedManifest};
 use tunnel_core::{BundleAdded, SignedAppError, SignedApps, UpdateCheck, bundle, host_for};
 
-/// A static host: paths to bytes, changed by the test.
+/// A static host: paths to bytes, changed by the test. Answers with an
+/// `ETag` (the body's hash) and `304` to a matching `If-None-Match`, and
+/// redirects the paths in `redirects`.
 struct Source {
     port: u16,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    redirects: Arc<Mutex<HashMap<String, String>>>,
     hits: Arc<Mutex<Vec<String>>>,
+    /// Every request's path and status.
+    log: Arc<Mutex<Vec<(String, u16)>>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -28,12 +33,14 @@ impl Source {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
+        let redirects: Arc<Mutex<HashMap<String, String>>> = Arc::default();
         let hits: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (f, h) = (files.clone(), hits.clone());
+        let log: Arc<Mutex<Vec<(String, u16)>>> = Arc::default();
+        let (f, r, h, l) = (files.clone(), redirects.clone(), hits.clone(), log.clone());
         let task = tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
-                let (f, h) = (f.clone(), h.clone());
+                let (f, r, h, l) = (f.clone(), r.clone(), h.clone(), l.clone());
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |req: Request<_>| {
                         let path = percent_encoding::percent_decode_str(req.uri().path())
@@ -42,16 +49,28 @@ impl Source {
                             .into_owned();
                         h.lock().unwrap().push(path.clone());
                         let body = f.lock().unwrap().get(&path).cloned();
-                        async move {
-                            Ok::<_, Infallible>(match body {
-                                Some(b) => Response::new(Full::new(Bytes::from(b))),
-                                None => {
-                                    let mut r = Response::new(Full::new(Bytes::new()));
-                                    *r.status_mut() = StatusCode::NOT_FOUND;
-                                    r
-                                }
-                            })
+                        let redirect = r.lock().unwrap().get(&path).cloned();
+                        let if_none_match = req
+                            .headers()
+                            .get("if-none-match")
+                            .map(|v| v.to_str().unwrap().to_owned());
+                        let mut res = Response::new(Full::new(Bytes::new()));
+                        if let Some(to) = redirect {
+                            *res.status_mut() = StatusCode::FOUND;
+                            res.headers_mut().insert("location", to.parse().unwrap());
+                        } else if let Some(b) = body {
+                            let etag = format!("\"{}\"", FileEntry::of(&b).hex());
+                            if if_none_match.as_deref() == Some(&etag) {
+                                *res.status_mut() = StatusCode::NOT_MODIFIED;
+                            } else {
+                                *res.body_mut() = Full::new(Bytes::from(b));
+                            }
+                            res.headers_mut().insert("etag", etag.parse().unwrap());
+                        } else {
+                            *res.status_mut() = StatusCode::NOT_FOUND;
                         }
+                        l.lock().unwrap().push((path, res.status().as_u16()));
+                        async move { Ok::<_, Infallible>(res) }
                     });
                     hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
@@ -63,13 +82,70 @@ impl Source {
         Self {
             port,
             files,
+            redirects,
             hits,
+            log,
             task,
         }
     }
 
     fn link(&self, key: PublicKey) -> AppLink {
-        AppLink::new(key, &format!("http://127.0.0.1:{}/app", self.port)).unwrap()
+        self.link_at(key, "/app")
+    }
+
+    fn link_at(&self, key: PublicKey, prefix: &str) -> AppLink {
+        AppLink::new(key, &self.url(prefix)).unwrap()
+    }
+
+    fn url(&self, prefix: &str) -> String {
+        format!("http://127.0.0.1:{}{prefix}/", self.port)
+    }
+
+    /// Publishes a release under `prefix` as GitHub would: the manifest
+    /// (naming `notes.kith` and declaring `source`) and the bundle, both
+    /// flat.
+    fn release(
+        &self,
+        dir: &Path,
+        prefix: &str,
+        key: &SecretKey,
+        version: u64,
+        source: Option<String>,
+        files: &[(&str, &[u8])],
+    ) -> SignedManifest {
+        let manifest = Manifest {
+            version,
+            source,
+            bundle: Some("notes.kith".into()),
+            files: files
+                .iter()
+                .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
+                .collect(),
+            ..Default::default()
+        };
+        let (signed, bundle) = bundle_of(dir, key, manifest, files);
+        let mut stored = self.files.lock().unwrap();
+        stored.insert(
+            format!("{prefix}/notes.kith"),
+            std::fs::read(bundle).unwrap(),
+        );
+        stored.insert(
+            format!("{prefix}/kith.manifest"),
+            signed.as_bytes().to_vec(),
+        );
+        signed
+    }
+
+    /// Statuses of the requests for `path` since the last call.
+    fn statuses(&self, path: &str) -> Vec<u16> {
+        let mut log = self.log.lock().unwrap();
+        let got = log
+            .iter()
+            .filter(|(p, _)| p == path)
+            .map(|(_, s)| *s)
+            .collect();
+        log.clear();
+        got
     }
 
     /// Uploads the files, then a manifest for them.
@@ -81,6 +157,7 @@ impl Source {
                 .iter()
                 .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
                 .collect(),
+            ..Default::default()
         };
         let signed = SignedManifest::sign(key, manifest).unwrap();
         let mut stored = self.files.lock().unwrap();
@@ -439,6 +516,34 @@ async fn remove_deletes_the_files() {
     ));
 }
 
+/// Signs `manifest` over `files` in a directory under `dir` and packs it;
+/// returns the manifest and the bundle's path.
+fn bundle_of(
+    dir: &Path,
+    key: &SecretKey,
+    manifest: Manifest,
+    files: &[(&str, &[u8])],
+) -> (SignedManifest, PathBuf) {
+    let n = rand_suffix();
+    let app = dir.join(format!("app-{n}"));
+    for (path, bytes) in files {
+        let file = app.join(path.trim_start_matches('/'));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let signed = SignedManifest::sign(key, manifest).unwrap();
+    std::fs::write(app.join("kith.manifest"), signed.as_bytes()).unwrap();
+    let out = dir.join(format!("b-{n}.kith"));
+    bundle::write(&app, &out).unwrap();
+    (signed, out)
+}
+
+fn rand_suffix() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Writes `files` and their manifest to a directory under `dir` and packs
 /// them into `<dir>/v<version>.kith`.
 fn make_bundle(dir: &Path, key: &SecretKey, version: u64, files: &[(&str, &[u8])]) -> PathBuf {
@@ -450,6 +555,7 @@ fn make_bundle(dir: &Path, key: &SecretKey, version: u64, files: &[(&str, &[u8])
             .iter()
             .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
             .collect(),
+        ..Default::default()
     };
     for (path, bytes) in files {
         let file = app.join(path.trim_start_matches('/'));
@@ -590,6 +696,7 @@ async fn refuses_bad_bundles() {
                 .iter()
                 .map(|(p, b)| (p.to_string(), FileEntry::of(b)))
                 .collect(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -641,4 +748,224 @@ async fn refuses_bad_bundles() {
         BundleAdded::Installed { version: 1 }
     );
     assert!(!dir.path().join("escape.txt").exists());
+}
+
+const V2: &[(&str, &[u8])] = &[("/index.html", b"<p>v2"), ("/same.css", b"p{}")];
+
+#[tokio::test]
+async fn release_sources_have_one_bundle() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let src = source.url("/rel");
+    source.release(dir.path(), "/rel", &key, 1, Some(src.clone()), V1);
+    let apps = Arc::new(SignedApps::new(dir.path().join("store")).unwrap());
+
+    apps.add(&source.link_at(id, "/rel")).await.unwrap();
+    let hits = source.take_hits();
+    assert_eq!(
+        hits,
+        ["/rel/kith.manifest", "/rel/notes.kith"],
+        "one bundle, no files"
+    );
+    assert_eq!(get(&apps, id, "/a%20b.txt", SUB).await.text(), "spaced");
+    // No leftover download.
+    let app_dir = dir.path().join("store").join(id.to_z32());
+    let names: Vec<_> = std::fs::read_dir(&app_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+
+    // A release whose bundle isn't up yet (its manifest is): refused, and
+    // tried again later.
+    let v2 = source.release(dir.path(), "/rel", &key, 2, Some(src.clone()), V2);
+    let stale = source.files.lock().unwrap()["/rel/notes.kith"].clone();
+    source.release(dir.path(), "/rel", &key, 1, Some(src.clone()), V1);
+    let current = source.files.lock().unwrap()["/rel/notes.kith"].clone();
+    {
+        let mut files = source.files.lock().unwrap();
+        files.insert("/rel/kith.manifest".into(), v2.as_bytes().to_vec());
+        files.insert("/rel/notes.kith".into(), current);
+    }
+    let err = apps.check_update(id).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::Bundle { .. }), "{err}");
+    source
+        .files
+        .lock()
+        .unwrap()
+        .insert("/rel/notes.kith".into(), stale);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
+    assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v2");
+}
+
+#[tokio::test]
+async fn unchanged_manifests_cost_a_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    source.publish(&key, 1, V1);
+    // Through a redirect, as GitHub's releases/latest/download/ is.
+    source
+        .redirects
+        .lock()
+        .unwrap()
+        .insert("/latest/kith.manifest".into(), "/app/kith.manifest".into());
+    // The files themselves at /latest too (a directory source).
+    let mirror = || {
+        let mut files = source.files.lock().unwrap();
+        let copies: Vec<_> = files
+            .iter()
+            .filter(|(p, _)| p.starts_with("/app/") && !p.ends_with("/kith.manifest"))
+            .map(|(p, b)| (p.replacen("/app/", "/latest/", 1), b.clone()))
+            .collect();
+        files.extend(copies);
+    };
+    mirror();
+    let link = source.link_at(id, "/latest");
+    let store = dir.path().join("store");
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    apps.add(&link).await.unwrap();
+    assert_eq!(source.statuses("/app/kith.manifest"), [200]);
+
+    for _ in 0..2 {
+        assert_eq!(
+            apps.check_update(id).await.unwrap(),
+            UpdateCheck::UpToDate { version: 1 }
+        );
+        assert_eq!(source.statuses("/app/kith.manifest"), [304]);
+    }
+    // The validators survive a restart.
+    drop(apps);
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    apps.add(&link).await.unwrap();
+    apps.check_update(id).await.unwrap();
+    assert_eq!(source.statuses("/app/kith.manifest"), [304]);
+
+    // A new version is a 200, and the next check a 304 again.
+    source.publish(&key, 2, V2);
+    mirror();
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
+    assert_eq!(source.statuses("/app/kith.manifest"), [200]);
+    apps.check_update(id).await.unwrap();
+    assert_eq!(source.statuses("/app/kith.manifest"), [304]);
+
+    // A download that fails is tried in full again.
+    source.publish(&key, 3, &[("/index.html", b"<p>v3")]);
+    apps.check_update(id).await.unwrap_err();
+    source.publish(&key, 3, &[("/index.html", b"<p>v3")]);
+    mirror();
+    source.statuses("/app/kith.manifest");
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 3 }
+    );
+    assert_eq!(source.statuses("/app/kith.manifest"), [200]);
+}
+
+#[tokio::test]
+async fn declared_sources_take_over_once_they_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let (old, new) = (source.url("/old"), source.url("/new"));
+    source.release(dir.path(), "/old", &key, 1, Some(old.clone()), V1);
+    let store = dir.path().join("store");
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    apps.add(&source.link_at(id, "/old")).await.unwrap();
+
+    // Version 2 moves to /new, which isn't up yet: it comes from /old, and
+    // /old stays the source.
+    source.release(dir.path(), "/old", &key, 2, Some(new.clone()), V2);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), old);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::UpToDate { version: 2 }
+    );
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), old);
+
+    // /new comes up, at the same version: it takes over.
+    source.release(dir.path(), "/new", &key, 2, Some(new.clone()), V2);
+    apps.check_update(id).await.unwrap();
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    // ...also after a restart, and /old isn't asked any more.
+    drop(apps);
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    apps.add(&source.link_at(id, "/old")).await.unwrap();
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    source.take_hits();
+    source.release(dir.path(), "/new", &key, 3, Some(new.clone()), V1);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 3 }
+    );
+    let hits = source.take_hits();
+    assert!(hits.iter().all(|h| h.starts_with("/new/")), "{hits:?}");
+
+    // A release that names a source with a typo strands no one.
+    let typo = source.url("/nwe");
+    source.release(dir.path(), "/new", &key, 4, Some(typo.clone()), V2);
+    apps.check_update(id).await.unwrap();
+    source.release(dir.path(), "/new", &key, 5, Some(typo), V1);
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 5 }
+    );
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+}
+
+#[tokio::test]
+async fn a_link_or_a_file_rescues_a_stranded_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let old = source.url("/old");
+    source.release(dir.path(), "/old", &key, 1, Some(old), V1);
+    let apps = Arc::new(SignedApps::new(dir.path().join("store")).unwrap());
+    apps.add(&source.link_at(id, "/old")).await.unwrap();
+
+    // /old is gone; the publisher moved to /new without a release that
+    // says so. A link to /new makes it the source.
+    source.files.lock().unwrap().clear();
+    let new = source.url("/new");
+    source.release(dir.path(), "/new", &key, 2, Some(new.clone()), V2);
+    assert!(apps.check_update(id).await.is_err());
+    apps.add(&source.link_at(id, "/new")).await.unwrap();
+    assert_eq!(
+        apps.check_update(id).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
+    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+
+    // An app from a file whose manifest declares a source updates from it.
+    let other = SecretKey::generate();
+    let at = source.url("/other");
+    let manifest = Manifest {
+        version: 1,
+        source: Some(at.clone()),
+        files: [("/index.html".to_owned(), FileEntry::of(b"<p>v1"))].into(),
+        ..Default::default()
+    };
+    let (_, file) = bundle_of(dir.path(), &other, manifest, &[("/index.html", b"<p>v1")]);
+    apps.add_bundle(&file).await.unwrap();
+    assert_eq!(apps.info(other.public()).unwrap().src.unwrap().as_str(), at);
+    source.release(dir.path(), "/other", &other, 2, Some(at), V2);
+    assert_eq!(
+        apps.check_update(other.public()).await.unwrap(),
+        UpdateCheck::Staged { version: 2 }
+    );
 }

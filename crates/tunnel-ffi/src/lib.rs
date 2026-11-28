@@ -167,8 +167,9 @@ pub struct SignedAppInfo {
     /// A newer version, fetched and verified, served from the next page
     /// load on.
     pub staged_version: Option<u64>,
-    /// Where updates come from; `None` for an app installed from a
-    /// bundle.
+    /// Where updates come from: the source the phone knows, else the one
+    /// its manifest declares. `None` for an app from a bundle whose
+    /// manifest declares none.
     pub source: Option<String>,
     /// When an update check last finished in this process (ms since the
     /// Unix epoch).
@@ -1164,6 +1165,7 @@ mod tests {
                 version,
                 fallback: None,
                 files: [("/index.html".to_owned(), FileEntry::of(b"<p>hi"))].into(),
+                ..Default::default()
             };
             let signed = SignedManifest::sign(&key, manifest).unwrap();
             std::fs::write(app.join("kith.manifest"), signed.as_bytes()).unwrap();
