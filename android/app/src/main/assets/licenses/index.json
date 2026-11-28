@@ -168,6 +168,17 @@
      ]
     },
     {
+     "name": "Android Tracing Runtime Kotlin Extensions",
+     "version": "1.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/tracing#1.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.tracing:tracing-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
      "name": "AndroidX Autofill",
      "version": "1.0.0",
      "license": "Apache-2.0",
@@ -476,6 +487,18 @@
      ]
     },
     {
+     "name": "Futures Kotlin Extensions",
+     "version": "1.2.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/concurrent#1.2.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.concurrent:concurrent-futures-ktx",
+     "texts": [
+      "Apache-2.0",
+      "concurrent-futures-ktx-NOTICE"
+     ]
+    },
+    {
      "name": "GeckoView",
      "version": "158.0.20261007201254",
      "license": "MPL-2.0",
@@ -676,6 +699,17 @@
      "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
      "source": "https://cs.android.com/androidx/platform/frameworks/support",
      "artifact": "androidx.lifecycle:lifecycle-runtime-compose-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Lifecycle Service",
+     "version": "2.11.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/lifecycle#2.11.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.lifecycle:lifecycle-service",
      "texts": [
       "Apache-2.0"
      ]
@@ -914,6 +948,28 @@
      ]
     },
     {
+     "name": "Room-Common",
+     "version": "2.7.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/room#2.7.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.room:room-common-jvm",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "Room-Runtime",
+     "version": "2.7.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/room#2.7.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.room:room-runtime-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
      "name": "Saved State",
      "version": "1.4.0",
      "license": "Apache-2.0",
@@ -958,6 +1014,28 @@
      ]
     },
     {
+     "name": "SQLite",
+     "version": "2.5.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/sqlite#2.5.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.sqlite:sqlite-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "SQLite Framework Integration",
+     "version": "2.5.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/sqlite#2.5.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.sqlite:sqlite-framework-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
      "name": "VersionedParcelable",
      "version": "1.1.1",
      "license": "Apache-2.0",
@@ -986,6 +1064,28 @@
      "url": "https://developer.android.com/jetpack/androidx/releases/window#1.5.0",
      "source": "https://cs.android.com/androidx/platform/frameworks/support",
      "artifact": "androidx.window:window-core-android",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "WorkManager Kotlin Extensions",
+     "version": "2.12.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/work#2.12.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.work:work-runtime-ktx",
+     "texts": [
+      "Apache-2.0"
+     ]
+    },
+    {
+     "name": "WorkManager Runtime",
+     "version": "2.12.0",
+     "license": "Apache-2.0",
+     "url": "https://developer.android.com/jetpack/androidx/releases/work#2.12.0",
+     "source": "https://cs.android.com/androidx/platform/frameworks/support",
+     "artifact": "androidx.work:work-runtime",
      "texts": [
       "Apache-2.0"
      ]
@@ -3939,6 +4039,7 @@
   "atomic-waker-LICENSE-THIRD-PARTY": "LICENSE-THIRD-PARTY",
   "cesu8-COPYRIGHT-RUST": "COPYRIGHT-RUST.txt",
   "compiler-builtins": "compiler-builtins/LICENSE.txt",
+  "concurrent-futures-ktx-NOTICE": "NOTICE.txt",
   "gms-Animal-Sniffer": "Animal Sniffer",
   "gms-Checker-Framework-Annotations": "Checker Framework Annotations",
   "gms-Error-Prone": "Error Prone",

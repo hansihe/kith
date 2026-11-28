@@ -60,7 +60,7 @@ use kith_proto::{
     AppLink, FileEntry, MANIFEST_FILE, MAX_MANIFEST_LEN, ManifestError, SignedManifest,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use url::Url;
@@ -113,6 +113,10 @@ pub enum SignedAppError {
     TooLarge { path: String },
     #[error("{0} isn't added")]
     NotAdded(String),
+    /// A source's bundle doesn't hold the manifest the source serves next
+    /// to it: a release still uploading. Trying again later may work.
+    #[error("{url}: not the bundle of the source's {MANIFEST_FILE} (still uploading?)")]
+    Incomplete { url: String },
     /// The app has no source (it was installed from a bundle), so its
     /// files can't be fetched, nor updates checked for.
     #[error("{0} has no source: it is installed from a bundle file")]
@@ -148,10 +152,64 @@ pub struct AppInfo {
     pub version: u64,
     /// A newer version waiting for the next page load.
     pub staged: Option<u64>,
-    /// Where updates come from; `None` for an app installed from a bundle.
+    /// Where updates come from: the remembered source, else the one the
+    /// manifest declares. `None` for an app from a bundle without one.
     pub src: Option<Url>,
-    /// When an update check last finished, in this process.
-    pub checked: Option<SystemTime>,
+    /// The last update check's result (kept across restarts).
+    pub last_check: Option<LastCheck>,
+    /// When a check last worked, or the app was installed (ms since the
+    /// Unix epoch).
+    pub last_ok_ms: Option<u64>,
+}
+
+/// An update check's result, see [`AppInfo::last_check`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastCheck {
+    /// When it finished, in ms since the Unix epoch.
+    pub at_ms: u64,
+    pub outcome: CheckOutcome,
+    /// A source that failed while another answered, e.g. one a release
+    /// names with a typo: `"<source>: <error>"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum CheckOutcome {
+    UpToDate { version: u64 },
+    Staged { version: u64 },
+    Failed { kind: FailureKind, detail: String },
+}
+
+/// Why a check failed, for what to tell the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// No answer, or not a 200: offline, the host is down.
+    Unreachable,
+    /// A release still uploading ([`SignedAppError::Incomplete`]).
+    Incomplete,
+    /// Something that isn't the app: a bad signature, a file that doesn't
+    /// match, a broken bundle.
+    Invalid,
+    NoSource,
+    Other,
+}
+
+impl SignedAppError {
+    pub fn kind(&self) -> FailureKind {
+        match self {
+            Self::Fetch { .. } => FailureKind::Unreachable,
+            Self::Incomplete { .. } => FailureKind::Incomplete,
+            Self::Manifest { .. }
+            | Self::Bundle { .. }
+            | Self::Hash { .. }
+            | Self::TooLarge { .. } => FailureKind::Invalid,
+            Self::NoSource(_) => FailureKind::NoSource,
+            Self::NotAdded(_) | Self::Io(_) => FailureKind::Other,
+        }
+    }
 }
 
 /// The signed apps this phone has, see the [module docs](self).
@@ -161,11 +219,14 @@ pub struct SignedApps {
     apps: Mutex<HashMap<PublicKey, Arc<App>>>,
     /// One [`add`](Self::add) at a time.
     adding: tokio::sync::Mutex<()>,
+    /// Apps whose [`info`](Self::info) changed.
+    changes: broadcast::Sender<PublicKey>,
 }
 
 struct App {
     id: PublicKey,
     dir: PathBuf,
+    changes: broadcast::Sender<PublicKey>,
     state: Mutex<AppState>,
     /// Held while fetching or deleting files, so deleting old files never
     /// races fetching new ones.
@@ -183,7 +244,9 @@ struct AppState {
     staged: Option<Arc<SignedManifest>>,
     /// When the last update check started (for [`UPDATE_INTERVAL`]).
     check_started: Option<Instant>,
-    checked: Option<SystemTime>,
+    /// Kept in `source.json`.
+    last_check: Option<LastCheck>,
+    last_ok_ms: Option<u64>,
 }
 
 /// What a conditional request for a manifest sends back.
@@ -204,6 +267,16 @@ struct SourceFile {
     src: Option<Url>,
     #[serde(default)]
     validators: HashMap<String, Validators>,
+    #[serde(default)]
+    last_check: Option<LastCheck>,
+    #[serde(default)]
+    last_ok_ms: Option<u64>,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -220,7 +293,14 @@ impl SignedApps {
             http: http_client(),
             apps: Mutex::default(),
             adding: tokio::sync::Mutex::new(()),
+            changes: broadcast::channel(64).0,
         })
+    }
+
+    /// Hears of every change to an app's [`info`](Self::info): a check
+    /// finished, a version staged or applied, an app added.
+    pub fn subscribe(&self) -> broadcast::Receiver<PublicKey> {
+        self.changes.subscribe()
     }
 
     /// Adds the app behind `link` and returns its host, `<key>.alt`. If
@@ -232,24 +312,16 @@ impl SignedApps {
     /// adds an app that is installed ([`SignedAppError::NoSource`]
     /// otherwise).
     ///
-    /// Adding an app that is added already takes the link's source, if
-    /// it has one, for later updates.
+    /// An app that is added already is left as it is: another source is
+    /// [`update_from`](Self::update_from)'s, which checks it first.
     pub async fn add(&self, link: &AppLink) -> Result<String, SignedAppError> {
         let id = link.publisher;
         let _adding = self.adding.lock().await;
-        if let Some(app) = self.app(id) {
-            if let Some(src) = &link.src {
-                let mut state = app.state();
-                if state.src.as_ref() != Some(src) {
-                    info!(app = %id.fmt_short(), %src, "source from a link");
-                    state.src = Some(src.clone());
-                    app.save_source(&state);
-                }
-            }
+        if self.app(id).is_some() {
             return Ok(host_for(id));
         }
         let dir = self.dir.join(id.to_z32());
-        let app = match load(&dir, id, link.src.clone())? {
+        let app = match load(&dir, id, link.src.clone(), self.changes.clone())? {
             Some(app) => {
                 info!(app = %id.fmt_short(), version = app.state().current.version(), "signed app loaded");
                 app
@@ -266,12 +338,20 @@ impl SignedApps {
                 self.fetch_files(id, src, &manifest, &dir).await?;
                 write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
                 info!(app = %id.fmt_short(), version = manifest.version(), "signed app installed");
-                let app = App::new(id, dir, link.src.clone(), Arc::new(manifest), None);
+                let app = App::new(
+                    id,
+                    dir,
+                    self.changes.clone(),
+                    link.src.clone(),
+                    Arc::new(manifest),
+                    None,
+                );
                 {
                     let mut state = app.state();
                     state
                         .validators
                         .insert(manifest_url(src).to_string(), validators);
+                    state.last_ok_ms = Some(now_ms());
                     app.save_source(&state);
                 }
                 app
@@ -280,7 +360,49 @@ impl SignedApps {
         let app = Arc::new(app);
         app.delete_unused().await;
         lock(&self.apps).insert(id, app);
+        self.changes.send(id).ok();
         Ok(host_for(id))
+    }
+
+    /// The escape hatch: fetches the app's manifest from `src`, a source
+    /// the user gives (an add link's, for an app the phone has). If it is
+    /// signed by the app's key, `src` becomes the remembered source, and a
+    /// newer version is staged. If it isn't, nothing changes.
+    pub async fn update_from(
+        &self,
+        id: PublicKey,
+        src: &Url,
+    ) -> Result<UpdateCheck, SignedAppError> {
+        let app = self
+            .app(id)
+            .ok_or_else(|| SignedAppError::NotAdded(id.fmt_short().to_string()))?;
+        let result = async {
+            let (manifest, validators) =
+                fetch_manifest_with(&self.http, src, Some(id), None).await?;
+            let manifest = manifest.expect("no validators sent");
+            let check = if manifest.version() > app.state().newest() {
+                self.stage(&app, manifest, Files::Fetch(src.clone()))
+                    .await?
+            } else {
+                UpdateCheck::UpToDate {
+                    version: app.state().newest(),
+                }
+            };
+            let mut state = app.state();
+            info!(app = %id.fmt_short(), %src, "source given");
+            state.src = Some(src.clone());
+            state
+                .validators
+                .insert(manifest_url(src).to_string(), validators);
+            Ok(check)
+        }
+        .await;
+        // A source that doesn't work leaves the app as it was, its last
+        // check included: the caller shows the error.
+        if result.is_ok() {
+            self.record(&app, &result, Vec::new());
+        }
+        result
     }
 
     /// Adds the app in the bundle at `path` (see [`Bundle`]), by whichever
@@ -300,7 +422,7 @@ impl SignedApps {
             Some(app) => app,
             None => {
                 let dir = self.dir.join(id.to_z32());
-                let app = match load(&dir, id, None)? {
+                let app = match load(&dir, id, None, self.changes.clone())? {
                     // On disk but not added (dropped from the app list):
                     // the bundle updates it as below.
                     Some(app) => app,
@@ -310,9 +432,22 @@ impl SignedApps {
                         blocking(move || bundle.extract(&files)).await?;
                         write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
                         info!(app = %id.fmt_short(), version, "signed app installed from a bundle");
-                        let app = Arc::new(App::new(id, dir, None, Arc::new(manifest), None));
+                        let app = Arc::new(App::new(
+                            id,
+                            dir,
+                            self.changes.clone(),
+                            None,
+                            Arc::new(manifest),
+                            None,
+                        ));
+                        {
+                            let mut state = app.state();
+                            state.last_ok_ms = Some(now_ms());
+                            app.save_source(&state);
+                        }
                         app.delete_unused().await;
                         lock(&self.apps).insert(id, app);
+                        self.changes.send(id).ok();
                         return Ok((host, BundleAdded::Installed { version }));
                     }
                 };
@@ -326,6 +461,7 @@ impl SignedApps {
             UpdateCheck::UpToDate { version } => BundleAdded::UpToDate { version },
             UpdateCheck::Staged { version } => BundleAdded::Staged { version },
         };
+        self.changes.send(id).ok();
         Ok((host, added))
     }
 
@@ -358,7 +494,8 @@ impl SignedApps {
             version: state.current.version(),
             staged: state.staged.as_ref().map(|m| m.version()),
             src: state.sources().into_iter().next_back(),
-            checked: state.checked,
+            last_check: state.last_check.clone(),
+            last_ok_ms: state.last_ok_ms,
         })
     }
 
@@ -370,18 +507,58 @@ impl SignedApps {
         let app = self
             .app(id)
             .ok_or_else(|| SignedAppError::NotAdded(id.fmt_short().to_string()))?;
-        let result = self.update(&app).await;
-        lock(&app.state).checked = Some(SystemTime::now());
+        let mut warnings = Vec::new();
+        let result = self.update(&app, &mut warnings).await;
         match &result {
             Ok(check) => debug!(app = %id.fmt_short(), ?check, "update check"),
             Err(e) => warn!(app = %id.fmt_short(), "update check failed: {e}"),
         }
+        self.record(&app, &result, warnings);
         result
+    }
+
+    /// Keeps a check's result (see [`AppInfo::last_check`]) and tells
+    /// subscribers.
+    fn record(
+        &self,
+        app: &Arc<App>,
+        result: &Result<UpdateCheck, SignedAppError>,
+        warnings: Vec<String>,
+    ) {
+        if !self.is_added(app) {
+            return;
+        }
+        let at_ms = now_ms();
+        let outcome = match result {
+            Ok(UpdateCheck::UpToDate { version }) => CheckOutcome::UpToDate { version: *version },
+            Ok(UpdateCheck::Staged { version }) => CheckOutcome::Staged { version: *version },
+            Err(e) => CheckOutcome::Failed {
+                kind: e.kind(),
+                detail: e.to_string(),
+            },
+        };
+        {
+            let mut state = app.state();
+            if result.is_ok() {
+                state.last_ok_ms = Some(at_ms);
+            }
+            state.last_check = Some(LastCheck {
+                at_ms,
+                outcome,
+                warning: (!warnings.is_empty()).then(|| warnings.join("; ")),
+            });
+            app.save_source(&state);
+        }
+        self.changes.send(app.id).ok();
     }
 
     /// Asks the app's sources (see the [module docs](self)) and stages
     /// the newest version, if it is newer than what the app has.
-    async fn update(&self, app: &Arc<App>) -> Result<UpdateCheck, SignedAppError> {
+    async fn update(
+        &self,
+        app: &Arc<App>,
+        warnings: &mut Vec<String>,
+    ) -> Result<UpdateCheck, SignedAppError> {
         let (sources, validators, newest) = {
             let mut state = app.state();
             state.check_started = Some(Instant::now());
@@ -401,6 +578,7 @@ impl SignedApps {
                 Ok((manifest, validators)) => answers.push((src, manifest, validators)),
                 Err(e) => {
                     warn!(app = %app.id.fmt_short(), %src, "source: {e}");
+                    warnings.push(format!("{src}: {e}"));
                     errors.push(e);
                 }
             }
@@ -413,6 +591,7 @@ impl SignedApps {
             }
         }
         let Some(best) = best else {
+            warnings.clear();
             return Err(errors.remove(0));
         };
         let (src, manifest, _) = answers[best].clone();
@@ -676,10 +855,7 @@ impl SignedApps {
             blocking(move || {
                 let mut bundle = Bundle::open(&tmp)?;
                 if bundle.manifest().as_bytes() != expected.as_bytes() {
-                    return Err(SignedAppError::Bundle {
-                        path: from,
-                        error: format!("its {MANIFEST_FILE} isn't the source's"),
-                    });
+                    return Err(SignedAppError::Incomplete { url: from });
                 }
                 bundle.extract(&files)
             })
@@ -752,6 +928,7 @@ impl App {
     fn new(
         id: PublicKey,
         dir: PathBuf,
+        changes: broadcast::Sender<PublicKey>,
         src: Option<Url>,
         current: Arc<SignedManifest>,
         staged: Option<Arc<SignedManifest>>,
@@ -759,13 +936,15 @@ impl App {
         Self {
             id,
             dir,
+            changes,
             state: Mutex::new(AppState {
                 src,
                 validators: HashMap::new(),
                 current,
                 staged,
                 check_started: None,
-                checked: None,
+                last_check: None,
+                last_ok_ms: None,
             }),
             files: tokio::sync::Mutex::new(()),
         }
@@ -785,6 +964,8 @@ impl App {
         let file = SourceFile {
             src: state.src.clone(),
             validators: state.validators.clone(),
+            last_check: state.last_check.clone(),
+            last_ok_ms: state.last_ok_ms,
         };
         let json = serde_json::to_vec_pretty(&file).expect("serializable");
         if let Err(e) = write_atomic(&self.dir.join(SOURCE), &json) {
@@ -807,6 +988,7 @@ impl App {
         state.current = staged;
         state.staged = None;
         drop(state);
+        self.changes.send(self.id).ok();
         let app = self.clone();
         tokio::spawn(async move { app.delete_unused().await });
     }
@@ -867,7 +1049,12 @@ impl AppState {
 
 /// The installed app in `dir`, if there is one whose files are all there.
 /// Its source is the remembered one, else `src`.
-fn load(dir: &Path, id: PublicKey, src: Option<Url>) -> Result<Option<App>, SignedAppError> {
+fn load(
+    dir: &Path,
+    id: PublicKey,
+    src: Option<Url>,
+    changes: broadcast::Sender<PublicKey>,
+) -> Result<Option<App>, SignedAppError> {
     let read = |name: &str| -> Result<Option<SignedManifest>, SignedAppError> {
         let raw = match fs::read(dir.join(name)) {
             Ok(raw) => raw,
@@ -906,11 +1093,17 @@ fn load(dir: &Path, id: PublicKey, src: Option<Url>) -> Result<Option<App>, Sign
     let app = App::new(
         id,
         dir.to_owned(),
+        changes,
         source.src.or(src),
         Arc::new(current),
         staged.map(Arc::new),
     );
-    app.state().validators = source.validators;
+    {
+        let mut state = app.state();
+        state.validators = source.validators;
+        state.last_check = source.last_check;
+        state.last_ok_ms = source.last_ok_ms;
+    }
     Ok(Some(app))
 }
 

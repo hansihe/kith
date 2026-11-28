@@ -136,6 +136,29 @@ interface KithBackend {
   readonly connection: KithConnection;
 }
 
+/**
+ * A signed app's versions (its manifest's `version`): the one this page
+ * was loaded from, and a newer one the phone has downloaded. A new version
+ * is served from the next page load (Kith's window offers a reload too);
+ * `updateready` fires on {@link Kith} when one is waiting.
+ *
+ * ```js
+ * window.kith?.addEventListener("updateready", () => {
+ *   showBanner(`Version ${kith.update.ready} is ready`, () => location.reload());
+ * });
+ * ```
+ */
+interface KithUpdate {
+  /**
+   * The version served now. A page loaded before an update applied keeps
+   * running the older one's code, while this says the newer: compare it
+   * with a version built into the page to tell.
+   */
+  readonly version: number;
+  /** A newer version that applies at the next page load, or null. */
+  readonly ready: number | null;
+}
+
 /** Kith's API for an app's pages. */
 interface Kith extends EventTarget {
   /**
@@ -173,8 +196,14 @@ interface Kith extends EventTarget {
    */
   addBackend(link: string): Promise<KithBackend | null>;
 
+  /**
+   * A signed app's versions; undefined for an app served by its own
+   * server.
+   */
+  readonly update?: KithUpdate;
+
   addEventListener(
-    type: "backendschange",
+    type: "backendschange" | "updateready",
     listener: (this: Kith, ev: Event) => any,
     options?: boolean | AddEventListenerOptions,
   ): void;
@@ -184,7 +213,7 @@ interface Kith extends EventTarget {
     options?: boolean | AddEventListenerOptions,
   ): void;
   removeEventListener(
-    type: "backendschange",
+    type: "backendschange" | "updateready",
     listener: (this: Kith, ev: Event) => any,
     options?: boolean | EventListenerOptions,
   ): void;

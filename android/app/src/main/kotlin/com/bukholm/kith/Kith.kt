@@ -1,6 +1,7 @@
 package com.bukholm.kith
 
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -30,12 +31,16 @@ import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.ServerState
+import uniffi.tunnel_ffi.SignedAppListener
 import uniffi.tunnel_ffi.SignedAppInfo
 import uniffi.tunnel_ffi.StateListener
 import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import uniffi.tunnel_ffi.UpdateResult
+import uniffi.tunnel_ffi.inspectBundle
+import uniffi.tunnel_ffi.inspectLink
 import java.io.File
+import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -99,20 +104,40 @@ object Kith {
      */
     val states: StateFlow<Map<String, ServerState>> = _states.asStateFlow()
 
+    private val _signed = MutableStateFlow<Map<String, SignedAppInfo>>(emptyMap())
+
+    /**
+     * What the tunnel has of each signed app (versions, the last update
+     * check), by host; empty until the tunnel runs. Updated on the main
+     * thread as the tunnel reports changes.
+     */
+    val signed: StateFlow<Map<String, SignedAppInfo>> = _signed.asStateFlow()
+
     /** Last-seen times newer than the list's, waiting to be saved, by host. */
     private val unsavedSeen = mutableMapOf<String, Long>()
     private var savingSeen: Job? = null
 
+    /** For screens: the list, the tunnel and the GeckoRuntime. */
     @MainThread
     fun start(context: Context) {
+        startCore(context)
+        Engine.runtime(this.context)
+    }
+
+    /**
+     * The list and the tunnel without the GeckoRuntime, for the background
+     * update job ([UpdateWorker]). The tunnel dials nothing by itself.
+     */
+    @MainThread
+    fun startCore(context: Context) {
         if (started) return
         started = true
         this.context = context.applicationContext
         store = AppStore(this.context)
-        Engine.runtime(this.context)
         // Small, and windows need it before their first frame.
         val saved = store.load()
         _apps.value = saved
+        Updates.schedule(this.context, saved)
         scope.launch {
             withContext(Dispatchers.IO) { WebPrompts.clearUploads(this@Kith.context) }
             val started = try {
@@ -128,9 +153,28 @@ object Kith {
                     main.post { stateChanged(host, state) }
                 }
             })
+            started.setSignedListener(object : SignedAppListener {
+                override fun onSignedApp(host: String, info: SignedAppInfo) {
+                    main.post { signedChanged(host, info) }
+                }
+            })
+            _signed.value = saved.filter { it.signed }
+                .mapNotNull { app -> started.signedApp(app.host)?.let { app.host to it } }
+                .toMap()
             tunnel.complete(started)
             pushConfig()
             refreshSeen()
+        }
+    }
+
+    /** The tunnel reported a change to the signed app at [host]. */
+    private fun signedChanged(host: String, info: SignedAppInfo) {
+        // Unsaved ones too: the debug test browser's.
+        val before = _signed.value[host]
+        _signed.value += host to info
+        pushStates()
+        if (before?.stagedVersion != info.stagedVersion || before?.version != info.version) {
+            Log.i(TAG, "SIGNED host=$host version=${info.version} staged=${info.stagedVersion}")
         }
     }
 
@@ -222,7 +266,7 @@ object Kith {
         val backends = (saved.keys + unsavedBackends.keys).associateWith { host ->
             saved[host].orEmpty() + unsavedBackends[host].orEmpty()
         }
-        Engine.setStates(_states.value, backends)
+        Engine.setStates(_states.value, backends, _signed.value)
     }
 
     /** Backends the debug test browser added without saving, by app host. */
@@ -303,9 +347,79 @@ object Kith {
      * something invalid.
      */
     suspend fun checkUpdate(host: String): UpdateResult {
-        val result = tunnel().checkUpdate(host)
+        val result = try {
+            tunnel().checkUpdate(host)
+        } catch (e: TunnelException) {
+            Log.i(TAG, "UPDATE_CHECK $host failed: $e")
+            throw e
+        }
         Log.i(TAG, "UPDATE_CHECK $host $result")
         return result
+    }
+
+    /**
+     * Checks every saved signed app that has a source, one after the
+     * other; failures are kept as each app's last check. Returns how many
+     * were checked.
+     */
+    suspend fun checkAllUpdates(): Int {
+        apps.first { it != null }
+        val tunnel = tunnel()
+        val hosts = apps.value.orEmpty().filter { it.signed }.map { it.host }
+            .filter { tunnel.signedApp(it)?.source != null }
+        for (host in hosts) {
+            try {
+                checkUpdate(host)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Kept as its last check.
+            }
+        }
+        return hosts.size
+    }
+
+    /**
+     * The escape hatch: updates the signed app at [host] from [link] (its
+     * `kith://add` link with another source, or an https URL) and, if
+     * that works, makes it the app's source, also the one saved to
+     * install it again from.
+     *
+     * @throws TunnelException if the link isn't one for this app, or its
+     * source doesn't have the app.
+     */
+    suspend fun updateFrom(host: String, link: String): UpdateResult {
+        val result = tunnel().updateFrom(host, link)
+        Log.i(TAG, "UPDATE_FROM $host $result")
+        val source = tunnel().signedApp(host)?.source
+        if (source != null) {
+            update(host) { app ->
+                app.copy(link = inspectLink("kith://add?app=${app.endpointId}&src=${Uri.encode(source)}").savedLink)
+            }
+        }
+        return result
+    }
+
+    /**
+     * Updates the signed app at [host] from the `.kith` file at [uri],
+     * which must be this app's.
+     *
+     * @return what installing it did: a newer version waits for the next
+     * page load ([BundleResult.Staged]).
+     * @throws IOException if the file can't be read.
+     * @throws TunnelException if it isn't a bundle of this app.
+     */
+    suspend fun updateFromFile(host: String, uri: Uri): BundleResult {
+        val copy = withContext(Dispatchers.IO) { Bundles.copy(context, uri) }
+        try {
+            val info = withContext(Dispatchers.IO) { inspectBundle(copy.path) }
+            if (info.app.host != host) throw TunnelException.InvalidApp("the file has another app, ${info.app.host}")
+            val result = tunnel().addBundle(copy.path)
+            Log.i(TAG, "UPDATE_FROM_FILE $host $result")
+            return result
+        } finally {
+            copy.delete()
+        }
     }
 
     /**
@@ -390,6 +504,10 @@ object Kith {
             _apps.value = list
         }
         Log.i(TAG, "APP_ADDED host=$host name=${app.name} named=${app.named}")
+        if (app.signed) {
+            tunnel().signedApp(host)?.let { _signed.value += host to it }
+            Updates.schedule(context, apps.value.orEmpty())
+        }
         pushConfig()
         background("SHORTCUT_FAILED $host") { withContext(Dispatchers.IO) { Shortcuts.added(context, app) } }
         refresh(host)
@@ -423,7 +541,9 @@ object Kith {
         fetching.remove(host)?.cancel()
         refreshed.remove(host)
         _states.value -= (backends + host).toSet()
+        _signed.value -= host
         pushStates()
+        Updates.schedule(context, apps.value.orEmpty())
         unsavedSeen.remove(host)
         try {
             withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }

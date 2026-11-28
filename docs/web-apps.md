@@ -229,6 +229,11 @@ kith sign dist --key ~/keys/notes.key --fallback /index.html \
   file. Hashed asset names (as bundlers emit) keep an open page working
   while an update arrives. A check that finds nothing new costs a `304`
   where the host supports `ETag` or `Last-Modified` (most do).
+- **Users see updates**: a window shows "Version N is ready" with Reload,
+  and the list and app info show an update waiting, or checks failing
+  and why. Your page can offer its own reload: `window.kith.update`
+  (`version`, and `ready`, the one waiting) and its `updateready` event
+  (`web/kith.d.ts`). Kith also checks once a day in the background.
 - **`--src` is written to the manifest** as where updates come from. To
   move hosting, ship a version with the new `--src`: phones switch once
   the new place answers, and keep the old one until then.

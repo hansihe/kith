@@ -26,9 +26,10 @@
 // app's own document-less fetches (see crossAppRefusal). Backend hosts are
 // never documents: not top level, not in frames.
 //
-// The app also pushes each host's connection state and each app's
-// backends ({ type: "states", states: { host: { state, path, rttMs,
-// generation } }, backends: { appHost: [{ host, name }] } }, all of it on
+// The app also pushes each host's connection state, each app's backends
+// and each signed app's versions ({ type: "states", states: { host:
+// { state, path, rttMs, generation } }, backends: { appHost: [{ host,
+// name }] }, updates: { appHost: { version, ready } } }, all of it on
 // every change), which content scripts expose to the app's pages as
 // window.kith (see page.js and web/kith.d.ts). A page's kith.addBackend
 // goes to the app as { type: "addBackend", requestId, app, link }, and the
@@ -202,7 +203,7 @@ let applying = Promise.resolve();
 
 function onNativeMessage(port, msg) {
   if (msg?.type === "states") {
-    setStates(msg.states ?? {}, msg.backends ?? {});
+    setStates(msg.states ?? {}, msg.backends ?? {}, msg.updates ?? {});
     return;
   }
   if (msg?.type === "addBackendResult") {
@@ -244,15 +245,18 @@ async function applyConfig(port, msg) {
 // before; the view it gets on connecting corrects it (firing "change").
 //
 // An app's view: { host, connection, backends: [{ id, host, url, name,
-// connection }] }, where each connection is { state, path, rttMs,
+// connection }], update }, where each connection is { state, path, rttMs,
 // generation } as the app sent it for that host (connection is null for an
-// app without its own server). Backend hosts get no registration: they are
+// app without its own server), and update is a signed app's { version,
+// ready } (null for others). Backend hosts get no registration: they are
 // never documents.
 
 /** host → { state, path, rttMs, generation }, as the app last sent it. */
 const pageStates = new Map();
 /** App origin host → [{ host, name }], as the app last sent them. */
 const backendLists = new Map();
+/** Signed app host → { version, ready }, as the app last sent them. */
+const updates = new Map();
 /** App origin host → its view as last registered. */
 const views = new Map();
 /** host → the registration for it (a promise), in the order they were made. */
@@ -271,7 +275,7 @@ function viewOf(host) {
     name: b.name ?? null,
     connection: pageStates.get(b.host) ?? NO_STATE,
   }));
-  return { host, connection: pageStates.get(host) ?? null, backends };
+  return { host, connection: pageStates.get(host) ?? null, backends, update: updates.get(host) ?? null };
 }
 
 /** A view without round-trip times: a page would see no difference. */
@@ -284,14 +288,18 @@ function viewKey(view) {
   });
 }
 
-function setStates(states, backends) {
+function setStates(states, backends, updateInfo) {
   pageStates.clear();
   for (const [host, state] of Object.entries(states)) pageStates.set(host, state);
   backendLists.clear();
   for (const [host, list] of Object.entries(backends ?? {})) {
     if (!isBackendHost(host)) backendLists.set(host, list);
   }
-  const apps = new Set(backendLists.keys());
+  updates.clear();
+  for (const [host, update] of Object.entries(updateInfo ?? {})) {
+    if (!isBackendHost(host)) updates.set(host, { version: update.version, ready: update.ready ?? null });
+  }
+  const apps = new Set([...backendLists.keys(), ...updates.keys()]);
   for (const host of pageStates.keys()) if (!isBackendHost(host)) apps.add(host);
 
   for (const host of [...views.keys()]) {

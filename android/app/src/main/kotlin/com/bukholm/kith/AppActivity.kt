@@ -240,6 +240,9 @@ class AppActivity : ComponentActivity() {
                             !painted -> ConnectingScreen(app, chrome, CONNECTING_DELAY_MS, connection)
                         }
                         StatusPill(pill, connection, onClick = ::showSheet, Modifier.align(Alignment.TopCenter))
+                        if (app.signed && offline == null) {
+                            UpdateBar(host, onReload = { reload("update") }, Modifier.align(Alignment.BottomCenter))
+                        }
                     }
                 }
                 if (sheet) {

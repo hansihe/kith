@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.TunnelException
+import uniffi.tunnel_ffi.UpdateResult
 import uniffi.tunnel_ffi.inspectBundle
 import uniffi.tunnel_ffi.inspectLink
 import java.io.File
@@ -46,7 +47,8 @@ class HomeModel : ViewModel() {
          * waiting (adding is allowed either way: the server may just be
          * offline). [saved]: the app is on the list already and the link
          * has an invite, so adding pairs it again, or [bundle] has a
-         * newer version of it.
+         * newer version of it, or ([newSource]) the link is the signed
+         * app's with another source, to update it from.
          */
         data class Confirm(
             val link: String,
@@ -57,6 +59,7 @@ class HomeModel : ViewModel() {
             val adding: Boolean = false,
             val error: String? = null,
             val bundle: BundleFile? = null,
+            val newSource: Boolean = false,
         ) : Step
     }
 
@@ -118,6 +121,17 @@ class HomeModel : ViewModel() {
             return
         }
         val saved = Kith.find(info.host)
+        // A signed app's link with another source than the app has: the
+        // escape hatch for a source that stopped working.
+        if (saved != null && saved.signed && info.source != null) {
+            val current = Kith.signed.value[saved.host]?.source
+                ?: runCatching { inspectLink(saved.link).source }.getOrNull()
+            if (info.source != current) {
+                Log.i(TAG, "ADD_NEW_SOURCE host=${info.host}")
+                step = Step.Confirm(link, info, saved.label, saved = true, newSource = true)
+                return
+            }
+        }
         if (saved != null && !info.hasInvite) {
             step = null
             openRequests.trySend(Open(saved))
@@ -161,7 +175,7 @@ class HomeModel : ViewModel() {
     }
 
     private suspend fun readBundle(context: Context, uri: Uri): Step? {
-        val copy = withContext(Dispatchers.IO) { copyBundle(context, uri) }
+        val copy = withContext(Dispatchers.IO) { Bundles.copy(context, uri) }
         try {
             val bundle = withContext(Dispatchers.IO) { inspectBundle(copy.path) }
             val info = bundle.app
@@ -194,35 +208,6 @@ class HomeModel : ViewModel() {
         }
     }
 
-    /** Copies [uri] into the cache: the tunnel reads a file, and needs to seek in it. */
-    private fun copyBundle(context: Context, uri: Uri): File {
-        val dir = File(context.cacheDir, BUNDLE_DIR)
-        // One file at a time: leftovers of earlier ones go.
-        dir.listFiles()?.forEach { it.delete() }
-        dir.mkdirs()
-        val copy = File.createTempFile("bundle", ".kith", dir)
-        try {
-            val input = context.contentResolver.openInputStream(uri) ?: throw IOException("no stream for $uri")
-            input.use { inp ->
-                copy.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    var total = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > MAX_BUNDLE_BYTES) throw IOException("larger than $MAX_BUNDLE_BYTES bytes")
-                        out.write(buf, 0, n)
-                    }
-                }
-            }
-        } catch (e: Throwable) {
-            copy.delete()
-            throw e
-        }
-        return copy
-    }
-
     private fun probe(link: String) {
         probing = viewModelScope.launch {
             val result = try {
@@ -246,9 +231,16 @@ class HomeModel : ViewModel() {
         val typed = confirm.name.trim().takeIf { it.isNotEmpty() && it != Kith.defaultName(confirm.info.endpointId) }
         viewModelScope.launch {
             try {
-                val open = when (val bundle = confirm.bundle) {
-                    null -> Open(Kith.add(confirm.link, confirm.info, typed))
-                    else -> Kith.addBundle(bundle.path, confirm.info, typed).let { (app, staged) -> Open(app, staged) }
+                val bundle = confirm.bundle
+                val open = when {
+                    confirm.newSource -> {
+                        val result = Kith.updateFrom(confirm.info.host, confirm.link)
+                        val app = Kith.find(confirm.info.host) ?: error("${confirm.info.host} was removed")
+                        Open(app, reload = result is UpdateResult.Staged)
+                    }
+                    bundle != null ->
+                        Kith.addBundle(bundle.path, confirm.info, typed).let { (app, staged) -> Open(app, staged) }
+                    else -> Open(Kith.add(confirm.link, confirm.info, typed))
                 }
                 step = null
                 openRequests.send(open)
@@ -272,10 +264,4 @@ class HomeModel : ViewModel() {
         }
     }
 
-    private companion object {
-        const val BUNDLE_DIR = "bundles"
-
-        /** The largest `.kith` file copied: well beyond any web app. */
-        const val MAX_BUNDLE_BYTES = 1L shl 30
-    }
 }

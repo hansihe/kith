@@ -50,7 +50,7 @@ the host and the device need internet.
 | 11 | `window.kith` reports the connection |
 | 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
 | 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (on the device) |
-| 14a–14e | a signed app (`e2e/signed-app`, signed with a fresh key by `kith sign` and served over http on loopback): it loads in a secure context, serves its manifest, 404s unlisted files and gives navigations the fallback, reaches the other server as its backend, can't reach the iroh app, and (on the device) has `window.kith` without a `connection` |
+| 14a–14f | a signed app (`e2e/signed-app`, signed with a fresh key by `kith sign` and served over http on loopback): it loads in a secure context, serves its manifest, 404s unlisted files and gives navigations the fallback, reaches the other server as its backend, can't reach the iroh app, and (on the device) has `window.kith` without a `connection`, and `window.kith.update` with the manifest's version |
 
 On a device, two more: the built-in extension is installed, and it set the
 prefs through its experiment API.
@@ -102,7 +102,13 @@ test app's port is reversed over adb, for check 9. Output goes to
   and pairing again from it; a signed app from a `.kith` file (installed,
   its info, updated by a newer file while its window is open, an older one
   and a file that isn't a bundle, after a restart, removed with its
-  files); manifests (names, icons, theme colours, standalone, the
+  files); a signed app updating from a GitHub-style release source
+  (installed from its link, a new release found from app info and applied
+  by the window's bar, an incomplete release shown as failing in the list
+  and app info, a link with another source, the background job scheduled
+  with its constraints and run once in a process of its own, through a
+  debug-only receiver, as WorkManager won't run a periodic job early);
+  manifests (names, icons, theme colours, standalone, the
   navigation bar override); Recents labels; pinned and recent shortcuts;
   and removal.
 - **`--network`** checks the status pill, sheet, bar dot, offline screen,

@@ -90,6 +90,18 @@ const checks = {
       ? ok(`no connection of its own; backend ${backend.id.slice(0, 8)} connected`)
       : fail(`backend ${backend.connection.state}`);
   },
+
+  "14f signed app: window.kith.update": async () => {
+    if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
+    // Kith may say it a moment after the page loads.
+    for (let i = 0; i < 30 && !window.kith?.update; i++) await new Promise((r) => setTimeout(r, 100));
+    const update = window.kith?.update;
+    if (!update) return fail("kith.update missing");
+    const text = await (await fetch("/kith.manifest")).text();
+    const version = JSON.parse(text.slice(text.indexOf("\n") + 1)).version;
+    if (update.version !== version) return fail(`version ${update.version}, the manifest says ${version}`);
+    return update.ready === null ? ok(`version ${version}, none waiting`) : fail(`ready ${update.ready}`);
+  },
 };
 
 function render(name, result) {

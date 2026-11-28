@@ -19,8 +19,10 @@
 //! A signed app (`kith://add?app=<key>&src=<url>`) has no server: its
 //! files are fetched, verified and kept on the phone, and the tunnel
 //! serves them at `<key>.alt` itself (see `tunnel_core::signed`). It has
-//! no [`ServerState`]; [`Tunnel::signed_app`] says which version it has,
-//! and [`Tunnel::check_update`] looks for a newer one. Its backends work as
+//! no [`ServerState`]; [`Tunnel::signed_app`] says which version it has
+//! and how the last update check went, [`Tunnel::check_update`] looks for
+//! a newer one, [`Tunnel::update_from`] takes another source, and
+//! [`Tunnel::set_signed_listener`] hears of changes. Its backends work as
 //! an iroh app's. A signed app can also come from a `.kith` bundle file
 //! ([`inspect_bundle`], [`Tunnel::add_bundle`]); it then has no source, and
 //! its saved link is `kith://add?app=<key>`, which only adds it again
@@ -45,9 +47,9 @@ use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, AppRouter, Bundle, BundleAdded, Credentials, IrohConnector, PathKind, Probe,
-    ServerStatus, SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck, host_for,
-    id_from_host,
+    AddLinkError, AppRouter, Bundle, BundleAdded, CheckOutcome, Credentials, FailureKind,
+    IrohConnector, PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer,
+    TargetId, UpdateCheck, host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -171,9 +173,64 @@ pub struct SignedAppInfo {
     /// its manifest declares. `None` for an app from a bundle whose
     /// manifest declares none.
     pub source: Option<String>,
-    /// When an update check last finished in this process (ms since the
+    /// The last update check (kept across restarts).
+    pub last_check: Option<LastCheckInfo>,
+    /// When a check last worked, or the app was installed (ms since the
     /// Unix epoch).
-    pub checked_ms: Option<i64>,
+    pub last_ok_ms: Option<i64>,
+}
+
+/// An update check's result, see [`SignedAppInfo::last_check`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LastCheckInfo {
+    /// When it finished (ms since the Unix epoch).
+    pub at_ms: i64,
+    pub result: CheckResult,
+    /// A source that failed while another answered (e.g. one a release
+    /// names with a typo), for app info.
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum CheckResult {
+    UpToDate {
+        version: u64,
+    },
+    Staged {
+        version: u64,
+    },
+    /// `detail` is for logs and app info's details, not a sentence.
+    Failed {
+        reason: UpdateFailure,
+        detail: String,
+    },
+}
+
+/// Why an update check failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum UpdateFailure {
+    /// No answer from the source, or not the file: offline, or the host
+    /// is down.
+    Unreachable,
+    /// The source's release is still uploading (its bundle isn't its
+    /// manifest's yet).
+    Incomplete,
+    /// The source has something that isn't the app: a bad signature, a
+    /// file that doesn't match.
+    Invalid,
+    /// No source to check.
+    NoSource,
+    Other,
+}
+
+/// Implemented by the app to hear about signed apps, see
+/// [`Tunnel::set_signed_listener`].
+#[uniffi::export(foreign)]
+pub trait SignedAppListener: Send + Sync {
+    /// `host`'s [`SignedAppInfo`] changed: a check finished, a version was
+    /// staged or applied, the app was added. Called in order from one
+    /// tunnel thread; return quickly.
+    fn on_signed_app(&self, host: String, info: SignedAppInfo);
 }
 
 /// What [`Tunnel::check_update`] found.
@@ -417,7 +474,9 @@ impl From<SignedAppError> for TunnelError {
     fn from(e: SignedAppError) -> Self {
         let detail = e.to_string();
         match e {
-            SignedAppError::Fetch { .. } => Self::Unreachable { detail },
+            SignedAppError::Fetch { .. } | SignedAppError::Incomplete { .. } => {
+                Self::Unreachable { detail }
+            }
             SignedAppError::Manifest { .. }
             | SignedAppError::Bundle { .. }
             | SignedAppError::Hash { .. }
@@ -443,6 +502,7 @@ pub struct Tunnel {
     server: Mutex<Option<JoinHandle<()>>>,
     proxy: ProxyConfig,
     listener: Arc<Mutex<Option<Arc<dyn StateListener>>>>,
+    signed_listener: Arc<Mutex<Option<Arc<dyn SignedAppListener>>>>,
     /// Makes the forwarder send every app's state to a new listener.
     resync: Arc<Notify>,
 }
@@ -517,6 +577,8 @@ impl Tunnel {
             listener.clone(),
             resync.clone(),
         ));
+        let signed_listener: Arc<Mutex<Option<Arc<dyn SignedAppListener>>>> = Arc::default();
+        runtime.spawn(forward_signed(signed.clone(), signed_listener.clone()));
         info!(port, "tunnel started");
         Ok(Arc::new(Self {
             runtime: Mutex::new(Some(runtime)),
@@ -530,6 +592,7 @@ impl Tunnel {
                 password: creds.password,
             },
             listener,
+            signed_listener,
             resync,
         }))
     }
@@ -559,12 +622,59 @@ impl Tunnel {
 
     /// The signed app at `host`, if it is one the tunnel has.
     pub fn signed_app(&self, host: String) -> Option<SignedAppInfo> {
-        let info = self.signed.info(id_from_host(&host)?)?;
-        Some(SignedAppInfo {
-            version: info.version,
-            staged_version: info.staged,
-            source: info.src.map(|s| s.to_string()),
-            checked_ms: info.checked.map(epoch_ms),
+        signed_info(&self.signed, id_from_host(&host)?)
+    }
+
+    /// Sets (or with `None`, clears) the one listener for signed apps'
+    /// changes. It gets each change as it happens, not the current
+    /// [`signed_app`](Self::signed_app)s.
+    pub fn set_signed_listener(&self, listener: Option<Arc<dyn SignedAppListener>>) {
+        *lock(&self.signed_listener) = listener;
+    }
+
+    /// The escape hatch for a signed app whose source stopped working:
+    /// fetches its manifest from `link`'s source (a `kith://add?app=…&src=…`
+    /// link with the app's key, or just an https URL) and, if it is the
+    /// app's, makes that its source and stages a newer version. Nothing
+    /// changes otherwise.
+    pub async fn update_from(
+        &self,
+        host: String,
+        link: String,
+    ) -> Result<UpdateResult, TunnelError> {
+        let id = id_from_host(&host).ok_or_else(|| TunnelError::InvalidLink {
+            detail: format!("not an app host: {host:?}"),
+        })?;
+        let invalid = |detail: String| TunnelError::InvalidLink { detail };
+        let link = link.trim();
+        let src = if link.starts_with("kith:") {
+            let link: AppLink = link
+                .parse()
+                .map_err(|e: LinkParseError| invalid(e.to_string()))?;
+            if link.publisher != id {
+                return Err(invalid(format!(
+                    "the link is for {}, not {}",
+                    link.publisher.fmt_short(),
+                    id.fmt_short()
+                )));
+            }
+            link.src
+                .ok_or_else(|| invalid("the link has no source".into()))?
+        } else {
+            AppLink::new(id, link)
+                .map_err(|e| invalid(e.to_string()))?
+                .src
+                .expect("new sets it")
+        };
+        let signed = self.signed.clone();
+        let check = self
+            .handle
+            .spawn(async move { signed.update_from(id, &src).await })
+            .await
+            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))??;
+        Ok(match check {
+            UpdateCheck::UpToDate { version } => UpdateResult::UpToDate { version },
+            UpdateCheck::Staged { version } => UpdateResult::Staged { version },
         })
     }
 
@@ -866,6 +976,62 @@ async fn forward_states(
             listener.on_state(host, state);
         }
     }
+}
+
+/// Sends signed apps' changes to the app's listener, in order.
+async fn forward_signed(
+    signed: Arc<SignedApps>,
+    listener: Arc<Mutex<Option<Arc<dyn SignedAppListener>>>>,
+) {
+    let mut events = signed.subscribe();
+    loop {
+        let ids = match events.recv().await {
+            Ok(id) => vec![id],
+            // Fell behind: every app.
+            Err(broadcast::error::RecvError::Lagged(_)) => signed
+                .hosts()
+                .iter()
+                .filter_map(|h| id_from_host(h))
+                .collect(),
+            Err(broadcast::error::RecvError::Closed) => return,
+        };
+        let Some(listener) = lock(&listener).clone() else {
+            continue;
+        };
+        for id in ids {
+            if let Some(info) = signed_info(&signed, id) {
+                listener.on_signed_app(host_for(id), info);
+            }
+        }
+    }
+}
+
+fn signed_info(signed: &SignedApps, id: EndpointId) -> Option<SignedAppInfo> {
+    let info = signed.info(id)?;
+    Some(SignedAppInfo {
+        version: info.version,
+        staged_version: info.staged,
+        source: info.src.map(|s| s.to_string()),
+        last_check: info.last_check.map(|c| LastCheckInfo {
+            at_ms: c.at_ms as i64,
+            result: match c.outcome {
+                CheckOutcome::UpToDate { version } => CheckResult::UpToDate { version },
+                CheckOutcome::Staged { version } => CheckResult::Staged { version },
+                CheckOutcome::Failed { kind, detail } => CheckResult::Failed {
+                    reason: match kind {
+                        FailureKind::Unreachable => UpdateFailure::Unreachable,
+                        FailureKind::Incomplete => UpdateFailure::Incomplete,
+                        FailureKind::Invalid => UpdateFailure::Invalid,
+                        FailureKind::NoSource => UpdateFailure::NoSource,
+                        FailureKind::Other => UpdateFailure::Other,
+                    },
+                    detail,
+                },
+            },
+            warning: c.warning,
+        }),
+        last_ok_ms: info.last_ok_ms.map(|t| t as i64),
+    })
 }
 
 fn all_states(connector: &IrohConnector) -> Vec<(String, ServerState)> {
@@ -1219,6 +1385,41 @@ mod tests {
             run(tunnel.add_bundle(v1)).unwrap(),
             BundleResult::UpToDate { version: 2 }
         );
+        // Another source: a link must be this app's, and a source that
+        // doesn't answer changes nothing.
+        let other = SecretKey::generate().public();
+        for (link, invalid) in [
+            (
+                format!("kith://add?app={other}&src=https://example.com/"),
+                true,
+            ),
+            (format!("kith://add?app={}", key.public()), true),
+            ("http://example.com/".to_owned(), true),
+            ("http://127.0.0.1:1/".to_owned(), false),
+        ] {
+            let got = tunnel
+                .handle
+                .block_on(tunnel.update_from(host.clone(), link.clone()));
+            assert!(
+                if invalid {
+                    matches!(got, Err(TunnelError::InvalidLink { .. }))
+                } else {
+                    matches!(got, Err(TunnelError::Unreachable { .. }))
+                },
+                "{link}: {got:?}"
+            );
+        }
+        let after = tunnel.signed_app(host.clone()).unwrap();
+        assert_eq!(after.source, None);
+        // The last check is still the one before.
+        assert!(matches!(
+            after.last_check.unwrap().result,
+            CheckResult::Failed {
+                reason: UpdateFailure::NoSource,
+                ..
+            }
+        ));
+
         // Its saved link adds it while it's installed, and not after.
         tunnel
             .handle

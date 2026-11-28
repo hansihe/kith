@@ -40,7 +40,7 @@ background) and when the process is killed in the background, site data
 persisting and cleared by removal (/storage), the offline screen with the
 server stopped and its auto-retry once it is back, the not-paired screen
 after `kith serve remove` and pairing again from it, a signed app from a
-.kith file, and removal.
+.kith file, a signed app updating from a release source, and removal.
 Screenshots go to the out dir.
 
 The UI check also covers web app manifests (the test app serves one per
@@ -1849,6 +1849,159 @@ def run_ui(args, out):
         step("bundle: removed with its files", z32 not in stored, f"store has {stored}")
         dev.save_log("ui-bundle")
 
+    def update_checks():
+        """Signed app updates from a release source (check 12c): GitHub
+        Releases' layout (kith.manifest and one .kith file) served on
+        loopback and reversed to the phone. Installed from its link; a
+        newer release found from app info, offered by the window's bar
+        and applied by its Reload; a release whose bundle lags its
+        manifest shows as failing in the list and app info; a link with
+        another source rescues it; the background job finds the next."""
+        work = out / "release"
+        shutil.rmtree(work, ignore_errors=True)
+        root = work / "srv"
+        root.mkdir(parents=True)
+        key = work / "publisher.key"
+        port = free_port()
+        mtime = [time.time()]
+
+        def release(version, where, src=None, bundle_of=None):
+            """Signs version `version` with source `src` (default: where it
+            is) and puts kith.manifest and notes.kith under /<where>/. With
+            `bundle_of`, the bundle is that earlier version's (a release
+            still uploading)."""
+            src = src or f"http://127.0.0.1:{port}/{where}/"
+            app = work / f"app-{version}"
+            if not app.exists():
+                shutil.copytree(args.signed_app, app)
+                for path in [app, *app.rglob("*")]:
+                    path.chmod(0o755 if path.is_dir() else 0o644)
+                index = app / "index.html"
+                index.write_text(index.read_text().replace(
+                    "<title>Kith signed app check</title>", f"<title>Kith release v{version}</title>"))
+            signed = json.loads(subprocess.run(
+                ["kith", "sign", str(app), "--key", str(key), "--version", str(version),
+                 "--src", src, "--bundle", "notes.kith"],
+                check=True, capture_output=True, text=True).stdout)
+            subprocess.run(["kith", "bundle", str(app), str(work / f"v{version}.kith")],
+                           check=True, capture_output=True)
+            dest = root / where
+            dest.mkdir(exist_ok=True)
+            shutil.copy(work / f"v{bundle_of or version}.kith", dest / "notes.kith")
+            shutil.copy(app / "kith.manifest", dest / "kith.manifest")
+            # Last-Modified has whole seconds: never the same twice.
+            mtime[0] += 2
+            for f in ("notes.kith", "kith.manifest"):
+                os.utime(dest / f, (mtime[0], mtime[0]))
+            return signed
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", port), functools.partial(Quiet, directory=str(root)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        dev.adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        try:
+            signed = release(1, "rel")
+            host = signed["host"]
+            home(clear_log=True)
+            dev.adb("shell", shlex.join(["am", "start", "-W", "-a", "android.intent.action.VIEW",
+                                         "-d", signed["link"]]))
+            ui.wait(rid="confirm_dialog")
+            ui.tap(rid="confirm_add")
+            opened = dev.wait_for_log(rf"APP_OPEN {re.escape(host)}|ADD_FAILED.*", 60)
+            wait_title("Kith release v1", timeout=30)
+            step("release: installed from its link", bool(opened and "APP_OPEN" in opened.group(0)),
+                 opened.group(0) if opened else "nothing happened")
+
+            # A new release, found from app info; the open window offers it.
+            release(2, "rel")
+            home(clear_log=True)
+            ui.tap(rid=f"menu:{host}")
+            ui.tap(rid="menu_info")
+            ui.tap(rid="check_update")
+            said = ui.wait_text("info_update", "Version 2 is ready: reload to use it")
+            last = (ui.find(ui.dump(), rid="info_last_check") or {}).get("text", "")
+            ui.screenshot(out / "release-info.png")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            listed = ui.wait_text(f"status:{host}", "Update ready", timeout=10)
+            step("release: app info finds version 2; the list says so",
+                 said == "Version 2 is ready: reload to use it" and "version 2 downloaded" in last
+                 and listed == "Update ready", f"{said!r}; last check {last!r}; list {listed!r}")
+            open_from_list(host)
+            ui.wait(rid="update_bar")
+            ui.screenshot(out / "release-bar.png")
+            ui.tap(rid="update_reload")
+            wait_title("Kith release v2", timeout=30)
+            gone = ui.wait(rid="update_bar", gone=True, timeout=10)
+            step("release: the window's bar reloads into version 2",
+                 gone is not False and f"UPDATE_BAR host={host} version=2" in dev.log())
+
+            # A release whose bundle is still the old one: failing, with why.
+            release(3, "rel", bundle_of=2)
+            home(clear_log=True)
+            ui.tap(rid="home_menu")
+            ui.tap(rid="menu_check_all")
+            failing = ui.wait_text(f"status:{host}", "Updates failing", timeout=30)
+            ui.tap(rid=f"menu:{host}")
+            ui.tap(rid="menu_info")
+            last = ui.wait(rid="info_last_check").get("text", "")
+            detail = (ui.find(ui.dump(), rid="info_check_detail") or {}).get("text", "")
+            ui.screenshot(out / "release-failing.png")
+            dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
+            step("release: an incomplete release shows as failing",
+                 failing == "Updates failing" and "isn't complete yet" in last and "notes.kith" in detail,
+                 f"list {failing!r}; last check {last!r}; details {detail!r}")
+
+            # The escape hatch: the publisher moved; a link with the new
+            # source updates the app from there.
+            moved = release(3, "new")
+            dev.adb("logcat", "-c")
+            dev.adb("shell", shlex.join(["am", "start", "-W", "-a", "android.intent.action.VIEW",
+                                         "-d", moved["link"]]))
+            ui.wait(rid="confirm_dialog")
+            text = (ui.find(ui.dump(), rid="invite_info") or {}).get("text", "")
+            ui.tap(rid="confirm_add")
+            wait_title("Kith release v3", timeout=60)
+            saved = next((a for a in store() or [] if a["host"] == host), {})
+            step("release: a link with another source updates from there",
+                 "from now on" in text and f"APP_OPEN {host} reload" in dev.log()
+                 and "%2Fnew%2F" in saved.get("link", ""), f"{text!r}; saved {saved.get('link')}")
+
+            # The background job: scheduled while a signed app is saved,
+            # daily on an unmetered network and not on low battery. Run
+            # once now in a process of its own (WorkManager won't run the
+            # periodic job early), it downloads the next release without
+            # starting GeckoView.
+            release(4, "new")
+            jobs = dev.adb("shell", "dumpsys", "jobscheduler")
+            job = re.search(rf"JOB \S+: \S+ \S*{re.escape(PACKAGE)}/androidx\.work\S*\n(?:.*\n){{0,12}}?"
+                            r".*batteryNotLow=true(?:.*\n){0,4}?.*NOT_METERED", jobs)
+            dev.adb("shell", "am", "force-stop", PACKAGE)
+            dev.adb("logcat", "-c")
+            dev.adb("shell", "am", "broadcast", "-f", "32", "-n", f"{PACKAGE}/.RunUpdatesReceiver")
+            ran = dev.wait_for_log(r"UPDATE_WORK checked=(\d+)", 60)
+            log = dev.log()
+            staged = re.search(rf"UPDATE_CHECK {re.escape(host)} Staged\(version=4\)", log)
+            step("release: the background job downloads the next release, without GeckoView",
+                 bool(job and ran and ran.group(1) == "1" and staged and "extension installed" not in log),
+                 f"job scheduled: {bool(job)}; {ran and ran.group(0)}; staged {bool(staged)}")
+            # ...and applies at the next page load.
+            open_from_list(host)
+            wait_title("Kith release v4", timeout=30)
+
+            home(clear_log=True)
+            ui.tap(rid=f"menu:{host}")
+            ui.tap(rid="remove")
+            ui.tap(rid="confirm_remove")
+            ui.wait(rid=f"app:{host}", gone=True)
+            dev.save_log("ui-release")
+        finally:
+            server.shutdown()
+            dev.adb("reverse", "--remove", f"tcp:{port}", check=False)
+
     def removed_checks():
         """After removing app: its shortcuts, icons and the removed screen."""
         pinned = shortcut(dev, app_host)
@@ -2065,6 +2218,9 @@ def run_ui(args, out):
 
             # 12b. A signed app from a .kith file.
             bundle_checks()
+
+            # 12c. Signed app updates from a release source.
+            update_checks()
 
             # 13. Remove both (menu and long-press); app's shortcuts, icons
             # and window after removal.

@@ -13,7 +13,10 @@ use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tunnel_core::iroh::{PublicKey, SecretKey};
 use tunnel_core::kith_proto::{AppLink, FileEntry, Manifest, SignedManifest};
-use tunnel_core::{BundleAdded, SignedAppError, SignedApps, UpdateCheck, bundle, host_for};
+use tunnel_core::{
+    BundleAdded, CheckOutcome, FailureKind, SignedAppError, SignedApps, UpdateCheck, bundle,
+    host_for,
+};
 
 /// A static host: paths to bytes, changed by the test. Answers with an
 /// `ETag` (the body's hash) and `304` to a matching `If-None-Match`, and
@@ -449,7 +452,10 @@ async fn updates_apply_at_the_next_page_load() {
     );
     let info = apps.info(id).unwrap();
     assert_eq!((info.version, info.staged), (5, Some(6)));
-    assert!(info.checked.is_some());
+    assert_eq!(
+        info.last_check.unwrap().outcome,
+        CheckOutcome::Staged { version: 6 }
+    );
 
     // Until a page load, the old version: subresources and frames don't
     // switch.
@@ -600,7 +606,7 @@ async fn installs_from_a_bundle_without_a_source() {
     assert_eq!(get(&apps, id, "/a%20b.txt", SUB).await.text(), "spaced");
     assert_eq!(get(&apps, id, "/docs/", SUB).await.text(), "docs");
     // No source to check (and the page load above didn't try).
-    assert!(apps.info(id).unwrap().checked.is_none());
+    assert!(apps.info(id).unwrap().last_check.is_none());
     let err = apps.check_update(id).await.unwrap_err();
     assert!(matches!(err, SignedAppError::NoSource(_)), "{err}");
 
@@ -662,13 +668,14 @@ async fn bundles_update_apps_from_either_source() {
         apps.check_update(other.public()).await.unwrap(),
         UpdateCheck::UpToDate { version: 11 }
     );
-    // A source link for the app from a bundle gives it a source.
+    // A source given for the app from a bundle becomes its source.
     source.publish(&key, 3, &[("/index.html", b"<p>v3")]);
-    apps.add(&source.link(id)).await.unwrap();
+    let src = source.link(id).src.unwrap();
     assert_eq!(
-        apps.check_update(id).await.unwrap(),
+        apps.update_from(id, &src).await.unwrap(),
         UpdateCheck::Staged { version: 3 }
     );
+    assert_eq!(apps.info(id).unwrap().src, Some(src));
 }
 
 #[tokio::test]
@@ -790,7 +797,7 @@ async fn release_sources_have_one_bundle() {
         files.insert("/rel/notes.kith".into(), current);
     }
     let err = apps.check_update(id).await.unwrap_err();
-    assert!(matches!(err, SignedAppError::Bundle { .. }), "{err}");
+    assert!(matches!(err, SignedAppError::Incomplete { .. }), "{err}");
     source
         .files
         .lock()
@@ -944,9 +951,22 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
     let new = source.url("/new");
     source.release(dir.path(), "/new", &key, 2, Some(new.clone()), V2);
     assert!(apps.check_update(id).await.is_err());
+    // Adding the app again changes nothing; a source given is checked
+    // first: one without the app (here, another app's) is refused.
     apps.add(&source.link_at(id, "/new")).await.unwrap();
+    assert!(apps.check_update(id).await.is_err());
+    let other_app = SecretKey::generate();
+    source.release(dir.path(), "/elsewhere", &other_app, 9, None, V1);
+    let elsewhere = source.link_at(id, "/elsewhere").src.unwrap();
+    let err = apps.update_from(id, &elsewhere).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::Manifest { .. }), "{err}");
     assert_eq!(
-        apps.check_update(id).await.unwrap(),
+        apps.info(id).unwrap().src.unwrap().as_str(),
+        source.url("/old")
+    );
+    let given = source.link_at(id, "/new").src.unwrap();
+    assert_eq!(
+        apps.update_from(id, &given).await.unwrap(),
         UpdateCheck::Staged { version: 2 }
     );
     assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
@@ -968,4 +988,89 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
         apps.check_update(other.public()).await.unwrap(),
         UpdateCheck::Staged { version: 2 }
     );
+}
+
+#[tokio::test]
+async fn checks_are_recorded_and_announced() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = Source::start().await;
+    let key = SecretKey::generate();
+    let id = key.public();
+    let src = source.url("/rel");
+    source.release(dir.path(), "/rel", &key, 1, Some(src.clone()), V1);
+    let store = dir.path().join("store");
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    let mut changes = apps.subscribe();
+    apps.add(&source.link_at(id, "/rel")).await.unwrap();
+    assert_eq!(changes.try_recv().unwrap(), id);
+    let installed = apps.info(id).unwrap();
+    assert!(installed.last_check.is_none() && installed.last_ok_ms.is_some());
+
+    // Up to date.
+    apps.check_update(id).await.unwrap();
+    assert_eq!(changes.try_recv().unwrap(), id);
+    let check = apps.info(id).unwrap().last_check.unwrap();
+    assert_eq!(check.outcome, CheckOutcome::UpToDate { version: 1 });
+    assert_eq!(check.warning, None);
+
+    // A release whose bundle lags its manifest: incomplete, kept as the
+    // last check, while the last success stays.
+    let ok = apps.info(id).unwrap().last_ok_ms;
+    let v1_bundle = source.files.lock().unwrap()["/rel/notes.kith"].clone();
+    source.release(dir.path(), "/rel", &key, 2, Some(src.clone()), V2);
+    source
+        .files
+        .lock()
+        .unwrap()
+        .insert("/rel/notes.kith".into(), v1_bundle);
+    let err = apps.check_update(id).await.unwrap_err();
+    assert!(matches!(err, SignedAppError::Incomplete { .. }), "{err}");
+    let info = apps.info(id).unwrap();
+    assert!(matches!(
+        info.last_check.unwrap().outcome,
+        CheckOutcome::Failed {
+            kind: FailureKind::Incomplete,
+            ..
+        }
+    ));
+    assert_eq!(info.last_ok_ms, ok);
+
+    // A release naming a source with a typo: once it is the newest, the
+    // next check works from the old source, with a warning. A staged
+    // version is announced when it applies too.
+    let typo = source.url("/rle");
+    source.release(dir.path(), "/rel", &key, 3, Some(typo.clone()), V2);
+    apps.check_update(id).await.unwrap();
+    let check = apps.info(id).unwrap().last_check.unwrap();
+    assert_eq!(check.outcome, CheckOutcome::Staged { version: 3 });
+    assert_eq!(check.warning, None);
+    apps.check_update(id).await.unwrap();
+    let check = apps.info(id).unwrap().last_check.unwrap();
+    assert_eq!(check.outcome, CheckOutcome::UpToDate { version: 3 });
+    assert!(
+        check.warning.unwrap().starts_with(&typo),
+        "names the source"
+    );
+    while changes.try_recv().is_ok() {}
+    get(&apps, id, "/", PAGE).await;
+    assert_eq!(changes.try_recv().unwrap(), id);
+
+    // All of it survives a restart.
+    drop(apps);
+    let apps = Arc::new(SignedApps::new(&store).unwrap());
+    apps.add(&source.link_at(id, "/rel")).await.unwrap();
+    let check = apps.info(id).unwrap().last_check.unwrap();
+    assert_eq!(check.outcome, CheckOutcome::UpToDate { version: 3 });
+    assert!(check.warning.is_some());
+
+    // Unreachable.
+    source.files.lock().unwrap().clear();
+    apps.check_update(id).await.unwrap_err();
+    assert!(matches!(
+        apps.info(id).unwrap().last_check.unwrap().outcome,
+        CheckOutcome::Failed {
+            kind: FailureKind::Unreachable,
+            ..
+        }
+    ));
 }

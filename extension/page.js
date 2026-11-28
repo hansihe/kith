@@ -114,6 +114,22 @@
     enumerable: true,
   });
 
+  // A signed app's versions: the one served, and one waiting for the next
+  // page load (undefined for other apps, and until Kith has said). Fires
+  // `updateready` on kith when a new one is waiting.
+  const versions = new page.Object();
+  const values = {
+    version: () => view.update?.version ?? null,
+    ready: () => view.update?.ready ?? null,
+  };
+  for (const [name, getter] of Object.entries(values)) {
+    Reflect.defineProperty(versions, name, { get: exportFunction(getter, window), enumerable: true });
+  }
+  Reflect.defineProperty(kith, "update", {
+    get: exportFunction(() => (view.update ? versions : undefined), window),
+    enumerable: true,
+  });
+
   function update(next) {
     const before = view;
     view = next;
@@ -128,6 +144,10 @@
       }
     }
     if (updateBackends(next.backends ?? [])) kith.dispatchEvent(new page.Event("backendschange"));
+    const ready = next.update?.ready ?? null;
+    if (ready !== null && ready !== (before.update?.ready ?? null)) {
+      kith.dispatchEvent(new page.Event("updateready"));
+    }
   }
 
   // kith.addBackend(link): Kith asks the user; resolves with the backend

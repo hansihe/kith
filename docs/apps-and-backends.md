@@ -3,8 +3,8 @@
 Status: steps 1 to 3 of the [order of work](#order-of-work) are built
 (backends for iroh apps, signed apps from https, local bundles; see
 [What was built](#what-was-built) for where the code chose details). Of
-step 4, [releases and updates](#releases-and-updates), part 1 is built;
-parts 2 and 3 are a proposal. Where
+step 4, [releases and updates](#releases-and-updates), parts 1 and 2 are
+built; part 3 (range requests) is a proposal. Where
 this disagrees with [design.md](design.md) or [protocol.md](protocol.md),
 those describe what exists today.
 
@@ -470,6 +470,39 @@ Step 4, part 1 (releases):
   a redirect and after a restart, a declared source taking over (and a
   typo not), and a link or a file rescuing an app.
 
+Step 4, part 2 (the phone's side):
+
+- **Each check is kept** (`source.json`): when, the result (up to date,
+  staged, or failed: no answer, a release still uploading, something that
+  isn't the app, no source), a warning when one source failed while
+  another answered, and when a check last worked. A bundle whose manifest
+  isn't the source's is "incomplete", not invalid: a release uploading.
+  The tunnel announces every change (a check, a version staged or
+  applied) to the app (`Tunnel::set_signed_listener`).
+- **The escape hatch** is `SignedApps::update_from`: the source given
+  must answer with a manifest signed by the app's key, and only then
+  becomes the remembered one; one that doesn't changes nothing, not even
+  the last check. Adding the link of an app that is added no longer
+  changes its source. On the phone: tapping a signed app's link with
+  another source asks "Update …?", and app info has "Update from a link"
+  (the link, or the https address) and "From a file". The saved link
+  follows, for installing again.
+- **The background job** (WorkManager, `UpdateWorker`) is scheduled while
+  a signed app is saved: daily, the first after 12 hours, unmetered and
+  not on low battery. It starts the list and the tunnel without the
+  GeckoRuntime; the tunnel creates iroh endpoints only to dial, so it
+  dials nothing.
+- **What shows**: the window's bar "Version N is ready" with Reload and
+  Later; the list's "Update ready", and "Updates failing" when a check
+  failed for any reason but no answer, or the source hasn't answered for
+  three days; the list's menu "Check for updates"; app info's "Last
+  check", the failure's details and a source's warning.
+- **Pages**: `window.kith.update` (`version`, `ready`) and `updateready`,
+  for signed apps only (web/kith.d.ts).
+- **Checks**: `cargo test -p tunnel-core --test signed` and the FFI's
+  tests; check 14f (`window.kith.update`) and 12c of `device-check --ui`
+  (a release source end to end, the background job run by hand).
+
 ## Alternatives considered
 
 - **One identity per backend, shared by apps through grants** (the app asks
@@ -533,4 +566,4 @@ Step 4, part 1 (releases):
       `window.kith.update`.
    3. Range requests into bundles.
 
-1 to 3, and part 1 of 4, are built.
+1 to 3, and parts 1 and 2 of 4, are built.

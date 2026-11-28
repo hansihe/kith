@@ -17,6 +17,7 @@ import org.mozilla.geckoview.WebExtension
 import uniffi.tunnel_ffi.ConnectionPath
 import uniffi.tunnel_ffi.ConnectionState
 import uniffi.tunnel_ffi.ServerState
+import uniffi.tunnel_ffi.SignedAppInfo
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -124,7 +125,11 @@ object Engine {
      * pages' `window.kith`. The full maps each time: hosts that are
      * missing are gone.
      */
-    fun setStates(states: Map<String, ServerState>, backends: Map<String, List<SavedBackend>>) {
+    fun setStates(
+        states: Map<String, ServerState>,
+        backends: Map<String, List<SavedBackend>>,
+        signed: Map<String, SignedAppInfo> = emptyMap(),
+    ) {
         val json = JSONObject()
         for ((host, state) in states) json.put(host, pageState(state))
         val lists = JSONObject()
@@ -141,7 +146,18 @@ object Engine {
                 ),
             )
         }
+        // Signed apps' versions, for window.kith.update.
+        val updates = JSONObject()
+        for ((app, info) in signed) {
+            updates.put(
+                app,
+                JSONObject()
+                    .put("version", info.version.toLong())
+                    .put("ready", info.stagedVersion?.toLong() ?: JSONObject.NULL),
+            )
+        }
         this.states = JSONObject().put("type", "states").put("states", json).put("backends", lists)
+            .put("updates", updates)
         port?.let { port -> this.states?.let { port.postMessage(it) } }
     }
 

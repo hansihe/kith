@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -55,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -70,6 +72,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bukholm.kith.HomeModel.Step
+import kotlinx.coroutines.launch
 import uniffi.tunnel_ffi.ProbeResult
 
 /**
@@ -140,7 +143,7 @@ class HomeActivity : ComponentActivity() {
 private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
     Scaffold(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
-        topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu() }) },
+        topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu(apps.orEmpty()) }) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = model::startPaste,
@@ -156,12 +159,17 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
                 apps.isEmpty() -> EmptyState(Modifier.align(Alignment.Center))
                 else -> {
                     val states by Kith.states.collectAsStateWithLifecycle()
+                    val signed by Kith.signed.collectAsStateWithLifecycle()
                     val now = rememberNow()
                     LazyColumn(Modifier.fillMaxSize().testTag("app_list")) {
                         items(apps, key = { it.host }) { app ->
                             AppRow(
                                 app,
-                                AppConnection(states[app.host], app.lastSeen).listText(now),
+                                if (app.signed) {
+                                    signed[app.host]?.listText(now)
+                                } else {
+                                    AppConnection(states[app.host], app.lastSeen).listText(now)
+                                },
                                 onOpen = { onOpen(app, false) },
                                 onConnection = { onOpen(app, true) },
                                 show = { model.dialog = it },
@@ -186,8 +194,9 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
 /** The list's own menu (⋮ in the bar): About Kith. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun HomeMenu() {
+private fun HomeMenu(apps: List<SavedApp>) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { menu = true }, modifier = Modifier.testTag("home_menu")) {
@@ -198,6 +207,20 @@ private fun HomeMenu() {
             onDismissRequest = { menu = false },
             modifier = Modifier.semantics { testTagsAsResourceId = true },
         ) {
+            if (apps.any { it.signed }) {
+                DropdownMenuItem(
+                    text = { Text("Check for updates") },
+                    onClick = {
+                        menu = false
+                        scope.launch {
+                            val checked = Kith.checkAllUpdates()
+                            val text = if (checked == 0) "No app has a source to check" else "Checked $checked"
+                            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("menu_check_all"),
+                )
+            }
             DropdownMenuItem(
                 text = { Text("About Kith") },
                 onClick = {
@@ -356,7 +379,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
         title = {
             Text(
                 when {
-                    step.bundle != null && step.saved -> "Update ${step.name}?"
+                    (step.bundle != null || step.newSource) && step.saved -> "Update ${step.name}?"
                     step.saved -> "Pair ${step.name} again?"
                     else -> "Add this app?"
                 },
@@ -377,6 +400,10 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                 val bundle = step.bundle
                 Text(
                     when {
+                        step.newSource && source != null ->
+                            "Gets this app from ${Uri.parse(source).host} from now on, if it has the app " +
+                                "signed by the same key. A newer version there is used from the app's next " +
+                                "page load."
                         bundle?.installed != null ->
                             "Version ${bundle.version} of this app, from a file. This phone has version " +
                                 "${bundle.installed}; the new one is used from the app's next page load."
@@ -435,7 +462,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                 Text(
                     when {
                         step.error != null -> "Try again"
-                        step.bundle != null && step.saved -> "Update"
+                        (step.bundle != null || step.newSource) && step.saved -> "Update"
                         else -> "Add"
                     },
                 )

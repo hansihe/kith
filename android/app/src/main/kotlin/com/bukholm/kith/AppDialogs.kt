@@ -1,7 +1,20 @@
 package com.bukholm.kith
 
 import android.net.Uri
+import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import uniffi.tunnel_ffi.BundleResult
+import uniffi.tunnel_ffi.CheckResult
+import uniffi.tunnel_ffi.TunnelException
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -173,12 +186,46 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
     val connection = rememberConnection(app)
     val now = rememberNow()
     val scope = rememberCoroutineScope()
-    // A signed app: what the tunnel has, and the last update check.
-    var signed by remember { mutableStateOf<SignedAppInfo?>(null) }
-    var checking by remember { mutableStateOf(false) }
-    var checked by remember { mutableStateOf<String?>(null) }
-    if (app.signed) {
-        LaunchedEffect(app.host, checking) { if (!checking) signed = Kith.signedApp(app.host) }
+    // A signed app: what the tunnel has (kept current), and what the last
+    // action here found.
+    val signedApps by Kith.signed.collectAsStateWithLifecycle()
+    var fetched by remember { mutableStateOf<SignedAppInfo?>(null) }
+    if (app.signed) LaunchedEffect(app.host) { fetched = Kith.signedApp(app.host) }
+    val signed = signedApps[app.host] ?: fetched
+    var busy by remember { mutableStateOf(false) }
+    var said by remember { mutableStateOf<String?>(null) }
+    var askLink by remember { mutableStateOf(false) }
+
+    /** Runs [action] (one at a time) and shows what it says, or why it failed. */
+    fun act(action: suspend () -> String) {
+        busy = true
+        scope.launch {
+            said = try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                when (e) {
+                    is TunnelException.InvalidLink -> "That isn't a link to this app, or an https address."
+                    is TunnelException.InvalidApp -> "That isn't this app: a signature or a file doesn't match."
+                    is java.io.IOException -> "Couldn't read the file."
+                    else -> Kith.describe(e)
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            act {
+                when (val result = Kith.updateFromFile(app.host, it)) {
+                    is BundleResult.Staged -> "Version ${result.version} is ready: reload to use it"
+                    is BundleResult.UpToDate -> "This phone has version ${result.version} already"
+                    is BundleResult.Installed -> "Version ${result.version} is installed"
+                }
+            }
+        }
     }
     AlertDialog(
         onDismissRequest = dismiss,
@@ -186,7 +233,10 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
         icon = { AppIcon(app, size = 48.dp) },
         title = { Text(app.label) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 InfoRow("Fingerprint", app.fingerprint, monospace = true, tag = "info_fingerprint")
                 if (app.signed) {
                     val info = signed
@@ -209,7 +259,28 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                         },
                         tag = "info_version",
                     )
-                    checked?.let { InfoRow("Update", it, tag = "info_update") }
+                    if (info?.source != null) {
+                        InfoRow("Last check", info.lastCheck?.text(now) ?: "Not yet", tag = "info_last_check")
+                    }
+                    (info?.lastCheck?.result as? CheckResult.Failed)?.let {
+                        InfoRow("Details", it.detail, small = true, tag = "info_check_detail")
+                    }
+                    info?.lastCheck?.warning?.let {
+                        InfoRow("Note", "A source didn't work: $it", small = true, tag = "info_check_warning")
+                    }
+                    said?.let { InfoRow("Update", it, tag = "info_update") }
+                    Row {
+                        TextButton(
+                            onClick = { askLink = true },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("update_from_link"),
+                        ) { Text("Update from a link") }
+                        TextButton(
+                            onClick = { pickFile.launch(arrayOf("*/*")) },
+                            enabled = !busy,
+                            modifier = Modifier.testTag("update_from_file"),
+                        ) { Text("From a file") }
+                    }
                 } else {
                     InfoRow("Connection", connection.stateText, tag = "info_connection")
                     InfoRow("Last seen", connection.lastSeenText(now), tag = "info_last_seen")
@@ -234,40 +305,86 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
             {
                 TextButton(
                     onClick = {
-                        checking = true
-                        scope.launch {
-                            checked = try {
-                                when (val result = Kith.checkUpdate(app.host)) {
-                                    is UpdateResult.UpToDate -> "Up to date"
-                                    is UpdateResult.Staged -> "Version ${result.version} is ready: reload to use it"
-                                }
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                Kith.describe(e)
-                            } finally {
-                                checking = false
+                        act {
+                            when (val result = Kith.checkUpdate(app.host)) {
+                                is UpdateResult.UpToDate -> "Up to date"
+                                is UpdateResult.Staged -> "Version ${result.version} is ready: reload to use it"
                             }
                         }
                     },
-                    enabled = !checking,
+                    enabled = !busy,
                     modifier = Modifier.testTag("check_update"),
-                ) { Text(if (checking) "Checking…" else "Check for updates") }
+                ) { Text(if (busy) "Checking…" else "Check for updates") }
             }
         } else {
             null
         },
     )
+    if (askLink) {
+        UpdateFromLinkDialog(
+            dismiss = { askLink = false },
+            update = { link ->
+                askLink = false
+                act {
+                    when (val result = Kith.updateFrom(app.host, link)) {
+                        is UpdateResult.UpToDate -> "Up to date; it updates from there now"
+                        is UpdateResult.Staged -> "Version ${result.version} is ready: reload to use it"
+                    }
+                }
+            },
+        )
+    }
+    LaunchedEffect(said) { said?.let { Log.i(TAG, "APP_INFO_UPDATE host=${app.host} $it") } }
+}
+
+/**
+ * The escape hatch for a signed app whose source stopped working: the
+ * app's link with another source, or the address of one.
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun UpdateFromLinkDialog(dismiss: () -> Unit, update: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("update_link_dialog"),
+        title = { Text("Update from a link") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "The app's link from its publisher, or the https address of its files. Kith " +
+                        "checks that the app there is signed by the same key before using it.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Link or address") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth().testTag("update_link_field"),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { update(text.trim()) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.testTag("update_link_go"),
+            ) { Text("Update") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 /** A label and its value, in the app info dialog and the connection sheet. */
 @Composable
-fun InfoRow(label: String, value: String, monospace: Boolean = false, tag: String? = null) {
+fun InfoRow(label: String, value: String, monospace: Boolean = false, small: Boolean = false, tag: String? = null) {
     Row {
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(120.dp))
         Text(
             value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = if (small) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
             fontFamily = if (monospace) FontFamily.Monospace else null,
             modifier = if (tag != null) Modifier.testTag(tag) else Modifier,
         )
