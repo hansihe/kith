@@ -50,10 +50,15 @@ empty (anything deferred moves to [roadmap.md](roadmap.md)).
 
 ## Next
 
-- [ ] **Resource bounds.** No cap on an app's total size (20,000 × 256 MiB;
+- [x] **Resource bounds.** No cap on an app's total size (20,000 × 256 MiB;
   deflate expands ~1000:1); `respond` reads whole files into memory (large
   files can take the process down); the zip central directory is loaded
   whole; `bundle.*.tmp` is left behind when the process is killed.
+  Documented rather than capped (design.md "Sizes"): apps are ones you
+  chose to add. Left as robustness fixes:
+  - [ ] Serve files as a stream (and ranges) instead of reading them
+    whole.
+  - [ ] Remove a signed app's leftover `*.tmp` files when it's opened.
 - [ ] **Signed apps' offline and removed screens** talk about servers and
   invite links (`Recovery.kt` NoSource → Unreachable, `OfflineScreen.kt`).
 - [ ] **A signed app's install can't be cancelled** while it downloads
@@ -127,7 +132,7 @@ empty (anything deferred moves to [roadmap.md](roadmap.md)).
 - [ ] design.md facts that don't match the code: the backend confirm
   sheet's wording; the app's own server listed with its backends; links
   to other apps keep their path; the window reloads after an update from a
-  file; Limits (no total cap); `http://` only on loopback (redirects).
+  file; `http://` only on loopback (redirects).
 - [x] design.md "Sources": the escape hatch remembering an older source
   (until fixed).
 - [ ] README: the add link is printed only with `--src`, inside the JSON;

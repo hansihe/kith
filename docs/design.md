@@ -260,6 +260,29 @@ That's why https sources need no HTTP rewriting (`Host`, `Location`,
 `Set-Cookie`): the page never talks to the static host, and Kith fetches
 from it like a download.
 
+### Sizes
+
+Kith is for apps you chose to add, mostly your own, so it bounds what a
+mistake costs rather than defending the phone's storage from a publisher:
+
+- **Limited:** each file (256 MiB), the number of files (20,000), the
+  manifest (4 MiB) and a bundle fetched from a source (1 GiB)
+  ([protocol.md](protocol.md#signed-app-manifests)). A file is checked
+  against its hash as it arrives, and a deflated bundle entry stops at
+  the file limit, so a damaged or wrong file costs at most that much.
+- **Not limited:** an app's total size. Within the limits above, an app
+  can be very large (20,000 files of 256 MiB each), and adding it fills
+  the phone's storage as any large download would. Remove the app to get
+  the space back.
+- **Memory:** a file is read whole before it is served (there are no
+  range requests yet), and a bundle's list of entries is read whole when
+  it is opened. A file of a few hundred MiB, such as a video, costs that
+  much memory for each request for it.
+- **Interrupted downloads:** a bundle or file being fetched goes to a
+  `*.tmp` file in the app's directory of the store, removed when the fetch
+  ends or fails; if the process is killed partway, it stays until the app
+  is removed.
+
 ### Adding a signed app
 
 ```

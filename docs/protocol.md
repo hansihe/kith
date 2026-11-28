@@ -140,7 +140,8 @@ parsed. Unknown JSON fields are ignored. Why it looks like this is in
   `..` segments, `\`, `?`, `#` or control characters. `/kith.manifest` is
   reserved.
 - **Limits**: at most 20,000 files and 4 MiB of manifest; each file at most
-  256 MiB; a bundle fetched from a source at most 1 GiB.
+  256 MiB; a bundle fetched from a source at most 1 GiB. There is no limit
+  on an app's total size ([design.md](design.md#sizes)).
 - A bundle fetched from a source must hold the very manifest the source
   served, byte for byte.
 
