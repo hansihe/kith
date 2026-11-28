@@ -439,6 +439,10 @@ pub enum TunnelError {
     /// it. Also from checking such an app for updates.
     #[error("no source: {detail}")]
     NoSource { detail: String },
+    /// A source given for a signed app has an older version than the phone
+    /// (`version` < `have`); the app keeps its source.
+    #[error("the source has version {version}, older than this phone's {have}")]
+    OlderVersion { version: u64, have: u64 },
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -482,6 +486,7 @@ impl From<SignedAppError> for TunnelError {
             | SignedAppError::Hash { .. }
             | SignedAppError::TooLarge { .. } => Self::InvalidApp { detail },
             SignedAppError::NoSource(_) => Self::NoSource { detail },
+            SignedAppError::Older { version, have, .. } => Self::OlderVersion { version, have },
             SignedAppError::NotAdded(_) | SignedAppError::Io(_) => Self::Other { detail },
         }
     }

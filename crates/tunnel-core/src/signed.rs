@@ -122,6 +122,15 @@ pub enum SignedAppError {
     /// files can't be fetched, nor updates checked for.
     #[error("{0} has no source: it is installed from a bundle file")]
     NoSource(String),
+    /// A source given for an app ([`SignedApps::update_from`]) has an
+    /// older version than the phone: switching to it would hold the app
+    /// back, so the source the app has stays.
+    #[error("{from} has version {version}, older than this phone's {have}")]
+    Older {
+        from: String,
+        version: u64,
+        have: u64,
+    },
     #[error("storage: {0}")]
     Io(#[from] io::Error),
 }
@@ -208,7 +217,7 @@ impl SignedAppError {
             | Self::Hash { .. }
             | Self::TooLarge { .. } => FailureKind::Invalid,
             Self::NoSource(_) => FailureKind::NoSource,
-            Self::NotAdded(_) | Self::Io(_) => FailureKind::Other,
+            Self::NotAdded(_) | Self::Older { .. } | Self::Io(_) => FailureKind::Other,
         }
     }
 }
@@ -367,8 +376,10 @@ impl SignedApps {
 
     /// The escape hatch: fetches the app's manifest from `src`, a source
     /// the user gives (an add link's, for an app the phone has). If it is
-    /// signed by the app's key, `src` becomes the remembered source, and a
-    /// newer version is staged. If it isn't, nothing changes.
+    /// signed by the app's key and its version is at least the app's
+    /// newest, `src` becomes the remembered source, and a newer version is
+    /// staged. Otherwise nothing changes: an old release (a stale mirror,
+    /// say) would hold the app back ([`SignedAppError::Older`]).
     pub async fn update_from(
         &self,
         id: PublicKey,
@@ -381,7 +392,15 @@ impl SignedApps {
             let (manifest, validators) =
                 fetch_manifest_with(&self.http, src, Some(id), None).await?;
             let manifest = manifest.expect("no validators sent");
-            let check = if manifest.version() > app.state().newest() {
+            let have = app.state().newest();
+            if manifest.version() < have {
+                return Err(SignedAppError::Older {
+                    from: src.to_string(),
+                    version: manifest.version(),
+                    have,
+                });
+            }
+            let check = if manifest.version() > have {
                 self.stage(&app, manifest, Files::Fetch(src.clone()))
                     .await?
             } else {

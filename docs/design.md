@@ -251,7 +251,10 @@ already.
   `Accept` with `text/html`) to unlisted paths get the `fallback`; other
   unlisted paths are 404. `/kith.manifest` is the manifest, so a page can
   read its own version.
-- The app works offline from the store, with or without a service worker.
+- The app works offline from the store, without a service worker. One
+  that answers page loads from its own cache keeps updates from applying,
+  since they apply when a page load reaches Kith
+  ([web-apps.md](web-apps.md#signed-apps-no-server-for-the-pages)).
 
 That's why https sources need no HTTP rewriting (`Host`, `Location`,
 `Set-Cookie`): the page never talks to the static host, and Kith fetches
@@ -309,8 +312,10 @@ Which source a phone uses:
 - **Escape hatch**: a link with the app's key and another `src`, or a
   `.kith` file, opened by the user for an app they have, updates it from
   there (`SignedApps::update_from`). The source given must answer with a
-  manifest signed by the app's key, and only then becomes the remembered
-  one; one that doesn't changes nothing, not even the last check.
+  manifest signed by the app's key, in a version no older than the
+  phone's, and only then becomes the remembered one; one that doesn't
+  changes nothing, not even the last check. (A mirror of an old release
+  would otherwise hold the app back for good.)
 
 ### Updates
 
@@ -400,9 +405,17 @@ range, the file replaced meanwhile).
   `kith.manifest` and signs it; `--src <url>` writes `source` (so the add
   link's source is also where updates come from), `--bundle <name>` writes
   `bundle`. The key can come from the environment (`KITH_PUBLISHER_KEY`,
-  hex), so a CI secret works as it is. The version defaults to the Unix
-  time in seconds, so every build is newer without keeping state, and
-  re-running an old workflow rolls nothing back.
+  hex), so a CI secret works as it is. A key file is made only with
+  `--new-key`, so a mistyped path can't start a new app, and `kith sign`
+  refuses a key inside the directory, symlinks out of it, and signing over
+  a manifest of another key; hidden files (but `.well-known`) are left
+  out. The version defaults to the Unix
+  time in seconds, so every build is newer without keeping state. That is
+  the time of signing, not of the code: signing an old commit again
+  publishes it as the newest version. From CI, `--version` with the
+  commit's time (`git log -1 --format=%ct`) keeps versions in commit
+  order, so re-running an old workflow is refused by phones that have a
+  newer one.
 - **`kith manifest show <dir|url|file.kith>`** verifies and prints one.
 - The key can be kept offline so that compromising the static host or CI
   alone can't ship code. Losing it means a new app: a new key is a new
@@ -581,6 +594,15 @@ its recent one.
   the default browser or the app that handles them. Schemes that would
   reach Kith's own files or pick a component (`file:`, `content:`,
   `intent:`, `android-app:` and similar) are never handed out.
+- **Leaving takes a tap.** All of these (another app's window, the add
+  sheet, `kith://` links and their add and update sheets, other apps)
+  follow a tap on a link at once. A leave that no tap started (a script, a
+  redirect, `window.open` from a timer) asks first, "Open …?", one at a
+  time; after a no, such leaves are dropped until the page loads again. So
+  an app or its server can't bring up other apps or Kith's own sheets
+  unasked. Kith's confirm sheets also keep their button disabled for half a
+  second after what they ask about appears or changes, so a tap meant for
+  the page can't confirm one that replaced it.
 - **Chrome** follows the manifest's `display_override` (first supported
   mode) or `display`:
 
@@ -622,8 +644,8 @@ looks for them.
   ready", with Reload and Later. Pages get `window.kith.update` and its
   `updateready` event, to offer their own reload.
 - **The list** says "Update ready" for an app with a staged version, and
-  "Updates failing" when a check failed for any reason but no answer, or
-  the source hasn't answered for three days.
+  "Updates failing" when a check failed for any reason but no answer or a
+  release still uploading, or when no check has worked for three days.
 - **App info** shows the source ("A file" for none), the version and one
   waiting, the last check and what it found, a failure's details and a
   source's warning, with Check for updates, Update from a link (a link or

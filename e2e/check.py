@@ -317,7 +317,7 @@ class Backend:
         key.unlink(missing_ok=True)
         self.signed_port = free_port()
         signed = json.loads(subprocess.run(
-            ["kith", "sign", str(src), "--key", str(key), "--fallback", "/index.html",
+            ["kith", "sign", str(src), "--key", str(key), "--new-key", "--fallback", "/index.html",
              "--src", f"http://127.0.0.1:{self.signed_port}/"],
             check=True, capture_output=True, text=True).stdout)
         self.signed_link, self.signed_host = signed["link"], signed["host"]
@@ -832,6 +832,12 @@ class Ui:
         """Taps a node, at fraction `fx` of its width (list rows: near the
         left, clear of a picture-in-picture window at the top right)."""
         node = node or self.wait(rid, text, timeout)
+        # Confirm buttons are disabled for a moment after their dialog
+        # appears (rememberArmed): a tap then would be lost.
+        deadline = time.time() + timeout
+        while node.get("enabled") == "false" and time.time() < deadline:
+            time.sleep(0.3)
+            node = self.find(self.dump(), node.get("resource-id") or None, text) or node
         x1, y1, x2, y2 = bounds(node)
         x, y = x1 + int((x2 - x1) * fx), (y1 + y2) // 2
         if long:
@@ -1744,7 +1750,8 @@ def run_ui(args, out):
             index.write_text(index.read_text().replace(
                 "<title>Kith signed app check</title>", f"<title>Kith bundle v{version}</title>"))
             signed = json.loads(subprocess.run(
-                ["kith", "sign", str(src), "--key", str(key), "--version", str(version)],
+                ["kith", "sign", str(src), "--key", str(key), "--version", str(version)]
+                + ([] if key.exists() else ["--new-key"]),
                 check=True, capture_output=True, text=True).stdout)
             bundle = work / f"v{version}.kith"
             subprocess.run(["kith", "bundle", str(src), str(bundle)], check=True, capture_output=True)
@@ -1887,7 +1894,7 @@ def run_ui(args, out):
                     (app / name).write_bytes(random.Random(seed).randbytes(200_000))
             signed = json.loads(subprocess.run(
                 ["kith", "sign", str(app), "--key", str(key), "--version", str(version),
-                 "--src", src, "--bundle", "notes.kith"],
+                 "--src", src, "--bundle", "notes.kith"] + ([] if key.exists() else ["--new-key"]),
                 check=True, capture_output=True, text=True).stdout)
             subprocess.run(["kith", "bundle", str(app), str(work / f"v{version}.kith")],
                            check=True, capture_output=True)
@@ -1977,21 +1984,27 @@ def run_ui(args, out):
             step("release: the window's bar reloads into version 2",
                  gone is not False and f"UPDATE_BAR host={host} version=2" in dev.log())
 
-            # A release whose bundle is still the old one: failing, with why.
+            # A release whose bundle is still the old one (still uploading):
+            # app info says why, but the list doesn't call it failing yet.
             release(3, "rel", bundle_of=2)
             home(clear_log=True)
             ui.tap(rid="home_menu")
             ui.tap(rid="menu_check_all")
-            failing = ui.wait_text(f"status:{host}", "Updates failing", timeout=30)
             ui.tap(rid=f"menu:{host}")
             ui.tap(rid="menu_info")
-            last = ui.wait(rid="info_last_check").get("text", "")
+            last = ""
+            deadline = time.time() + 30
+            while "isn't complete yet" not in last and time.time() < deadline:
+                last = (ui.find(ui.dump(), rid="info_last_check") or {}).get("text", "")
+                time.sleep(0.3)
             detail = (ui.find(ui.dump(), rid="info_check_detail") or {}).get("text", "")
             ui.screenshot(out / "release-failing.png")
             dev.adb("shell", "input", "keyevent", "KEYCODE_BACK")
-            step("release: an incomplete release shows as failing",
-                 failing == "Updates failing" and "isn't complete yet" in last and "notes.kith" in detail,
-                 f"list {failing!r}; last check {last!r}; details {detail!r}")
+            ui.wait(rid="home_menu")
+            listed = (ui.find(ui.dump(), rid=f"status:{host}") or {}).get("text", "")
+            step("release: an incomplete release isn't failing yet; app info says why",
+                 "Updates failing" not in listed and "isn't complete yet" in last and "notes.kith" in detail,
+                 f"list {listed!r}; last check {last!r}; details {detail!r}")
 
             # The escape hatch: the publisher moved; a link with the new
             # source updates the app from there.

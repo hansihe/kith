@@ -1111,6 +1111,26 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
         apps.info(id).unwrap().src.unwrap().as_str(),
         source.url("/old")
     );
+    // A mirror of an older release, signed by the app's key, is refused
+    // too: it would hold the app back.
+    source.release(dir.path(), "/stale", &key, 0, None, V1);
+    let stale = source.link_at(id, "/stale").src.unwrap();
+    let err = apps.update_from(id, &stale).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SignedAppError::Older {
+                version: 0,
+                have: 1,
+                ..
+            }
+        ),
+        "{err}"
+    );
+    assert_eq!(
+        apps.info(id).unwrap().src.unwrap().as_str(),
+        source.url("/old")
+    );
     let given = source.link_at(id, "/new").src.unwrap();
     assert_eq!(
         apps.update_from(id, &given).await.unwrap(),

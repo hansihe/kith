@@ -44,5 +44,9 @@ name = "axum"
 required-features = ["axum", "qr"]
 
 [[example]]
+name = "backend"
+required-features = ["axum", "qr"]
+
+[[example]]
 name = "proxy"
 required-features = ["qr"]

@@ -78,8 +78,11 @@ object Updates {
         work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
     }
 
-    /** How long a source may not answer before the list says so. */
-    const val UNREACHABLE_GRACE_MS = 3 * 24 * 60 * 60_000L
+    /**
+     * How long a source may not answer, or have a release that isn't
+     * complete, before the list says so.
+     */
+    const val FAILING_GRACE_MS = 3 * 24 * 60 * 60_000L
 }
 
 /**
@@ -137,8 +140,8 @@ object Bundles {
 
 /**
  * The list's line for a signed app: "Update ready", "Updates failing" (a
- * check failed for a reason other than no answer, or the source hasn't
- * answered for [Updates.UNREACHABLE_GRACE_MS]), else null.
+ * check failed, other than for no answer or a release still uploading, or
+ * no check has worked for [Updates.FAILING_GRACE_MS]), else null.
  */
 fun SignedAppInfo.listText(now: Long): String? = when {
     stagedVersion != null -> "Update ready"
@@ -148,9 +151,10 @@ fun SignedAppInfo.listText(now: Long): String? = when {
 
 fun SignedAppInfo.failing(now: Long): Boolean {
     val failed = lastCheck?.result as? CheckResult.Failed ?: return false
-    if (failed.reason != UpdateFailure.UNREACHABLE) return true
+    // Both usually pass: the phone is offline, the publisher is uploading.
+    if (failed.reason != UpdateFailure.UNREACHABLE && failed.reason != UpdateFailure.INCOMPLETE) return true
     val ok = lastOkMs ?: return true
-    return now - ok > Updates.UNREACHABLE_GRACE_MS
+    return now - ok > Updates.FAILING_GRACE_MS
 }
 
 /** App info's "Last check": "5 min ago: up to date", or why it failed. */

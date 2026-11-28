@@ -59,7 +59,8 @@ workspace's `uniffi-bindgen`, and copies `extension/` into the APK's assets.
 
 Debug builds are debuggable and add what the e2e checks use: a test browser
 activity and an alias of the app window that only adb may start, verbose
-logs (with page URLs), remote debugging and `about:config`. Release
+logs (with page URLs and titles, prompt text and answers, picked files'
+names), remote debugging and `about:config`. Release
 builds have none of them; signing them is described in
 [releasing.md](releasing.md#signing-locally).
 

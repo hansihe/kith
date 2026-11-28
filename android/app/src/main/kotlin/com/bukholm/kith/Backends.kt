@@ -247,9 +247,11 @@ fun BackendRequestDialog(app: SavedApp, request: Kith.BackendRequest, done: () -
             }
         },
         confirmButton = {
+            // A page brings this up: no tap meant for the page confirms it.
+            val armed = rememberArmed(request)
             TextButton(
                 onClick = { answer(true) },
-                enabled = !adding,
+                enabled = !adding && armed,
                 modifier = Modifier.testTag("backend_request_allow"),
             ) {
                 if (adding) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Allow")

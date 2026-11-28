@@ -25,9 +25,12 @@
         <!-- The app list. One instance; kith://add links (QR codes scanned
              by the system camera, or tapped) and .kith files (signed apps'
              bundles, opened from a file manager, a download or a chat)
-             come here. -->
+             come here. It handles configuration changes itself, so a
+             rotation keeps its dialogs, what they hold and what they're
+             doing. -->
         <activity
             android:name=".HomeActivity"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|density|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>

@@ -71,17 +71,25 @@ enum Command {
     /// DIR/kith.manifest, signed with the publisher key. Upload the files
     /// first and kith.manifest last.
     ///
+    /// Hidden files and directories (.git, .env) are left out, except
+    /// .well-known; symlinks must point inside DIR.
+    ///
     /// Prints one JSON line with the app's id, hostname and version (and
     /// its add link, with --src) on stdout.
     Sign {
         /// The build output: every file under it is part of the app.
         dir: PathBuf,
-        /// File with the publisher's secret key (hex), created if missing.
-        /// The key is the app's identity and origin: keep it secret and
-        /// back it up. Without --key, the key (hex) comes from the
+        /// File with the publisher's secret key (hex), outside DIR. The key
+        /// is the app's identity and origin: keep it secret and back it
+        /// up. Without --key, the key (hex) comes from the
         /// KITH_PUBLISHER_KEY environment variable, e.g. a CI secret.
         #[arg(long)]
         key: Option<PathBuf>,
+        /// Create the --key file, as a new key: a new app. Refused if the
+        /// file exists; without it, a missing --key file is an error (so a
+        /// typo doesn't start a new app).
+        #[arg(long, requires = "key")]
+        new_key: bool,
         /// Version number; must be higher than the last release's.
         /// Default: the current Unix time in seconds.
         #[arg(long)]
@@ -328,6 +336,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Sign {
             dir,
             key,
+            new_key,
             version,
             fallback,
             src,
@@ -335,6 +344,7 @@ async fn main() -> anyhow::Result<()> {
         } => sign::sign(sign::Sign {
             dir,
             key,
+            new_key,
             version,
             fallback,
             src,

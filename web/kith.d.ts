@@ -121,9 +121,10 @@ interface KithConnection extends EventTarget {
  *
  * The backend is another origin of the same site (`http://<backend
  * id>.<app id>.alt`), so requests to it are cross-origin: the backend
- * answers with `Access-Control-Allow-Origin: http://<app id>.alt` (and
- * `Access-Control-Allow-Credentials: true` for cookies). It can't be
- * loaded as a page or in a frame.
+ * must answer with `Access-Control-Allow-Origin: http://<app id>.alt` (and
+ * `Access-Control-Allow-Credentials: true` for cookies), and answer
+ * preflights. Kith doesn't add these headers, nor does kith-server; see
+ * its `examples/backend.rs`. It can't be loaded as a page or in a frame.
  */
 interface KithBackend {
   /** The backend's endpoint id, in z-base-32. */

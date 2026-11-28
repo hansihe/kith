@@ -100,8 +100,9 @@ fingerprint; confirm, and the app opens.
 - `kith serve clients --state ./state` lists paired phones;
   `kith serve remove --state ./state <id>` removes one (a running server
   disconnects it within seconds).
-- Your app gets requests with `Host: <id>.alt`. Frameworks that check the
-  host must accept it. See [docs/web-apps.md](docs/web-apps.md) for what
+- Your app gets requests with `Host: <id>.alt` (and
+  `<id>.<app id>.alt` when it is another app's backend). Frameworks that
+  check the host must accept it. See [docs/web-apps.md](docs/web-apps.md) for what
   else matters to web apps.
 
 ### Embedding the server in a Rust app
@@ -135,8 +136,11 @@ things that are fine to be public.
 A static build needs no server for its pages:
 
 ```sh
-kith sign dist --key notes.key --fallback /index.html --src https://example.com/notes/
+kith sign dist --key notes.key --new-key --fallback /index.html --src https://example.com/notes/
 ```
+
+`--new-key` makes the publisher key, the first time only: the key is the
+app, so keep it (outside `dist/`) and sign every later version with it.
 
 Upload `dist/` with `kith.manifest` last and share the `kith://add` link it
 prints, or pack it with `kith bundle dist notes.kith` and open the file on
@@ -172,15 +176,18 @@ More: [docs/design.md](docs/design.md) (design), [docs/protocol.md](docs/protoco
   server's list shows them. In open mode, anyone who knows the endpoint id.
 - **Apps can't use each other's identity.** The phone's identity goes with
   every request to a server, so the extension refuses requests to an app
-  from anything but that app's own pages and workers: other apps' pages,
-  their frames, and pages outside `.alt` can't reach it, redirects included.
+  unless the page on top is that app's: other apps' pages and their
+  frames, and pages outside `.alt`, can't reach it, redirects included.
   Each app is its own origin and site, so cookies and storage are separate.
-- **Servers should still check `Origin`** (or `Sec-Fetch-Site`) on
-  state-changing requests, as for CSRF in any web app: other clients, such
-  as `kith socks` on a desktop, don't refuse cross-site requests.
+- **Servers should still check `Origin`** on state-changing requests, as
+  for CSRF in any web app: frames from other sites that an app's own pages
+  embed can send requests too, and other clients, such as `kith socks` on
+  a desktop, don't refuse cross-site requests.
 - **Pages can leave the app.** The window never navigates away from its
   app, but links to other sites, `mailto:`, `tel:` and other apps' links are
   handed to Android, which opens the browser or the app that handles them.
+  Kith asks first when a page does this without a tap (a script, a
+  redirect).
 - **Relays** (n0's public iroh relays by default) forward end-to-end
   encrypted QUIC packets. They see the endpoint ids, IP addresses, timing
   and volume, not the content.

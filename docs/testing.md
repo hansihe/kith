@@ -105,8 +105,8 @@ test app's port is reversed over adb, for check 9. Output goes to
   files); a signed app updating from a GitHub-style release source
   (installed from its link, a new release found from app info, fetched by
   ranges of its new entries and applied by the window's bar, an
-  incomplete release shown as failing in the list
-  and app info, a link with another source, the background job scheduled
+  incomplete release explained in app info but not yet shown as failing
+  in the list, a link with another source, the background job scheduled
   with its constraints and run once in a process of its own, through a
   debug-only receiver, as WorkManager won't run a periodic job early);
   manifests (names, icons, theme colours, standalone, the

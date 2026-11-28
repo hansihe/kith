@@ -134,7 +134,7 @@ class WebPrompts(
     )
 
     private fun show(type: String, prompt: BasePrompt, detail: String): GeckoResult<PromptResponse> {
-        Log.i(TAG, "PROMPT $type $detail")
+        Log.i(TAG, "PROMPT $type ${forLog(detail)}")
         val pending = track(type, prompt)
         queue.add(pending)
         return pending.result
@@ -159,7 +159,7 @@ class WebPrompts(
         if (filePending === pending) filePending = null
         if (pending.done) return
         pending.done = true
-        Log.i(TAG, "PROMPT_ANSWER ${pending.type} $what")
+        Log.i(TAG, "PROMPT_ANSWER ${pending.type} ${forLog(what)}")
         pending.result.complete(response)
     }
 
@@ -212,7 +212,7 @@ class WebPrompts(
      */
     override fun onPopupPrompt(session: GeckoSession, prompt: PopupPrompt): GeckoResult<PromptResponse> {
         val target = prompt.targetUri.orEmpty()
-        Log.i(TAG, "PROMPT popup $target same_origin=${isSameOrigin(target)}")
+        Log.i(TAG, "PROMPT popup ${forLog(target)} same_origin=${isSameOrigin(target)}")
         Log.i(TAG, "PROMPT_ANSWER popup allow")
         return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
     }
@@ -672,7 +672,7 @@ class WebPrompts(
             input.use { src -> file.outputStream().use { src.copyTo(it) } }
             file
         } catch (e: Exception) {
-            Log.e(TAG, "copying $uri failed: $e")
+            Log.e(TAG, "copying ${forLog(uri)} failed: $e")
             null
         }
 
@@ -682,7 +682,7 @@ class WebPrompts(
                     context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                         ?.use { c -> if (c.moveToFirst()) return c.getString(0) }
                 } catch (e: Exception) {
-                    Log.w(TAG, "no display name for $uri: $e")
+                    Log.w(TAG, "no display name for ${forLog(uri)}: $e")
                 }
             }
             return uri.lastPathSegment?.substringAfterLast('/')
@@ -749,7 +749,7 @@ class WebPrompts(
                     else -> LocalDateTime.parse(value)
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "unparsable ${dateTypeName(type)} value $value: $e")
+                Log.w(TAG, "unparsable ${dateTypeName(type)} value ${forLog(value)}: $e")
                 null
             }
         }

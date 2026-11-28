@@ -4212,6 +4212,7 @@ dependencies = [
  "data-encoding",
  "kith-server",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",

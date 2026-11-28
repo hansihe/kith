@@ -45,6 +45,7 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.tunnel_ffi.SignedAppInfo
 import uniffi.tunnel_ffi.UpdateResult
@@ -56,6 +57,53 @@ import kotlin.coroutines.cancellation.CancellationException
  * info, Servers (its backends), Show navigation bar, Add to home screen,
  * Clear data, Remove. The window adds Reload itself.
  */
+
+/** How long a confirm button stays disabled after what it confirms appears. */
+private const val ARM_DELAY_MS = 500L
+
+/**
+ * False for a moment after [key] (what a dialog asks about) appears or
+ * changes, then true: for the confirm button of a dialog that a page or
+ * another app can bring up or swap, so a tap meant for what was there
+ * before doesn't confirm it.
+ */
+@Composable
+fun rememberArmed(key: Any?): Boolean {
+    var armed by remember(key) { mutableStateOf(false) }
+    LaunchedEffect(key) {
+        delay(ARM_DELAY_MS)
+        armed = true
+    }
+    return armed
+}
+
+/**
+ * A page leaving the app without a tap (a script, a redirect it didn't
+ * follow from one): [target] says where to, e.g. "example.com".
+ */
+@Composable
+fun LeaveDialog(appLabel: String, target: String, answer: (Boolean) -> Unit) {
+    val armed = rememberArmed(target)
+    AlertDialog(
+        onDismissRequest = { answer(false) },
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("leave_dialog"),
+        title = { Text("Open $target?") },
+        text = {
+            Text(
+                "$appLabel wants to open $target, without a tap on a link.",
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { answer(true) }, enabled = armed, modifier = Modifier.testTag("leave_open")) {
+                Text("Open")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { answer(false) }, modifier = Modifier.testTag("leave_cancel")) { Text("Cancel") }
+        },
+    )
+}
 
 /** A dialog about one app (by host: it shows the app as it is now). */
 sealed interface AppDialog {
@@ -353,7 +401,8 @@ private fun UpdateFromLinkDialog(dismiss: () -> Unit, update: (String) -> Unit) 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     "The app's link from its publisher, or the https address of its files. Kith " +
-                        "checks that the app there is signed by the same key before using it.",
+                        "checks that the app there is signed by the same key, and no older than this " +
+                        "phone's, before using it.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(

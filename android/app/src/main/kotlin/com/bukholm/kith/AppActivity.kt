@@ -119,6 +119,15 @@ class AppActivity : ComponentActivity() {
     /** A page's request to add a backend, while its dialog shows. */
     private var backendRequest by mutableStateOf<Kith.BackendRequest?>(null)
 
+    /** A page leaving without a tap, while [LeaveDialog] asks about it. */
+    private var leaveAsk by mutableStateOf<Uri?>(null)
+
+    /**
+     * The user said no to a page leaving without a tap: until the next page
+     * load, such leaves are dropped instead of asked about again.
+     */
+    private var leavesRefused = false
+
     /** Whether [Kith.windowVisible] was told this window is visible. */
     private var toldVisible = false
     /** The connection sheet is open. */
@@ -265,6 +274,13 @@ class AppActivity : ComponentActivity() {
                 val waiting = requests[host]
                 LaunchedEffect(waiting) { if (waiting != null) backendRequest = waiting }
                 backendRequest?.let { BackendRequestDialog(app, it, done = { backendRequest = null }) }
+                leaveAsk?.let { uri ->
+                    LeaveDialog(app.label, leaveTarget(uri)) { open ->
+                        leaveAsk = null
+                        Log.i(TAG, "LEAVE_ANSWER open=$open")
+                        if (open) leave(uri) else leavesRefused = true
+                    }
+                }
             }
         }
 
@@ -554,7 +570,7 @@ class AppActivity : ComponentActivity() {
 
         /** Top-level loads only. */
         override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String>? {
-            Log.w(TAG, "LOAD_ERROR uri=$uri category=${error.category} code=${error.code}")
+            Log.w(TAG, "LOAD_ERROR uri=${forLog(uri)} category=${error.category} code=${error.code}")
             painted = true
             if (uri != null && isSameOrigin(Uri.parse(uri))) {
                 recovery.failed(uri, "error ${error.category}/${error.code}")
@@ -587,77 +603,75 @@ class AppActivity : ComponentActivity() {
                     session.loadUri(request.uri)
                     AllowOrDeny.DENY
                 }
-                sameOrigin || uri.scheme in setOf("about", "data", "blob") -> AllowOrDeny.ALLOW
+                sameOrigin || uri.scheme in setOf("about", "data", "blob") -> {
+                    if (sameOrigin) leavesRefused = false
+                    AllowOrDeny.ALLOW
+                }
                 else -> {
-                    leave(uri)
+                    leaveOrAsk(uri, request.hasUserGesture)
                     AllowOrDeny.DENY
                 }
             }.let { GeckoResult.fromValue(it) }
         }
     }
 
-    /** A link off the app's origin. */
-    private fun leave(uri: Uri) {
-        val other = uri.host?.lowercase()?.removeSuffix(".")
-        if (other != null && other.endsWith(".alt") && other.count { it == '.' } > 1) {
-            // An app's backend (<backend>.<app>.alt): never a page.
-            Log.w(TAG, "LEAVE_BLOCKED backend host")
-            return
-        }
-        if (other != null && other.endsWith(".alt") && uri.scheme != "http") {
-            // Only reachable through the tunnel, as http: never hand these
-            // to another browser.
-            Log.w(TAG, "LEAVE_BLOCKED $uri")
-            return
-        }
-        if (uri.scheme == "http" && other != null && other.endsWith(".alt")) {
-            val app = Kith.find(other)
-            if (app != null) {
-                open(this, app)
-            } else {
-                // HomeActivity checks it's a valid id and asks first.
-                startActivity(
-                    Intent(this, HomeActivity::class.java)
-                        .setAction(HomeActivity.ACTION_ADD)
-                        .putExtra(HomeActivity.EXTRA_LINK, other)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+    /**
+     * A load off the app's origin. Followed at once from a tap; otherwise (a
+     * script, a redirect, the page's first load) it could open other apps,
+     * other apps' windows and Kith's own add and update sheets with no one
+     * asking for it, so the user is asked first, one at a time.
+     */
+    private fun leaveOrAsk(uri: Uri, tapped: Boolean) {
+        when {
+            tapped -> leave(uri)
+            leaveAsk != null || leavesRefused -> Log.w(TAG, "LEAVE_DROPPED no tap")
+            Leave.of(uri.scheme, uri.host) !is Leave.Drop -> {
+                Log.i(TAG, "LEAVE_ASK no tap")
+                leaveAsk = uri
             }
-            return
         }
-        val scheme = uri.scheme?.lowercase()
-        if (scheme == null || scheme in LOCAL_SCHEMES) {
-            Log.w(TAG, "LEAVE_BLOCKED scheme=$scheme")
-            return
-        }
-        // Where people go is their business: the whole URL in debug builds only.
-        Log.i(TAG, "LEAVE_ORIGIN " + if (DebugHooks.VERBOSE_LOGS) uri.toString() else "scheme=$scheme")
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "No app can open this link.", Toast.LENGTH_SHORT).show()
-        } catch (e: RuntimeException) {
-            // E.g. a SecurityException from an app that won't take it: a page
-            // mustn't be able to crash the window.
-            Log.w(TAG, "LEAVE_FAILED scheme=$scheme: $e")
-            Toast.makeText(this, "Couldn't open this link.", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Where [uri] goes, for [LeaveDialog]. */
+    private fun leaveTarget(uri: Uri): String = Leave.of(uri.scheme, uri.host).target { Kith.find(it)?.label }
+
+    /** A link off the app's origin ([Leave.of] has the rules). */
+    private fun leave(uri: Uri) {
+        when (val leave = Leave.of(uri.scheme, uri.host)) {
+            is Leave.Drop -> Log.w(TAG, "LEAVE_BLOCKED ${leave.why}: ${forLog(uri)}")
+            is Leave.App -> {
+                val app = Kith.find(leave.host)
+                if (app != null) {
+                    open(this, app)
+                } else {
+                    // HomeActivity checks it's a valid id and asks first.
+                    startActivity(
+                        Intent(this, HomeActivity::class.java)
+                            .setAction(HomeActivity.ACTION_ADD)
+                            .putExtra(HomeActivity.EXTRA_LINK, leave.host)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+            is Leave.Out -> {
+                // Where people go is their business: the whole URL in debug builds only.
+                Log.i(TAG, "LEAVE_ORIGIN scheme=${leave.scheme} ${forLog(uri)}")
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this, "No app can open this link.", Toast.LENGTH_SHORT).show()
+                } catch (e: RuntimeException) {
+                    // E.g. a SecurityException from an app that won't take it: a page
+                    // mustn't be able to crash the window.
+                    Log.w(TAG, "LEAVE_FAILED scheme=${leave.scheme}: $e")
+                    Toast.makeText(this, "Couldn't open this link.", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
     companion object {
         private const val CONNECTING_DELAY_MS = 500L
-
-        /**
-         * Schemes never handed to other apps: they name this app's own
-         * files and content (`file:`, `content:`), would let a page pick
-         * the receiving component (`intent:`, `android-app:`), or only mean
-         * something inside a browser.
-         */
-        private val LOCAL_SCHEMES = setOf(
-            "file", "content", "intent", "android-app", "android.resource",
-            "javascript", "vbscript", "data", "blob", "about", "view-source",
-            "jar", "resource", "chrome", "moz-extension",
-        )
 
         private const val SAVED_HOST = "kith.host"
         private const val SAVED_SESSION = "kith.session"

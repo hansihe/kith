@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.widget.Toast
 import androidx.annotation.MainThread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -362,6 +363,19 @@ object Kith {
      * other; failures are kept as each app's last check. Returns how many
      * were checked.
      */
+    /**
+     * [checkAllUpdates] for the list's menu: in Kith's scope, so leaving
+     * the screen doesn't cancel it, then says how it went in a toast.
+     */
+    fun checkAllUpdatesAndSay(context: Context) {
+        val app = context.applicationContext
+        scope.launch {
+            val checked = checkAllUpdates()
+            val text = if (checked == 0) "No app has a source to check" else "Checked $checked"
+            Toast.makeText(app, text, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     suspend fun checkAllUpdates(): Int {
         apps.first { it != null }
         val tunnel = tunnel()
@@ -917,6 +931,9 @@ object Kith {
         is TunnelException.NoSource ->
             "This app was installed from a file, and its files aren't on this phone. Open its .kith file to " +
                 "install it again."
+        is TunnelException.OlderVersion ->
+            "That source has an older version of this app than this phone, so the app keeps getting updates " +
+                "from where it does now."
         is TunnelException.Other -> "Something went wrong: ${e.detail}"
         else -> "Something went wrong: ${e.message ?: e::class.simpleName}"
     }

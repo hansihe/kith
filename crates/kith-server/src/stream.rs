@@ -22,9 +22,12 @@ const LINGER: Duration = Duration::from_secs(5);
 ///
 /// It identifies the phone, not the page that sent the request: like a
 /// cookie, it comes with every request to the app, including ones another
-/// site's page triggers (possible through `kith socks` on a desktop).
-/// Check `Origin` or `Sec-Fetch-Site` on state-changing requests, as for
-/// CSRF in any web app.
+/// site's page triggers (a frame the app embeds, or any page through
+/// `kith socks` on a desktop). Check `Origin` on state-changing requests,
+/// as for CSRF in any web app: `http://<this server>.alt` for the app's own
+/// pages, `http://<from>.alt` when [`from`](Self::from) is set (a backend's
+/// requests are same-site, not same-origin). `examples/backend.rs` does
+/// this, with CORS.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClientInfo {
     /// The phone's identity for this server.

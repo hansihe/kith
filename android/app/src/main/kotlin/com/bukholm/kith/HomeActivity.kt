@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -56,7 +55,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -196,7 +194,6 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
 @Composable
 private fun HomeMenu(apps: List<SavedApp>) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { menu = true }, modifier = Modifier.testTag("home_menu")) {
@@ -212,11 +209,7 @@ private fun HomeMenu(apps: List<SavedApp>) {
                     text = { Text("Check for updates") },
                     onClick = {
                         menu = false
-                        scope.launch {
-                            val checked = Kith.checkAllUpdates()
-                            val text = if (checked == 0) "No app has a source to check" else "Checked $checked"
-                            Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-                        }
+                        Kith.checkAllUpdatesAndSay(context)
                     },
                     modifier = Modifier.testTag("menu_check_all"),
                 )
@@ -402,8 +395,8 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     when {
                         step.newSource && source != null ->
                             "Gets this app from ${Uri.parse(source).host} from now on, if it has the app " +
-                                "signed by the same key. A newer version there is used from the app's next " +
-                                "page load."
+                                "signed by the same key, in this version or newer. A newer version there is " +
+                                "used from the app's next page load."
                         bundle?.installed != null ->
                             "Version ${bundle.version} of this app, from a file. This phone has version " +
                                 "${bundle.installed}; the new one is used from the app's next page load."
@@ -454,9 +447,12 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
             }
         },
         confirmButton = {
+            // Links and files can arrive while this shows (from a page or
+            // another app) and replace what it asks about.
+            val armed = rememberArmed(Triple(step.link, step.newSource, step.bundle?.path))
             TextButton(
                 onClick = model::confirm,
-                enabled = !step.adding,
+                enabled = !step.adding && armed,
                 modifier = Modifier.testTag("confirm_add"),
             ) {
                 Text(
