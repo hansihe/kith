@@ -45,7 +45,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * Signed apps' updates on the phone (docs/apps-and-backends.md, "Updates
+ * Signed apps' updates on the phone (docs/design.md, "Updates
  * on the phone"): a daily check in the background, the list's and app
  * info's words for an app's update state, and the window's bar for a
  * version that is ready.

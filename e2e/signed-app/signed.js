@@ -1,5 +1,5 @@
 // The signed app check (14): this page is served by the phone from files
-// signed with `kith sign` (docs/apps-and-backends.md), not by a server. It
+// signed with `kith sign` (docs/design.md), not by a server. It
 // reports to /results through its backend, the test app's "other" server
 // at <other id>.<this app's id>.alt, since its own origin only serves
 // files.

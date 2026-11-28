@@ -14,7 +14,7 @@
 //! first `\n`. Verifying splits at the first `\n`, checks the header,
 //! verifies, and only then parses the JSON, so nothing needs a canonical
 //! form. The phone fetches every listed file, checks its hash, and serves
-//! the app itself (see docs/apps-and-backends.md).
+//! the app itself (see docs/design.md, "Signed apps").
 
 use std::collections::BTreeMap;
 use std::fmt;

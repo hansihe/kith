@@ -11,6 +11,12 @@ A phone gets access by pairing: the server prints an invite as a QR code or
 phone by a key of its own. Or, in open mode, the phone adds any
 [dumbpipe](https://github.com/n0-computer/dumbpipe) listener by its ticket.
 
+An app's pages can also come without a server of their own: a **signed
+app** is a static build signed by its publisher's key, which the phone
+fetches from any https host (GitHub Releases, say) or opens as a `.kith`
+file, checks, keeps updated and serves itself at `http://<key>.alt`. Its
+pages then talk to iroh servers the user adds to that app as **backends**.
+
 The page runs in GeckoView (Firefox's engine) as on a normal secure origin:
 service workers, WebCrypto, `Secure` cookies, WebSockets and request bodies
 all work, with every request carried over iroh. The name is from "kith and
@@ -124,6 +130,19 @@ Paste the ticket it prints into Kith (Add app). There's no access control:
 anyone with the ticket or endpoint id can connect. Use it for demos and
 things that are fine to be public.
 
+### A signed app
+
+A static build needs no server for its pages:
+
+```sh
+kith sign dist --key notes.key --fallback /index.html --src https://example.com/notes/
+```
+
+Upload `dist/` with `kith.manifest` last and share the `kith://add` link it
+prints, or pack it with `kith bundle dist notes.kith` and open the file on
+the phone. [docs/web-apps.md](docs/web-apps.md#signed-apps-no-server-for-the-pages)
+has the rest, including releases from GitHub Actions.
+
 ## How it works
 
 Kith's built-in WebExtension sends every request for `*.alt` to a SOCKS5
@@ -133,7 +152,8 @@ iroh endpoint and key for each server. It doesn't parse HTTP. A Gecko pref
 makes those `http://` hosts secure contexts; iroh provides the encryption.
 The tunnel tracks each server's connection, fails fast when a server is
 offline and redials in the background, and pages can follow it through
-`window.kith`.
+`window.kith`. A signed app's own host is answered by the tunnel from the
+verified files on the phone.
 
 More: [docs/design.md](docs/design.md) (design), [docs/protocol.md](docs/protocol.md)
 (wire format), [docs/web-apps.md](docs/web-apps.md) (for web app authors).
@@ -166,6 +186,10 @@ More: [docs/design.md](docs/design.md) (design), [docs/protocol.md](docs/protoco
   and volume, not the content.
 - **The server's key is the app.** Whoever has `secret.key` can act as the
   app to every paired phone. Keep the state directory private.
+- **So is a publisher's key.** A signed app's files are checked against a
+  manifest signed by its key, so the host they come from can't change
+  them, but whoever has the key can ship code to every phone that has the
+  app. Each backend gets an identity of the phone for that app alone.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
@@ -175,9 +199,9 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 |---|---|
 | [`android/`](android) | The Android app (Kotlin, Compose, GeckoView 158). Gradle builds the Rust library, generates its bindings and bundles `extension/`. |
 | [`extension/`](extension) | The built-in WebExtension: proxies `*.alt` (failing closed until configured), refuses cross-app requests, provides `window.kith`, sets Gecko prefs. |
-| [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing. |
+| [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing, signed manifests. |
 | [`crates/kith-server`](crates/kith-server) | Server SDK: allowed phones and invites, axum integration, `proxy_to_tcp`, QR codes. |
-| [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy and the iroh connector with per-server connection state. |
+| [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy, the iroh connector with per-server connection state, and the signed apps' store, updates and file server. |
 | [`crates/tunnel-ffi`](crates/tunnel-ffi) | uniffi bindings of the tunnel for the app. |
 | [`crates/tunnel-cli`](crates/tunnel-cli) | The `kith` binary: `kith serve`, `kith socks`, and `kith sign` and `kith bundle` for signed apps. |
 | [`crates/testapp`](crates/testapp) | The test app the e2e checks load. |
@@ -186,7 +210,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 | [`e2e/`](e2e) | The end-to-end check runner and the emulator script. |
 | [`scripts/`](scripts) | Reproducibility check, licence notice generation. |
 | [`design/`](design) | The logo and its generator. |
-| [`docs/`](docs) | Design, protocol, guides; [`docs/history/`](docs/history) has the original brief and development notes. |
+| [`docs/`](docs) | Design, protocol, guides. |
 
 ## Building and testing
 

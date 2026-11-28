@@ -84,7 +84,7 @@ data class SavedApp(
 /**
  * A server an app's pages use besides the app's own: reached at
  * `<backend id>.<app id>.alt`, with the phone's identity for this (app,
- * backend) pair. See docs/apps-and-backends.md.
+ * backend) pair. See docs/design.md, "Backends".
  */
 data class SavedBackend(
     /** `<backend id>.<app id>.alt`: its origin, and its key in the app's list. */

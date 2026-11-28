@@ -1,6 +1,6 @@
 //! `kith sign`, `kith bundle` and `kith manifest show`: making, packing
 //! and checking a signed app's `kith.manifest` (see
-//! docs/apps-and-backends.md).
+//! docs/design.md, "Publishing").
 
 use std::collections::BTreeMap;
 use std::fs;

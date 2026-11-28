@@ -25,32 +25,57 @@ authenticates both ends, so there is no TLS inside: the browser speaks plain
 
 ## Apps and origins
 
-- **An app is one iroh endpoint**, loaded at `http://<endpoint id>.alt`. The
-  id is written in z-base-32 (the encoding pkarr uses): 52 characters, which
-  fits in a DNS label. Hex (64 characters) wouldn't.
+An app has one origin, `http://<app id>.alt`, and a source for its pages:
+
+| Source | App id | Pages come from |
+|---|---|---|
+| an iroh server | the server's endpoint id | the server, through the tunnel |
+| signed, https | the publisher's key | files a signed manifest lists, fetched over https and verified ([Signed apps](#signed-apps)) |
+| signed, a file | the publisher's key | the same, from a `.kith` bundle opened on the phone |
+
+Its pages can also talk to **backends**: iroh servers the user added to
+that app, each at `http://<backend id>.<app id>.alt` ([Backends](#backends)).
+
+```
+ Phone: one app
+┌─────────────────────────────────────────────────┐
+│ http://<app id>.alt          pages, from the    │◄── iroh server, or signed
+│        │                     app's source       │    files fetched over https,
+│        │ fetch / WebSocket                      │    or a local bundle
+│        ├──► http://<B1>.<app id>.alt ───────────┼──► iroh server B1
+│        └──► http://<B2>.<app id>.alt ───────────┼──► iroh server B2
+└─────────────────────────────────────────────────┘
+```
+
+- **Ids** are Ed25519 public keys in z-base-32 (the encoding pkarr uses):
+  52 characters, which fits in a DNS label. Hex (64 characters) wouldn't.
 - **`.alt`** is reserved by RFC 9476 for names that aren't resolved through
   DNS, so it can never become a real top-level domain. The suffix is part of
   every origin, so changing it would wipe all app data.
-- The origin keys cookies, storage and service workers, so it comes from the
-  server's identity:
+- **The origin comes from a key**, the server's or the publisher's, because
+  it keys cookies, storage and service workers:
   - Renaming an app doesn't wipe its data: the display name is never the
     hostname.
   - Two servers that both call themselves "notes" don't share storage.
-  - A server with a new key is a different server and gets fresh storage.
+  - A new key is a different app and gets fresh storage.
+- **Deterministic, not random.** Hostnames follow from public ids, so they
+  are the same on every phone: a backend can allowlist an app's `Origin`,
+  and `Host` tells it its own id and which app is calling. Secrecy isn't
+  needed, since the extension enforces who may reach a host.
 - Users never see the hostname (there's no URL bar), so its length doesn't
   matter.
-- **No brand label between the id and `.alt`.** Browsers treat an unknown
-  top-level domain as a public suffix, so each `<id>.alt` is its own site.
-  With `<id>.kith.alt`, every app would share the site `kith.alt`: apps could
-  set each other's cookies and SameSite would stop separating them.
-- **Or a signed app**: static files signed by a publisher key, at
-  `http://<publisher key>.alt`. The phone fetches them from an https host
-  or takes them from a `.kith` bundle file, verifies them and serves them
-  itself (see [apps-and-backends.md](apps-and-backends.md#signed-apps)).
-- **One app per endpoint.** The subdomain level is for an app's backends
-  (`<backend id>.<app id>.alt`, see
-  [apps-and-backends.md](apps-and-backends.md)), not for several apps under
-  one key.
+- **An app and its backends are one site.** Gecko treats an unknown
+  top-level domain as a public suffix, so the site of
+  `<backend id>.<app id>.alt` is `<app id>.alt`: inside an app, backend
+  cookies are first-party and `SameSite` works normally; different apps are
+  different sites. Backends are other origins, so requests to them need
+  CORS.
+- **No brand label between the id and `.alt`.** With `<id>.kith.alt`, every
+  app would share the site `kith.alt`: apps could set each other's cookies
+  and SameSite would stop separating them.
+- **One app per key.** The subdomain level is for an app's backends, not
+  for several apps under one key (`notes.<id>.alt` was reserved for that
+  once, and dropped). Several apps from one server are several added apps.
 
 ## Two server modes
 
@@ -71,7 +96,8 @@ Kith's protocols next to other iroh protocols.
 `kith://add?ticket=<ticket>[&invite=<token>]`, as a QR code (the system
 camera opens Kith) or pasted into the app. The app also accepts a bare
 endpoint ticket (what `dumbpipe` prints), an endpoint id or an `<id>.alt`
-host.
+host. Signed apps have their own links and files
+([Adding a signed app](#adding-a-signed-app)).
 
 By default the ticket carries the endpoint id and relay URL only, so the
 code stays small and a shared link doesn't reveal the server's LAN, VPN or
@@ -111,6 +137,16 @@ endpoint per server on the phone. Each is created when its app is first
 used and closed after five minutes without open streams. The phone only
 connects out, so its endpoints never need to be reachable.
 
+- **For a server that is a backend of another app**, the key is derived
+  from the master secret, the app's id and the backend's
+  ([protocol.md](protocol.md#phone-keys)). A backend can't link the
+  phone's identities across the apps that use it, or to the phone's
+  identity for its own app. A phone that uses one server in two apps is two
+  clients of it, paired separately.
+- **For an app's own server**, the key is derived from the master secret
+  and the server's id alone, so an iroh app's server is its first backend
+  with nothing changed.
+
 The master secret is 32 random bytes, generated on first run and stored
 encrypted (AES-GCM) with a key in the Android Keystore. It is excluded from
 backups and device transfer, since the Keystore key can't be restored; the
@@ -118,15 +154,286 @@ app list and site data are excluded too, as they would point at pairings
 that no longer exist. Clearing Kith's data or uninstalling it means pairing
 with every server again.
 
+## Backends
+
+An app's backends are iroh servers (paired or open mode) its pages use
+besides its own source: for example a client built and published once by
+CI, used with each user's own servers.
+
+- **Per app.** The user adds a backend to one app. The same server added
+  to two apps is two backends: separate hostnames, separate phone
+  identities, separate pairings. One app has no way to use another app's
+  backends, and there is no grant to share them.
+- **An iroh app's own server** is listed with its backends but reached at
+  the app origin, so its pages keep making same-origin requests.
+- **Adding one**: from the app's menu (Servers, then Add server, with a
+  `kith://add?ticket=…[&invite=…]` link) or from the page:
+  `kith.addBackend(link)` opens a sheet in Kith's own UI ("Let *App*
+  connect to *Server* as you?"). The page can't add one without the user
+  confirming, and learns nothing unless they do. With an invite, the phone
+  pairs with its identity for that app and backend.
+- **Removing** a backend deletes its host's data on the phone; removing the
+  app clears the whole site.
+- **What the backend sees**: `Host: <backend id>.<app id>.alt`,
+  `Origin: http://<app id>.alt`, and the app's id as `from` in the
+  stream header ([protocol.md](protocol.md#normal-traffic-kith0)), which
+  apps embedding `kith-server` get as `ClientInfo::from`. `from` is the
+  phone's claim, trusted as far as the phone, and doesn't depend on the
+  browser: it also holds for `kith socks` on a desktop, where no extension
+  checks anything. Requests are cross-origin, so the backend answers CORS
+  (`Access-Control-Allow-Origin: http://<app id>.alt`, with
+  `-Allow-Credentials` for cookies) and preflights.
+- **Cookies across the site.** Since the site is the unit, a backend can
+  set cookies for `Domain=<app id>.alt` that the app and its other backends
+  receive. Apps that add backends from parties they don't trust should use
+  `__Host-` cookies or none; the phone's iroh identity already
+  authenticates every request to a backend.
+- **Pages** see the backends as `kith.backends`, each with its URL and a
+  connection like the app's own ([web-apps.md](web-apps.md#other-servers-backends)).
+
+## Signed apps
+
+A signed app is a directory of static files (a build output) with a
+`kith.manifest` that lists each file's SHA-256, signed by the publisher's
+key. The key is the app's id. Kith fetches the files, checks them, keeps
+them on the phone and serves them itself. Pages then talk to iroh servers
+as backends.
+
+### The manifest
+
+```
+kith-manifest-v1 <publisher key> <signature>
+{"version": 42, "fallback": "/index.html", "files": {"/index.html": {"sha256": "…"}}}
+```
+
+The format and its limits are in
+[protocol.md](protocol.md#signed-app-manifests). Why it looks like this:
+
+- **One file**, a header line then the JSON body, so there is no window
+  where a manifest and a separate signature disagree (during a deploy, or
+  in caches), and `cat` or a browser shows it as it is.
+- **The signature covers the body's bytes**, every byte after the first
+  `\n`. Verifying is: split, check the header, verify, and only then parse
+  the JSON, so nothing needs a canonical form. The signature breaks if
+  anything rewrites line endings; it's made after the build and served as
+  is.
+- **A context prefix** (`"kith-manifest-v1\0"`) in what is signed keeps a
+  manifest signature from ever counting as something else signed by the
+  same key (an iroh endpoint's TLS handshakes, its pkarr records), and
+  versions the format.
+- **The header carries the key**, so when an add link already gave it, a
+  manifest with another key is refused before its body is read.
+- **`version`** must increase: Kith never accepts one lower than or equal
+  to the one it has.
+- **`files`** lists every file the app may serve. **`fallback`** (optional)
+  is served for navigations to unlisted paths, for client-side routing.
+- **`source` and `bundle`** (optional) say where updates come from
+  ([Sources](#sources)).
+- Name, icons, display mode and colours stay in the standard web app
+  manifest, which Kith already reads. `kith.manifest` is only about
+  identity and integrity.
+
+### Serving
+
+Kith doesn't proxy a signed app's pages to its source; it serves the
+verified files from its store. In the tunnel, `AppRouter` answers
+`<key>.alt` from `SignedApps`, a small HTTP server, instead of dialling. The
+extension needs no change: it sends every `.alt` request to the tunnel
+already.
+
+- Only `GET` and `HEAD`; the query string is ignored when looking up a
+  file. A path ending in `/` gets `index.html` in that directory.
+- Responses carry `Content-Type` (from the file extension), `ETag` (the
+  hash), `Cache-Control: no-cache` and `X-Content-Type-Options: nosniff`,
+  so the browser's cache and service workers revalidate cheaply;
+  `If-None-Match` gets a `304`. No range requests yet.
+- Navigations (`Sec-Fetch-Mode: navigate`, or without Fetch Metadata an
+  `Accept` with `text/html`) to unlisted paths get the `fallback`; other
+  unlisted paths are 404. `/kith.manifest` is the manifest, so a page can
+  read its own version.
+- The app works offline from the store, with or without a service worker.
+
+That's why https sources need no HTTP rewriting (`Host`, `Location`,
+`Set-Cookie`): the page never talks to the static host, and Kith fetches
+from it like a download.
+
+### Adding a signed app
+
+```
+kith://add?app=<publisher key>&src=<https base URL>
+```
+
+Kith fetches the manifest, requires its key to be the one in the link,
+installs every listed file, and shows the add sheet with the name and icon
+from the web app manifest, the key's fingerprint and the source's host. The
+link is the trust anchor, as tickets are for iroh apps.
+
+A `.kith` file has no link: its manifest's key is trusted on first use,
+and the add sheet shows its fingerprint, version and file count. After that
+the key is the app: a file signed by another key is another app. An app
+from a file is saved as `kith://add?app=<key>`, which adds it on each start
+from the store but can't install it: if the store is lost, only opening the
+file again does.
+
+### Sources
+
+- **A directory over https**: a base URL; the manifest is
+  `<base>/kith.manifest` and each file `<base>/<path>`. `http://` is
+  accepted on a loopback host only (for testing: `adb reverse` makes the
+  computer's port the phone's). Redirects are followed: the hashes
+  guarantee the bytes, so where they come from only matters for
+  availability and privacy. TLS uses Mozilla's root store (webpki-roots),
+  not the system's, so user-installed CAs don't count.
+- **A bundle over https**: with `bundle` in the manifest, the source has
+  the whole app as that one `.kith` file next to `kith.manifest`. That fits
+  hosts with flat file lists, GitHub Releases foremost:
+  `releases/latest/download/<name>` always answers with the newest
+  release's file (and `latest` is the newest non-prerelease).
+- **A file** on the phone ([Bundles](#bundles)): no source to check; a
+  newer file of the app, opened later, updates it.
+
+Which source a phone uses:
+
+- It remembers one source per app (in the app's `source.json`): the add
+  link's `src`, or none for an app from a file.
+- **A manifest can name its source** (`source`), so an app from a file
+  with a `source` updates from there, and a publisher can move hosting by
+  shipping one version that names the new place, without sharing new
+  links.
+- A check asks at most two: the source the newest manifest declares, and
+  the remembered one if it differs. The newest validly signed answer wins
+  (the declared one on a tie), and the source that answered with a version
+  at least as new as the app's becomes the remembered one. So a declared
+  source takes over once it works, and a typo in `source` strands no one:
+  the old source keeps answering, and the failure shows.
+- **Escape hatch**: a link with the app's key and another `src`, or a
+  `.kith` file, opened by the user for an app they have, updates it from
+  there (`SignedApps::update_from`). The source given must answer with a
+  manifest signed by the app's key, and only then becomes the remembered
+  one; one that doesn't changes nothing, not even the last check.
+
+### Updates
+
+- **Installing** fetches every listed file before the app is added.
+- **Checks** run when a top-level page of the app loads (at most hourly),
+  on Try again, from Check for updates, and daily in the background
+  ([on the phone](#updates-on-the-phone)).
+- **A check is cheap**: it fetches only `kith.manifest`, with the `ETag`
+  or `Last-Modified` of the last one it processed from that URL, so an
+  unchanged manifest is a `304` without a body (GitHub release files,
+  Pages, S3 and nginx all answer conditional requests). Validators are kept
+  only once an answer is fully processed, so a failed download is retried,
+  and aren't sent for a version above the app's newest (one whose files
+  went missing).
+- **Only a higher version downloads anything else**: from a directory, the
+  files the phone lacks (files are stored by hash, so unchanged ones are
+  kept); from a bundle source, the bundle, or with ranges only its new
+  entries ([Ranges into a bundle](#ranges-into-a-bundle)). A bundle must
+  hold the manifest the source served, byte for byte: one that doesn't is
+  a release still uploading, which fails as "incomplete" and is tried
+  again.
+- **Staged, then applied**: the new version is used only when all its
+  files are present and verified, from the next top-level page load
+  (`Sec-Fetch-Dest: document`), not on a frame's or subresource's request.
+  A check that a page load started applies at the load after. When a
+  version is applied, files neither it nor a staged version lists are
+  deleted. Hashed asset names (as bundlers emit) keep an open page working
+  while its files are replaced.
+- **Each check is recorded** in `source.json`: when, the result (up to
+  date, staged, or failed: no answer, a release still uploading, something
+  that isn't the app, no source), a warning when one source failed while
+  another answered, and when a check last worked. The tunnel announces
+  every change (a check, a version staged or applied) to the app
+  (`Tunnel::set_signed_listener`).
+- **Deploying**: upload the files first and `kith.manifest` last. A
+  manifest that arrives early just fails until its files are there, and
+  phones keep the version they have.
+
+### Bundles
+
+A `.kith` file is a zip, deflated or stored, with `kith.manifest` first
+and each listed file at its path without the leading `/`
+([protocol.md](protocol.md#signed-app-bundles)).
+
+- **Files are looked up by the signed manifest's paths** and stored by
+  hash, so entry names never become file system paths, and entries the
+  manifest doesn't list are ignored.
+- **`kith bundle <dir> <out.kith>`** packs a signed directory, checking
+  every hash (so a file changed since `kith sign` is caught), reproducibly:
+  no timestamps, the manifest's order.
+- **Installing** (`SignedApps::add_bundle`) uses the same store and checks
+  as an https source. For an app the phone has, from either source, a
+  higher version is staged like an update (and the source stays); the same
+  or a lower one changes nothing.
+
+### Ranges into a bundle
+
+A zip compresses each entry by itself and lists them at its end, so an
+update needn't download the whole bundle (`tunnel_core::ranged`):
+
+1. **The start**: `Range: bytes=0-65535` gives the file's length
+   (`Content-Range`) and the manifest, which `kith bundle` writes first.
+   Not a suffix range for the end (`bytes=-N`): GitHub's release files
+   answer those with a `501`.
+2. **The end**: the last 64 KiB, the end record and for most apps the
+   whole list of entries; then the rest of the list if it is longer.
+3. **The entries**: each spans from its local header to the next entry's
+   (or the list), from the list alone. The manifest's entry and those of
+   files the phone lacks are fetched, joined when at most 32 KiB apart, in
+   at most 32 requests (the smallest gaps are joined first).
+
+The pieces go into a sparse local copy that is then opened, compared with
+the source's manifest and checked entry by entry like a whole download, so
+a wrong range costs a failed update, never a wrong file. Later requests go
+to the URL the first one was redirected to (a release's file, not
+`latest`), and each answer must be a `206` of the same length and `ETag`.
+
+The whole file is downloaded instead on a first install; when the first
+answer is a `200` (it is kept); when the start, the end and the entries
+would be over half the file; for a zip64 archive or one with bytes before
+its first entry; and once when a range is answered otherwise (a capped
+range, the file replaced meanwhile).
+
+### Publishing
+
+- **`kith sign <dir> --key <file>`** hashes a build output, writes
+  `kith.manifest` and signs it; `--src <url>` writes `source` (so the add
+  link's source is also where updates come from), `--bundle <name>` writes
+  `bundle`. The key can come from the environment (`KITH_PUBLISHER_KEY`,
+  hex), so a CI secret works as it is. The version defaults to the Unix
+  time in seconds, so every build is newer without keeping state, and
+  re-running an old workflow rolls nothing back.
+- **`kith manifest show <dir|url|file.kith>`** verifies and prints one.
+- The key can be kept offline so that compromising the static host or CI
+  alone can't ship code. Losing it means a new app: a new key is a new
+  origin.
+- [web-apps.md](web-apps.md#from-ci-as-github-releases) has a GitHub
+  Actions workflow: build, sign, `kith bundle`, then a draft release with
+  the bundle and `kith.manifest`, published once both are uploaded.
+
+### Same key, two sources
+
+An Ed25519 key can be both an iroh endpoint's key and a publisher key, and
+the origin is the key in both cases. So an app could move from being served
+by its iroh server to being a signed app (or back) and keep its origin and
+storage. Kith doesn't offer that yet: a `.kith` file whose key is a saved
+iroh app's is refused.
+
+### Privacy
+
+Each check tells the source's host the phone's IP address, at most once a
+day per app from the background job, plus page loads. Publishers should
+know their host sees this; users see the host in app info.
+
 ## The tunnel (phone side)
 
 `tunnel-core`, wrapped for Android by `tunnel-ffi` (uniffi). It runs a
 SOCKS5 server on 127.0.0.1 that accepts only `CONNECT` to a domain name,
 with a random username and password that only the extension knows, and an
-`IrohConnector` that maps `<id>.alt` to an endpoint id. Only hosts that were
-added are dialled. In front of it, `AppRouter` answers a signed app's
-`<key>.alt` from `SignedApps`, a small HTTP server over the files on the
-phone, and sends everything else (its backends too) to iroh.
+`IrohConnector` that maps `<id>.alt` and `<backend id>.<app id>.alt` to an
+endpoint id and the phone's key for it. Only hosts that were added are
+dialled. In front of it, `AppRouter` answers a signed app's `<key>.alt`
+from `SignedApps` and sends everything else (its backends too) to iroh.
 
 ### Connection state
 
@@ -209,15 +516,16 @@ messaging.
   requests to the dead proxy (in GeckoView 158 the proxy filter alone missed
   some redirects that a service worker passed on). App windows also refuse
   to show another app in a frame.
-- **`window.kith`.** The app pushes every host's connection state and each
-  app's backends. For each app's origin, a `contentScripts.register` entry
-  carries the app's current view (its own connection and its backends) into
-  a `document_start` content script (`page.js`) that builds `window.kith` in
-  the page's compartment; live updates arrive over a port.
-  `kith.addBackend(link)` goes from the page through the background script
-  to the app, which asks the user in the app's window (only while it is
-  visible, one request per app at a time) and answers after the new
-  backend's state has gone out. See [web-apps.md](web-apps.md).
+- **`window.kith`.** The app pushes every host's connection state, each
+  app's backends and signed apps' versions. For each app's origin, a
+  `contentScripts.register` entry carries the app's current view (its own
+  connection or version, and its backends) into a `document_start` content
+  script (`page.js`) that builds `window.kith` in the page's compartment;
+  live updates arrive over a port. `kith.addBackend(link)` goes from the
+  page through the background script to the app, which asks the user in
+  the app's window (only while it is visible, one request per app at a
+  time) and answers after the new backend's state has gone out. See
+  [web-apps.md](web-apps.md).
 - **Prefs.** GeckoView has no API for arbitrary prefs, so a privileged
   experiment API (`kithPrefs`, allowed for built-in extensions only) sets
   the prefs below. It accepts only those four names.
@@ -226,7 +534,7 @@ messaging.
 
 | Pref | Value | Why |
 |---|---|---|
-| `dom.securecontext.allowlist` | every saved app's host, comma-separated | Makes `http://<id>.alt` a secure context (service workers, WebCrypto, `Secure` cookies). Exact host match, no wildcards; re-read on change, so no restart. Prefs persist in the profile, so the app always sends the full list. |
+| `dom.securecontext.allowlist` | every saved app's host and backend host, comma-separated | Makes `http://<id>.alt` a secure context (service workers, WebCrypto, `Secure` cookies). Exact host match, no wildcards; re-read on change, so no restart. Prefs persist in the profile, so the app always sends the full list. |
 | `security.warn_submit_secure_to_insecure` | `false` | Gecko's insecure-form warning ignores the allowlist, so it would show for every form an app posts to its own origin. |
 | `browser.fixup.fallback-to-https` | `false` | When an http load is refused (e.g. not paired), Gecko would try `https://<id>.alt`, which doesn't exist. |
 | `network.http.max-persistent-connections-per-server` | `32` | Through a SOCKS proxy the per-host limit applies (6 by default), so a few long-lived streams (EventSource, long polls) would hold up an app's other requests. Each connection is a cheap stream here. |
@@ -241,17 +549,20 @@ never upgraded.
 ### App list
 
 Native UI (Compose), not a page in Gecko. Each entry shows the app's name,
-icon and status or "last seen". Saved apps live in `files/apps.json`
-(without their invites) with each app's cached manifest and icons, so the
-list works offline. Long-press or ⋮ gives the app's menu: Connection, App
-info, Show navigation bar, Add to home screen, Clear data, Remove.
+icon and status: "last seen" for an iroh app, or for a signed app "Update
+ready" or "Updates failing". Saved apps live in `files/apps.json` (without
+their invites) with each app's cached manifest and icons, so the list works
+offline. Long-press or ⋮ gives the app's menu: Connection (iroh apps), App
+info, Servers (its backends), Show navigation bar, Add to home screen,
+Clear data, Remove. The list's own menu has Check for updates while a
+signed app is saved.
 
 Names: the name the user typed when adding (if they changed the default),
 else the manifest's `name`, else `short_name`, else "App" plus a
-fingerprint of the endpoint id. Without a manifest icon, the app gets a
+fingerprint of the app's id. Without a manifest icon, the app gets a
 generated monogram.
 
-Removing an app deletes its entry and icons, clears the origin's data
+Removing an app deletes its entry and icons, clears the site's data
 (`StorageController.clearDataFromHost`), sends the extension the new host
 list, disables its pinned shortcuts (Android can't remove them) and drops
 its recent one.
@@ -264,12 +575,12 @@ its recent one.
   app again, from the list or a shortcut, returns to that task.
 - **The window never leaves the app's origin**, which is what makes having
   no URL bar safe. Links to other `.alt` apps open that app's window; an
-  unknown `.alt` host offers to add it; `.alt` URLs with any scheme but
-  `http` are dropped. Links to anything else (https sites, `mailto:`,
-  `tel:`, other apps' schemes) are handed to Android, which opens the
-  default browser or the app that handles them. Schemes that would reach
-  Kith's own files or pick a component (`file:`, `content:`, `intent:`,
-  `android-app:` and similar) are never handed out.
+  unknown `.alt` host offers to add it; backend hosts and `.alt` URLs with
+  any scheme but `http` are dropped. Links to anything else (https sites,
+  `mailto:`, `tel:`, other apps' schemes) are handed to Android, which opens
+  the default browser or the app that handles them. Schemes that would
+  reach Kith's own files or pick a component (`file:`, `content:`,
+  `intent:`, `android-app:` and similar) are never handed out.
 - **Chrome** follows the manifest's `display_override` (first supported
   mode) or `display`:
 
@@ -294,6 +605,44 @@ its recent one.
 - The window survives configuration changes without reloading, and reopens
   its session when Android kills the content process or the app's process
   in the background.
+
+### Updates on the phone
+
+Signed apps update by themselves; the phone shows that they do, and when
+they don't. There are no system notifications: failures show where the user
+looks for them.
+
+- **In the background**: a WorkManager job (`UpdateWorker`), scheduled
+  while a signed app is saved, checks every signed app with a source and
+  downloads what is new: daily, the first after 12 hours, on an unmetered
+  network and not on low battery. It starts the app list and the tunnel
+  without the GeckoRuntime; the tunnel creates iroh endpoints only to dial,
+  so it dials nothing.
+- **The window**: a version that is ready shows a bar, "Version N is
+  ready", with Reload and Later. Pages get `window.kith.update` and its
+  `updateready` event, to offer their own reload.
+- **The list** says "Update ready" for an app with a staged version, and
+  "Updates failing" when a check failed for any reason but no answer, or
+  the source hasn't answered for three days.
+- **App info** shows the source ("A file" for none), the version and one
+  waiting, the last check and what it found, a failure's details and a
+  source's warning, with Check for updates, Update from a link (a link or
+  the https address) and From a file. The saved link follows a new source,
+  for installing again.
+- **Links and files**: tapping a signed app's link with another source, or
+  opening a newer `.kith` file of a saved app, asks "Update …?"; an older
+  or the same file just opens the app. After an update from a file the
+  app's window reloads if it is open.
+- **`.kith` files** come in as `VIEW` intents with a `content://` URI (Kith
+  registers for `application/vnd.kith.bundle`, octet-stream and zip, as
+  senders rarely know the type), or from **Open file** in the Add app
+  dialog. Kith copies the file to its cache (at most 1 GiB) and checks the
+  manifest before showing the add sheet.
+- **A lost store**: a saved signed app whose files aren't on the phone is
+  installed again from its source when the list loads, and a window's Try
+  again does the same if that failed.
+- Signed apps have no status pill, connection sheet or Connection menu
+  item.
 
 ### Manifests
 
@@ -377,8 +726,10 @@ The SDK an app embeds (see [its README](../crates/kith-server/README.md)).
 | Server secret key | server | **The key is the origin.** Lose or replace it and every phone sees a new app with empty storage and no pairing. `load_or_create_secret_key` writes it owner-only and never overwrites it. |
 | Allowed phones | server | id, label, added, last seen |
 | Invites | server | token hash (not the token), label, expiry, uses left; redeeming is one atomic check-and-consume; deleted a week after they expire or are used up |
+| Publisher key | publisher | **The key is the app**, as a server's is. Anyone with it can ship code to every phone that has the app. |
 | Phone master secret | phone | encrypted with an Android Keystore key, not backed up; per-server identities are derived from it |
 | App list, manifests, icons, direct addresses, last seen | phone | app-private storage, not backed up |
+| Signed apps' files | phone | `no_backup/signed/<key>/`: `files/` by hash, `current.manifest`, `staged.manifest`, and `source.json` (the remembered source, validators, the last check); not backed up |
 
 The `Store` trait has an in-memory version (tests) and a JSON file version
 (`FileStore`, the default). `FileStore` takes a lock and reads the file for
@@ -402,3 +753,33 @@ state directory:
 
 It uses n0's public relays and address lookup (iroh's `presets::N0`), as
 does the phone.
+
+## Alternatives not taken
+
+- **Android System WebView** instead of GeckoView: its request interception
+  never exposes request bodies or sees WebSockets, and proxying it would
+  need local TLS with a private CA.
+- **One phone identity per backend, shared by apps through grants** (the
+  app asks for access to B, the user grants it). Needs a consent model and
+  lets one app act on pairings another app made. Per-app backends avoid both
+  by construction.
+- **Backends at their own `<backend id>.alt`, shared by apps, told apart by
+  SOCKS username per app.** Relies on Gecko partitioning third-party
+  cookies and connection pools by top-level site, and a connection reused
+  across apps would send a request under the wrong identity. Separate
+  hostnames rule that out.
+- **Random per-phone backend hostnames.** Avoid sharing as well, but
+  `Origin` and `Host` become meaningless to backends, so they can't check
+  them.
+- **Loading https apps at their https URL.** Calls to `http://*.alt` would
+  be mixed content, the window rules would need an https variant, and the
+  code would be whatever the static host serves at the time. Serving signed
+  files from `.alt` avoids all three.
+- **A transparent proxy from `.alt` to an https host.** Needs `Host`,
+  `Location` and cookie rewriting, and gives no integrity.
+- **Unsigned manifests**, with an id derived from the URL. Ties the origin
+  to the host and gives no integrity; a key claimed without a signature
+  would let any site take another app's origin.
+- **The signature inside the JSON** needs a canonical form; **a detached
+  `.sig` file** can disagree with the manifest during a deploy or through
+  caches; **a base64 envelope** is unreadable.

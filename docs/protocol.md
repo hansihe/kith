@@ -124,15 +124,25 @@ kith-manifest-v1 <publisher key, z-base-32> <signature, base64url without paddin
 
 The signature is Ed25519 (strict verification) by the publisher key over
 `"kith-manifest-v1\0" || body`, the body being every byte after the first
-`\n`. Unknown JSON fields are ignored. See
-[apps-and-backends.md](apps-and-backends.md#the-manifest) for the rules.
+`\n`. The header is checked and the signature verified before the JSON is
+parsed. Unknown JSON fields are ignored. Why it looks like this is in
+[design.md](design.md#the-manifest).
 
-Two optional fields say where updates come from
-([apps-and-backends.md](apps-and-backends.md#sources-a-manifest-declares)):
-`source`, a base URL with the rules of a link's `src`, and `bundle`, a
-file name: the source has the app as that `.kith` file next to
-`kith.manifest`, rather than each file at `<source><path>`. A bundle
-fetched from a source must hold the very manifest the source served.
+| Field | |
+|---|---|
+| `version` | required, an unsigned integer; a phone accepts only a higher one than it has |
+| `files` | required: each path the app serves, with `{"sha256": "<hex>"}` |
+| `fallback` | optional: a listed path, served for navigations to unlisted paths |
+| `source` | optional: where updates come from, a base URL with the rules of a link's `src` |
+| `bundle` | optional: a file name (no `/`): the source has the app as that `.kith` file next to `kith.manifest`, rather than each file at `<source><path>` |
+
+- **Paths** are absolute and decoded (`/a b.txt`), without empty, `.` or
+  `..` segments, `\`, `?`, `#` or control characters. `/kith.manifest` is
+  reserved.
+- **Limits**: at most 20,000 files and 4 MiB of manifest; each file at most
+  256 MiB; a bundle fetched from a source at most 1 GiB.
+- A bundle fetched from a source must hold the very manifest the source
+  served, byte for byte.
 
 ## Signed app bundles
 
@@ -154,7 +164,7 @@ app's host is its publisher key's, the same way.
 A server that an app's pages use as a backend is at
 `<backend id>.<app id>.alt`: another origin, the same site. The same server
 used by two apps has two hosts. `<id>.<id>.alt` (the same id twice) isn't
-a host. See [apps-and-backends.md](apps-and-backends.md).
+a host. See [design.md](design.md#apps-and-origins).
 
 ## Phone keys
 

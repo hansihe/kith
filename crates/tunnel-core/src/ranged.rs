@@ -1,5 +1,5 @@
-//! Downloading a release's bundle by ranges (docs/apps-and-backends.md,
-//! "Cheap checks"): a zip compresses each entry by itself and lists them
+//! Downloading a release's bundle by ranges (docs/design.md, "Ranges
+//! into a bundle"): a zip compresses each entry by itself and lists them
 //! at its end, so an update fetches the file's start (for its length and
 //! the manifest) and that list with a `Range` request each, then only the
 //! entries it needs, into a sparse local copy that

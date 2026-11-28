@@ -38,7 +38,7 @@ import uniffi.tunnel_ffi.inspectLink
 import kotlin.coroutines.cancellation.CancellationException
 
 /*
- * An app's backends (docs/apps-and-backends.md): servers its pages talk
+ * An app's backends (docs/design.md, "Backends"): servers its pages talk
  * to besides its own, at <backend id>.<app id>.alt. The list (from the
  * app's menu), adding one by link, and the sheet for a page's
  * kith.addBackend(link).

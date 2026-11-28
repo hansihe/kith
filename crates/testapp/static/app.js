@@ -304,7 +304,7 @@ const checks = {
     }
   },
 
-  // 13. A backend of this app (docs/apps-and-backends.md): the same site,
+  // 13. A backend of this app (docs/design.md, "Backends"): the same site,
   // so this page's requests reach it, except as a document (frames); and a
   // cross-origin fetch with credentials and a preflight works with its
   // CORS headers.

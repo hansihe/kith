@@ -180,7 +180,7 @@ to that app: from the app's menu (Servers), or when a page calls
 `kith.addBackend(link)` and the user allows it in Kith's own dialog. Each
 is at `http://<backend id>.<app id>.alt`, with an identity of the phone
 used only for that app and server. See
-[apps-and-backends.md](apps-and-backends.md) for the model.
+[design.md](design.md#backends) for the model.
 
 ```js
 const backend = await window.kith.addBackend("kith://add?ticket=…&invite=…");
@@ -210,7 +210,7 @@ files from an https host (or takes them from a `.kith` file, below),
 checks them, keeps them on the phone and serves them itself at
 `http://<publisher key>.alt`. The pages then talk to iroh servers as
 [backends](#other-servers-backends). See
-[apps-and-backends.md](apps-and-backends.md#signed-apps).
+[design.md](design.md#signed-apps).
 
 ```sh
 npm run build

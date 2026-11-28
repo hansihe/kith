@@ -1,6 +1,6 @@
 //! `.kith` bundles: a signed app in one file, installed from the phone's
 //! storage instead of fetched from a source (see
-//! docs/apps-and-backends.md).
+//! docs/design.md, "Bundles").
 //!
 //! A bundle is a zip archive with the app's `kith.manifest` at its root and
 //! every file the manifest lists at its path, without the leading `/`
