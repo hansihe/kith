@@ -30,7 +30,7 @@ Flake outputs:
 | `nix run .#kith -- <args>` | the `kith` CLI |
 | `nix run .#testapp` | the e2e test app on 127.0.0.1:3000 |
 | `nix run .#desktop-check`, `nix run .#device-check` | the e2e checks, see [testing.md](testing.md) |
-| `nix run .#emulator` | the Android emulator (Apple Silicon only), see [testing.md](testing.md#emulator) |
+| `nix run .#emulator` | the Android emulator (Apple Silicon, x86_64 Linux with KVM), see [testing.md](testing.md#emulator) |
 
 Flakes only see files tracked by git: `git add` new files before using
 `nix build` or `nix run`.

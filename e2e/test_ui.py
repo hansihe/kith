@@ -1171,6 +1171,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
     def add_checks():
         """2, 3. Other added by pasting its link (after a typo); app through a
         kith://add VIEW intent (as from the camera), renamed; its page checks."""
+        home()
         # 2. Add the other app by pasting its link (after a typo).
         ui.tap(rid="add_app")
         ui.tap(rid="paste_field")
@@ -1374,10 +1375,12 @@ def added(flow):
     flow.ensure_added()
 
 
+@pytest.mark.smoke
 def test_about(flow):
     flow.about_checks()
 
 
+@pytest.mark.smoke
 def test_add(flow):
     flow.add_checks()
 
@@ -1386,10 +1389,12 @@ def test_back_keeps_window(flow, added):
     flow.back_checks()
 
 
+@pytest.mark.smoke
 def test_list(flow, added):
     flow.list_checks()
 
 
+@pytest.mark.smoke
 def test_restart(flow, added):
     flow.restart_checks()
 
@@ -1406,6 +1411,7 @@ def test_shortcuts(flow, added):
     flow.shortcut_checks()
 
 
+@pytest.mark.smoke
 def test_dialogs(flow, added):
     """8. Web dialogs, answered through the native UI."""
     flow.dialog_checks(flow.app_host)
@@ -1433,15 +1439,18 @@ def test_not_paired(flow, added):
     flow.not_paired_checks(flow.app_host)
 
 
+@pytest.mark.smoke
 def test_bundle(flow):
     """12b. A signed app from a .kith file."""
     flow.bundle_checks()
 
 
+@pytest.mark.smoke
 def test_updates(flow):
     """12c. Signed app updates from a release source."""
     flow.update_checks()
 
 
+@pytest.mark.smoke
 def test_remove(flow, added):
     flow.remove_checks()

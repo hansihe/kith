@@ -62,9 +62,16 @@
         # The emulator and its system image (a few GB), kept out of the dev
         # shell. Same platform-tools as androidSdk, so either adb works. The
         # image has 16 KB pages, like recent phones, so it also checks our
-        # libraries' alignment. Apple Silicon only: the image is arm64.
+        # libraries' alignment. Apple Silicon (arm64) and x86_64 Linux with
+        # KVM (CI's emulator job): the image is the host's architecture.
+        hasEmulator = system == "aarch64-darwin" || system == "x86_64-linux";
         systemImage =
-          android-nixpkgs.packages.${system}.system-images-android-37-2-google-apis-ps16k-arm64-v8a;
+          android-nixpkgs.packages.${system}.${
+            if system == "x86_64-linux" then
+              "system-images-android-37-2-google-apis-ps16k-x86-64"
+            else
+              "system-images-android-37-2-google-apis-ps16k-arm64-v8a"
+          };
         emulatorSdk = android-nixpkgs.sdk.${system} (
           s: with s; [
             cmdline-tools-latest
@@ -191,8 +198,8 @@
           '';
         };
         # `nix run .#emulator`: boots the AVD in .emulator/ (e2e/emulator.sh).
-        # Google's signature (which Hypervisor.framework needs) survives
-        # packaging, so the emulator runs from the store as it is.
+        # On macOS, Google's signature (which Hypervisor.framework needs)
+        # survives packaging, so the emulator runs from the store as it is.
         emulatorApp = pkgs.writeShellApplication {
           name = "kith-emulator";
           runtimeInputs = [
@@ -214,7 +221,7 @@
           desktop-check = desktopCheck;
           device-check = deviceCheck;
         }
-        // lib.optionalAttrs (system == "aarch64-darwin") {
+        // lib.optionalAttrs hasEmulator {
           emulator = emulatorApp;
         };
 
@@ -230,7 +237,7 @@
             exePath = "/bin/kith";
           };
         }
-        // lib.optionalAttrs (system == "aarch64-darwin") {
+        // lib.optionalAttrs hasEmulator {
           emulator = flake-utils.lib.mkApp { drv = emulatorApp; };
         };
 

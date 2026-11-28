@@ -12,7 +12,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 node --test extension-test/*.test.js
-(cd android && ./gradlew testDebugUnitTest)
+(cd android && ./gradlew verifyRoborazziDebug)   # unit and screen tests, screenshots
 nix run .#desktop-check     # or e2e/run.sh desktop: no Nix build
 ```
 

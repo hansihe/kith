@@ -162,9 +162,9 @@ device suite kept for what needs a device.
    - [x] Kotlin JVM unit tests for pure logic: update status
      (`failing`/`listText`), leave rules (now `Leave.kt`), manifests,
      saved-app parsing (`AppStore.decode`/`encode`); in CI.
-   - [ ] A seam in front of the `Kith` singleton so `HomeModel` (the add
-     flow) can be tested. Link parsing is Rust's (`inspectLink`), tested
-     there.
+   - [x] A seam in front of the `Kith` singleton so `HomeModel` (the add
+     flow) can be tested: `AddBackend`, and `Kith.showForTests` for
+     screens. Link parsing is Rust's (`inspectLink`), tested there.
 2. The device suite
    - [x] `check.py` as pytest: a module per mode, a test per section,
      servers, device and added apps as fixtures, steps as subtests; `-k`
@@ -176,8 +176,9 @@ device suite kept for what needs a device.
    - [ ] Fewer logcat markers as the oracle: results from the test app's
      reports or debug hooks; logcat for diagnosis.
 3. Screens and CI
-   - [ ] Compose screen tests on the JVM (Robolectric): add sheet, App
-     info, the leave prompt, the arming delay; screenshot tests
-     (Roborazzi) for layout.
-   - [ ] An emulator job in CI (Linux, KVM): a smoke subset on pull
-     requests, the full suite nightly.
+   - [x] Compose screen tests on the JVM (Robolectric): add sheet, App
+     info, the leave prompt, the arming delay, the list; screenshot tests
+     (Roborazzi) for layout, verified locally, compared in CI.
+   - [x] An emulator job in CI (Linux, KVM): a smoke subset on pull
+     requests, the full suite nightly (`emulator.yml`; its first runs on
+     GitHub will tell whether the x86_64 16 KB image boots there).

@@ -1,0 +1,103 @@
+name: Emulator
+
+# The device checks (e2e/, docs/testing.md) on the flake's emulator: x86_64
+# with KVM, the same Android version and 16 KB pages as on a Mac. On pull
+# requests and main: the page checks and the UI smoke sections (-m smoke).
+# Nightly, or by hand: every UI section and the network checks.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Caches are saved from main only (see ci.yml); the nightly run is on main.
+  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  FULL: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+  SERIAL: emulator-5554
+
+jobs:
+  device:
+    name: Device checks on the emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      # The emulator needs /dev/kvm, which the runner's user can't open by
+      # default.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - id: nix-cache
+        uses: nix-community/cache-nix-action/restore@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: nix-emulator-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-emulator-${{ runner.os }}-
+      - name: Put the flake's Rust toolchain on PATH
+        run: dirname "$(nix develop .#android -c which cargo)" >> "$GITHUB_PATH"
+      # The Android job's cache (ci.yml), read only: the same cargo-ndk build.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: android
+          save-if: false
+      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+        with:
+          cache-provider: basic
+          cache-read-only: true
+      # The debug build: the checks use its test browser and debug hooks.
+      - name: Build the debug APK
+        working-directory: android
+        run: nix develop .#android -c ./gradlew assembleDebug
+      - name: Boot the emulator
+        run: nix run .#emulator
+      - name: Install
+        run: nix develop .#android -c adb -s "$SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Page checks
+        run: nix run .#device-check -- --serial "$SERIAL" --junitxml e2e/out/junit-device.xml
+      - name: UI checks
+        if: ${{ !cancelled() }}
+        run: |
+          subset=(-m smoke)
+          [[ $FULL == true ]] && subset=()
+          nix run .#device-check -- --ui --serial "$SERIAL" "${subset[@]}" --junitxml e2e/out/junit-ui.xml
+      - name: Network checks
+        if: ${{ !cancelled() && env.FULL == 'true' }}
+        run: nix run .#device-check -- --network --serial "$SERIAL" --junitxml e2e/out/junit-network.xml
+      - name: Stop the emulator
+        if: ${{ always() }}
+        run: |
+          nix run .#emulator -- stop || true
+          cp .emulator/emulator.log e2e/out/ 2>/dev/null || true
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: device-checks
+          path: e2e/out/
+          retention-days: 7
+          if-no-files-found: ignore
+      - if: ${{ !cancelled() && env.SAVE_CACHE == 'true' && steps.nix-cache.outputs.hit-primary-key == 'false' }}
+        uses: nix-community/cache-nix-action/save@7df957e333c1e5da7721f60227dbba6d06080569 # v7
+        with:
+          primary-key: ${{ steps.nix-cache.outputs.primary-key }}

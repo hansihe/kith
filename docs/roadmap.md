@@ -104,12 +104,8 @@ in no particular order within each group.
 
 - On NixOS, AGP's downloaded `aapt2` doesn't run (see
   [building.md](building.md#nixos)).
-- The emulator is Apple Silicon only, and CI has no device checks. A Linux
-  emulator in CI would let them run there.
 - Test gaps: the SOCKS server's handshake timeout, non-UTF-8 hostnames and
   commands other than `CONNECT`; a server whose phone stalls before sending
   the stream header or the pairing request.
-- The app's manifest parsers have no JVM unit tests; they're covered by the
-  device checks.
 - The `--network` suite has run only on the emulator, not over real
   networks (Wi-Fi to cellular handover, NAT traversal, relay paths).

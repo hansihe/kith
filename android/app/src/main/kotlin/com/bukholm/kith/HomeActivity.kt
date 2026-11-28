@@ -138,7 +138,7 @@ class HomeActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
+internal fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
     Scaffold(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu(apps.orEmpty()) }) },

@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import androidx.annotation.MainThread
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +114,21 @@ object Kith {
      * thread as the tunnel reports changes.
      */
     val signed: StateFlow<Map<String, SignedAppInfo>> = _signed.asStateFlow()
+
+    /**
+     * Tests only (Kith isn't started there): the list, signed apps and
+     * connections that screens reading them show.
+     */
+    @VisibleForTesting
+    internal fun showForTests(
+        apps: List<SavedApp>?,
+        signed: Map<String, SignedAppInfo> = emptyMap(),
+        states: Map<String, ServerState> = emptyMap(),
+    ) {
+        _apps.value = apps
+        _signed.value = signed
+        _states.value = states
+    }
 
     /** Last-seen times newer than the list's, waiting to be saved, by host. */
     private val unsavedSeen = mutableMapOf<String, Long>()

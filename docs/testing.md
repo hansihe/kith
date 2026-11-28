@@ -4,7 +4,7 @@
 |---|---|---|
 | Rust tests, lints | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | a few minutes on a cold build |
 | Extension unit tests | `node --test extension-test/*.test.js` | a second |
-| App unit tests (JVM) | `cd android && ./gradlew testDebugUnitTest` | seconds, after the app's build |
+| App unit and screen tests (JVM) | `cd android && ./gradlew verifyRoborazziDebug` (`testDebugUnitTest` without the screenshots) | seconds, after the app's build |
 | Browser checks in desktop Firefox | `nix run .#desktop-check` | under a minute |
 | Browser checks in the app | `nix run .#device-check` | under a minute per suite |
 | The app's own screens | `nix run .#device-check -- --ui` | about 5 minutes, plus the build |
@@ -19,7 +19,12 @@ CI runs the Rust checks, the extension's and the app's unit tests, `desktop-chec
 check on every push and pull request, and on pushes to `main` a second build
 to compare the release build with
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
-The device checks need a phone or the emulator, so they run by hand.
+The device checks run on the flake's emulator in
+[`.github/workflows/emulator.yml`](../.github/workflows/emulator.yml)
+(x86_64 Linux with KVM): on pull requests and pushes to `main` the page
+checks and the UI sections marked `smoke` (`-m smoke`), nightly every UI
+section and the network checks. Logs, screenshots and JUnit reports are
+its `device-checks` artifact. A phone still needs a run by hand.
 
 ## Extension unit tests
 
@@ -34,14 +39,40 @@ the app as it is.
 
 ## App unit tests
 
-[`android/app/src/test`](../android/app/src/test) has JVM tests (JUnit 4)
-of the app's logic that doesn't need Android: where a link off an app's
-origin goes (`Leave`), manifest checks (URLs on the app's origin, names,
-colours, icons), the saved app list's format, and how the list shows a
-signed app's updates. Android's classes are stubs there that do nothing
-(`unitTests.isReturnDefaultValues`), so code under test takes strings and
-org.json (the real one, a test dependency) rather than `Uri` or `Context`.
-Screens and the activities aren't covered yet ([review.md](review.md#test-suite)).
+[`android/app/src/test`](../android/app/src/test) has the app's JVM tests
+(JUnit 4), in seconds:
+
+- **Logic** that doesn't need Android: where a link off an app's origin
+  goes (`Leave`), manifest checks (URLs on the app's origin, names,
+  colours, icons), the saved app list's format, how the list shows a
+  signed app's updates. Android's classes are stubs there that do nothing
+  (`unitTests.isReturnDefaultValues`), so code under test takes strings
+  and org.json (the real one, a test dependency) rather than `Uri` or
+  `Context`.
+- **The add flow** (`HomeModel`): links, probes, pairing again, another
+  source for a signed app, adding and its failures, against a fake tunnel
+  (`FakeAddBackend` behind the model's `AddBackend`).
+- **Screens** under [Robolectric](https://robolectric.org) with Compose's
+  test rule (`ScreensTest`): the leave prompt and the confirm sheet,
+  including their buttons' arming delay, the list's statuses and App info.
+  `Kith.showForTests` gives them a list, signed apps and connections
+  without starting the tunnel. They run at 320 × 640 dp: under Robolectric
+  a text field in a dialog never settles on wider screens.
+
+Each screen test also takes a screenshot with
+[Roborazzi](https://github.com/takahirom/roborazzi), kept in
+`android/app/src/test/screenshots`:
+
+```sh
+./gradlew recordRoborazziDebug    # write them (after a change you meant)
+./gradlew verifyRoborazziDebug    # fail on any difference
+```
+
+The ones committed are recorded on macOS. Text is drawn a little
+differently on other systems, so CI only compares (`compareRoborazziDebug`)
+and uploads the images that differ, with a picture of the difference, as
+the `screenshots` artifact. On Linux, record your own first to compare
+with.
 
 ## End-to-end checks
 
@@ -189,8 +220,9 @@ input`.
 
 ### Emulator
 
-Apple Silicon Macs only: the system image is arm64 (API 37.2, Google
-APIs, 16 KB pages). Everything lives in `.emulator/` in the repository.
+Apple Silicon Macs and x86_64 Linux with KVM (CI's): the system image
+(API 37.2, Google APIs, 16 KB pages) is the host's architecture.
+Everything lives in `.emulator/` in the repository.
 
 ```sh
 nix run .#emulator                       # boots headless, prints emulator-5554
