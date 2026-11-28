@@ -11,6 +11,7 @@ import org.w3c.dom.Element
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.roborazzi)
 }
 
 // ABIs to build the Rust library for: devices and the emulator.
@@ -92,6 +93,15 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    // JVM unit tests (src/test). Plain tests: Android's classes are stubs,
+    // and with this their methods do nothing instead of throwing (Log,
+    // say), so code under test takes plain values (strings, org.json).
+    // Screen tests run under Robolectric, which needs the resources.
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -108,6 +118,25 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.work.runtime)
+
+    testImplementation(libs.junit)
+    // The real org.json: Android's is a stub on the JVM.
+    testImplementation(libs.json)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    // The empty activity Compose's test rule starts: debug builds only.
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+// Screen tests' screenshots, kept with the tests: `./gradlew
+// recordRoborazziDebug` writes them, verifyRoborazziDebug compares.
+roborazzi {
+    outputDir.set(file("src/test/screenshots"))
 }
 
 /**

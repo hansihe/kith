@@ -17,18 +17,29 @@
 // fall through to a direct connection, which would leak *.alt names to DNS.
 //
 // Cross-app requests fail closed too. The tunnel attaches this phone's
-// paired identity to every stream, so a request to <X>.alt is authenticated
-// as the phone whoever made it. Only requests that belong to <X>.alt itself
-// may go out: those whose top-level document (or, for workers and service
-// workers, whose own origin) is <X>.alt, plus top-level navigations and the
-// app's own document-less fetches (see crossAppRefusal).
+// paired identity to every stream, so a request to an .alt host is
+// authenticated as the phone whoever made it. An app is one site: its
+// origin <X>.alt and its backends <B>.<X>.alt (Gecko treats .alt as a
+// public suffix). Only requests that belong to that site may go out: those
+// whose top-level document (or, for workers and service workers, whose own
+// origin) is on it, plus top-level navigations to the app's origin and the
+// app's own document-less fetches (see crossAppRefusal). Backend hosts are
+// never documents: not top level, not in frames.
 //
-// The app also pushes each app's connection state ({ type: "states",
-// states: { host: { state, path, rttMs, generation } } }, the full map on
+// The app also pushes each host's connection state, each app's backends
+// and each signed app's versions ({ type: "states", states: { host:
+// { state, path, rttMs, generation } }, backends: { appHost: [{ host,
+// name }] }, updates: { appHost: { version, ready } } }, all of it on
 // every change), which content scripts expose to the app's pages as
-// window.kith (see page.js and web/kith.d.ts).
+// window.kith (see page.js and web/kith.d.ts). A page's kith.addBackend
+// goes to the app as { type: "addBackend", requestId, app, link }, and the
+// app answers { type: "addBackendResult", requestId, result: "added" |
+// "cancelled" | "error", host?, error? }, after the states that include
+// the new backend.
 
 const PROXIED_URLS = ["*://*.alt/*"];
+// Request types that load a document (or a plugin) from the target.
+const DOCUMENT_TYPES = new Set(["main_frame", "sub_frame", "object"]);
 const NATIVE_APP = "tunnel";
 const CONFIG_WAIT_MS = 10000;
 
@@ -71,10 +82,25 @@ function proxyInfo() {
 
 function hostOf(url) {
   try {
-    return new URL(url).hostname.toLowerCase();
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, "");
   } catch {
     return null;
   }
+}
+
+/**
+ * The site of an .alt host: the app's origin host, `<X>.alt` for both
+ * `<X>.alt` and a backend `<B>.<X>.alt`. Other hosts are their own site.
+ */
+function siteOf(host) {
+  if (!host?.endsWith(".alt")) return host;
+  const labels = host.split(".");
+  return labels.slice(-2).join(".");
+}
+
+/** Whether host is a backend's, `<B>.<X>.alt`, rather than an app's origin. */
+function isBackendHost(host) {
+  return host.endsWith(".alt") && host.split(".").length > 2;
 }
 
 /**
@@ -108,6 +134,10 @@ function hostOf(url) {
  */
 function crossAppRefusal(details) {
   const target = hostOf(details.url);
+  if (!target) return "no host";
+  if (isBackendHost(target) && DOCUMENT_TYPES.has(details.type)) {
+    return `a backend as a document (${details.type})`;
+  }
   if (details.type === "main_frame") {
     // Opening the window's page: the app (no originUrl), or a page of the
     // same app navigating. Another page sending the window to this app
@@ -119,7 +149,8 @@ function crossAppRefusal(details) {
   const ancestors = details.frameAncestors ?? [];
   const top = ancestors.length ? ancestors[ancestors.length - 1].url : details.documentUrl;
   if (top) {
-    return hostOf(top) === target ? null : `from a page of ${hostOf(top) ?? top}`;
+    const from = hostOf(top);
+    return from && siteOf(from) === siteOf(target) ? null : `from a page of ${from ?? top}`;
   }
   if (details.tabId === -1 && !details.originUrl) return null;
   return "from a document without an origin";
@@ -172,7 +203,11 @@ let applying = Promise.resolve();
 
 function onNativeMessage(port, msg) {
   if (msg?.type === "states") {
-    setStates(msg.states ?? {});
+    setStates(msg.states ?? {}, msg.backends ?? {}, msg.updates ?? {});
+    return;
+  }
+  if (msg?.type === "addBackendResult") {
+    addBackendDone(msg);
     return;
   }
   if (msg?.type !== "config") return;
@@ -201,56 +236,102 @@ async function applyConfig(port, msg) {
 // --- window.kith ----------------------------------------------------------
 //
 // A page reads kith.connection synchronously from document_start, before it
-// could ask us anything. So each app host has a content script registration
-// (contentScripts.register) whose first script is a snippet carrying that
-// host's current state, followed by page.js, which builds the API from
-// it. A state change replaces the registration (new pages get the new
-// state) and goes to the pages already open over their ports. A page that
-// loads while a registration is being replaced may start with the state
-// before; the state it gets on connecting corrects it (firing "change").
+// could ask us anything. So each app's origin host has a content script
+// registration (contentScripts.register) whose first script is a snippet
+// carrying that app's current view (below), followed by page.js, which
+// builds the API from it. A change replaces the registration (new pages get
+// the new view) and goes to the pages already open over their ports. A page
+// that loads while a registration is being replaced may start with the view
+// before; the view it gets on connecting corrects it (firing "change").
+//
+// An app's view: { host, connection, backends: [{ id, host, url, name,
+// connection }], update }, where each connection is { state, path, rttMs,
+// generation } as the app sent it for that host (connection is null for an
+// app without its own server), and update is a signed app's { version,
+// ready } (null for others). Backend hosts get no registration: they are
+// never documents.
 
 /** host → { state, path, rttMs, generation }, as the app last sent it. */
 const pageStates = new Map();
+/** App origin host → [{ host, name }], as the app last sent them. */
+const backendLists = new Map();
+/** Signed app host → { version, ready }, as the app last sent them. */
+const updates = new Map();
+/** App origin host → its view as last registered. */
+const views = new Map();
 /** host → the registration for it (a promise), in the order they were made. */
 const registrations = new Map();
-/** host → the ports of the pages (frames) showing it. */
+/** App origin host → the ports of the pages (frames) showing it. */
 const pagePorts = new Map();
 
-/** Whether a page would see a difference: rttMs alone fires no "change". */
-function samePageState(a, b) {
-  return a && b && a.state === b.state && a.path === b.path && a.generation === b.generation;
+/** A backend's connection before the tunnel has said anything about it. */
+const NO_STATE = { state: "idle", path: null, rttMs: null, generation: 0 };
+
+function viewOf(host) {
+  const backends = (backendLists.get(host) ?? []).map((b) => ({
+    id: b.host.split(".")[0],
+    host: b.host,
+    url: `http://${b.host}`,
+    name: b.name ?? null,
+    connection: pageStates.get(b.host) ?? NO_STATE,
+  }));
+  return { host, connection: pageStates.get(host) ?? null, backends, update: updates.get(host) ?? null };
 }
 
-function setStates(states) {
-  for (const host of [...pageStates.keys()]) {
-    if (!(host in states)) {
-      pageStates.delete(host);
+/** A view without round-trip times: a page would see no difference. */
+function viewKey(view) {
+  const strip = (c) => c && { state: c.state, path: c.path, generation: c.generation };
+  return JSON.stringify({
+    ...view,
+    connection: strip(view.connection),
+    backends: view.backends.map((b) => ({ ...b, connection: strip(b.connection) })),
+  });
+}
+
+function setStates(states, backends, updateInfo) {
+  pageStates.clear();
+  for (const [host, state] of Object.entries(states)) pageStates.set(host, state);
+  backendLists.clear();
+  for (const [host, list] of Object.entries(backends ?? {})) {
+    if (!isBackendHost(host)) backendLists.set(host, list);
+  }
+  updates.clear();
+  for (const [host, update] of Object.entries(updateInfo ?? {})) {
+    if (!isBackendHost(host)) updates.set(host, { version: update.version, ready: update.ready ?? null });
+  }
+  const apps = new Set([...backendLists.keys(), ...updates.keys()]);
+  for (const host of pageStates.keys()) if (!isBackendHost(host)) apps.add(host);
+
+  for (const host of [...views.keys()]) {
+    if (!apps.has(host)) {
+      views.delete(host);
       register(host, null);
     }
   }
-  for (const [host, state] of Object.entries(states)) {
-    const before = pageStates.get(host);
-    pageStates.set(host, state);
-    if (!samePageState(before, state)) register(host, state);
-    for (const port of pagePorts.get(host) ?? []) port.postMessage(state);
+  for (const host of apps) {
+    const view = viewOf(host);
+    const before = views.get(host);
+    views.set(host, view);
+    if (!before || viewKey(before) !== viewKey(view)) register(host, view);
+    for (const port of pagePorts.get(host) ?? []) port.postMessage({ type: "view", view });
   }
 }
 
 /**
- * Replaces host's registration with one for state (null: none). Each
+ * Replaces host's registration with one for view (null: none). Each
  * replacement waits for the one before, so the newest always wins; the old
  * one goes once the new one is in place.
  */
-function register(host, state) {
+function register(host, view) {
   const before = registrations.get(host) ?? Promise.resolve(null);
   const next = before.then(async (old) => {
     let registered = null;
-    if (state) {
+    if (view) {
       try {
         registered = await browser.contentScripts.register({
           matches: [`*://${host}/*`],
           js: [
-            { code: `var KITH_INITIAL = ${JSON.stringify({ host, ...state })};` },
+            { code: `var KITH_INITIAL = ${JSON.stringify(view)};` },
             { file: "page.js" },
           ],
           runAt: "document_start",
@@ -266,16 +347,75 @@ function register(host, state) {
   registrations.set(host, next);
 }
 
+// kith.addBackend: page → here → the app, which asks the user; its answer
+// goes back to the page that asked. One request per app at a time.
+
+let nativePort = null;
+let nextRequest = 1;
+/** Request id → { port, id: the page's id, app }. */
+const addRequests = new Map();
+
+function addBackend(port, app, msg) {
+  const answer = (r) => {
+    try {
+      port.postMessage({ type: "addBackendResult", id: msg.id, ...r });
+    } catch {}
+  };
+  if (typeof msg.link !== "string" || msg.link.length > 4096) {
+    return answer({ result: "error", error: "not a link" });
+  }
+  if ([...addRequests.values()].some((r) => r.app === app)) {
+    return answer({ result: "error", error: "another request is waiting for the user" });
+  }
+  if (!nativePort) return answer({ result: "error", error: "Kith isn't ready" });
+  const requestId = nextRequest++;
+  addRequests.set(requestId, { port, id: msg.id, app });
+  try {
+    nativePort.postMessage({ type: "addBackend", requestId, app, link: msg.link });
+  } catch (e) {
+    addRequests.delete(requestId);
+    answer({ result: "error", error: "Kith isn't ready" });
+  }
+}
+
+function addBackendDone(msg) {
+  const request = addRequests.get(msg.requestId);
+  if (!request) return;
+  addRequests.delete(msg.requestId);
+  const { type, requestId, ...result } = msg;
+  try {
+    request.port.postMessage({ type: "addBackendResult", id: request.id, ...result });
+  } catch {}
+}
+
+/** The app went away: nobody will answer the requests waiting. */
+function failAddRequests() {
+  for (const requestId of [...addRequests.keys()]) {
+    addBackendDone({ requestId, result: "error", error: "Kith went away" });
+  }
+}
+
 browser.runtime.onConnect.addListener((port) => {
   if (port.name !== "kith-connection") return;
-  // The frame's own URL, not anything the page could say.
+  // The frame's own URL, not anything the page could say. page.js only
+  // runs on app origins, but check: a backend host is never an app.
   const host = hostOf(port.sender?.url ?? "");
+  if (!host || isBackendHost(host)) {
+    port.disconnect();
+    return;
+  }
   const ports = pagePorts.get(host) ?? new Set();
   pagePorts.set(host, ports);
   ports.add(port);
-  port.onDisconnect.addListener(() => ports.delete(port));
-  const state = pageStates.get(host);
-  if (state) port.postMessage(state);
+  port.onDisconnect.addListener(() => {
+    ports.delete(port);
+    // The page is gone; its request may still be answered, to nobody.
+  });
+  port.onMessage.addListener((msg) => {
+    if (msg?.type === "addBackend") addBackend(port, host, msg);
+  });
+  const view = views.get(host);
+  if (view) port.postMessage({ type: "view", view });
 });
 
 // The background page can start before the app has registered its message
@@ -284,8 +424,13 @@ browser.runtime.onConnect.addListener((port) => {
 // we have stays in force meanwhile.
 function connectToApp() {
   const port = browser.runtime.connectNative(NATIVE_APP);
+  nativePort = port;
   port.onMessage.addListener((msg) => onNativeMessage(port, msg));
-  port.onDisconnect.addListener(() => setTimeout(connectToApp, config ? 2000 : 500));
+  port.onDisconnect.addListener(() => {
+    if (nativePort === port) nativePort = null;
+    failAddRequests();
+    setTimeout(connectToApp, config ? 2000 : 500);
+  });
   port.postMessage({ type: "ready" });
 }
 

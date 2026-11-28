@@ -11,14 +11,17 @@ In the dev shell (`nix develop`; see [docs/building.md](docs/building.md)):
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-nix run .#desktop-check
+node --test extension-test/*.test.js
+(cd android && ./gradlew verifyRoborazziDebug)   # unit and screen tests, screenshots
+nix run .#desktop-check     # or e2e/run.sh desktop: no Nix build
 ```
 
 CI runs these too, plus a release build of the APK and the licence check.
 
 - **Changed the app, the extension or the tunnel?** Run the device checks on
-  a phone or the emulator: `nix run .#device-check`, and `-- --ui` or
-  `-- --network` if you touched screens or connection handling
+  a phone or the emulator: `nix run .#device-check` (or `e2e/run.sh
+  device`, without the Nix build), and `--ui` or
+  `--network` if you touched screens or connection handling
   ([docs/testing.md](docs/testing.md)). Say in the pull request which ones
   you ran, and where.
 - **Changed dependencies** (`Cargo.lock`, `android/gradle/libs.versions.toml`,

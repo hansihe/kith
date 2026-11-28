@@ -1,6 +1,7 @@
 //! Control messages. All of them are JSON objects in a frame; unknown
 //! fields are ignored (serde's default) so either side can add some.
 
+use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 
 use crate::InviteToken;
@@ -30,40 +31,36 @@ impl Default for Welcome {
 /// Raw bytes follow in both directions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamHeader {
-    /// Which app on the node the stream is for. Reserved for subdomain
-    /// origins (`notes.<id>.alt`); `None` is the node's only app. Must be a
-    /// DNS label, see [`validate_app_name`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
+    /// The app whose pages opened the stream, when the server is one of
+    /// that app's backends (reached at `<server id>.<app id>.alt`). `None`
+    /// when the app is the server itself (`<server id>.alt`).
+    ///
+    /// It is the phone's claim: as trustworthy as the phone, but it doesn't
+    /// depend on a browser checking anything. On the wire, the app id in
+    /// z-base-32.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "z32")]
+    pub from: Option<EndpointId>,
 }
 
-impl StreamHeader {
-    /// Checks the fields a peer could get wrong.
-    pub fn validate(&self) -> Result<(), InvalidAppName> {
-        match &self.app {
-            Some(app) => validate_app_name(app),
-            None => Ok(()),
+/// Endpoint ids as z-base-32 strings, as in hostnames.
+mod z32 {
+    use iroh::EndpointId;
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub fn serialize<S: Serializer>(id: &Option<EndpointId>, s: S) -> Result<S::Ok, S::Error> {
+        match id {
+            Some(id) => s.serialize_str(&id.to_z32()),
+            None => s.serialize_none(),
         }
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("invalid app name {0:?}: expected 1-63 of [a-z0-9-], not starting or ending with '-'")]
-pub struct InvalidAppName(pub String);
-
-/// An app name has to work as a DNS label in front of the node's host:
-/// 1-63 characters of `[a-z0-9-]`, not starting or ending with `-`.
-pub fn validate_app_name(name: &str) -> Result<(), InvalidAppName> {
-    let valid = (1..=63).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !name.starts_with('-')
-        && !name.ends_with('-');
-    if valid {
-        Ok(())
-    } else {
-        Err(InvalidAppName(name.to_owned()))
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<EndpointId>, D::Error> {
+        let Some(s) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        EndpointId::from_z32(&s)
+            .map(Some)
+            .map_err(|_| de::Error::custom(format!("not a z-base-32 endpoint id: {s:?}")))
     }
 }
 
@@ -124,29 +121,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn app_names() {
-        for good in ["a", "notes", "my-app", "x1", "0", &"a".repeat(63)] {
-            assert_eq!(validate_app_name(good), Ok(()), "{good}");
+    fn stream_header_from() {
+        let app = iroh::SecretKey::from_bytes(&[1; 32]).public();
+        let header = StreamHeader { from: Some(app) };
+        let json = serde_json::to_string(&header).unwrap();
+        assert_eq!(json, format!(r#"{{"from":"{}"}}"#, app.to_z32()));
+        assert_eq!(serde_json::from_str::<StreamHeader>(&json).unwrap(), header);
+        assert_eq!(
+            serde_json::from_str::<StreamHeader>(r#"{"from":null}"#).unwrap(),
+            StreamHeader::default()
+        );
+        // The field reserved before for subdomain origins is ignored.
+        assert_eq!(
+            serde_json::from_str::<StreamHeader>(r#"{"app":"notes"}"#).unwrap(),
+            StreamHeader::default()
+        );
+        for bad in [r#"{"from":"notes"}"#, r#"{"from":7}"#] {
+            assert!(serde_json::from_str::<StreamHeader>(bad).is_err(), "{bad}");
         }
-        for bad in [
-            "",
-            "-a",
-            "a-",
-            "-",
-            "Notes",
-            "my_app",
-            "a.b",
-            "ü",
-            " a",
-            &"a".repeat(64),
-        ] {
-            assert!(validate_app_name(bad).is_err(), "{bad:?}");
-        }
-        assert!(StreamHeader::default().validate().is_ok());
-        let header = StreamHeader {
-            app: Some("Bad".into()),
-        };
-        assert!(header.validate().is_err());
     }
 
     #[test]

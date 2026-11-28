@@ -24,7 +24,7 @@
  * ```
  */
 
-/** One app server's connection, as the page's own origin sees it. */
+/** One server's connection (the app's own, or a backend's). */
 interface KithConnection extends EventTarget {
   /**
    * - `"connected"`: there is a connection; requests go through. See
@@ -113,16 +113,116 @@ interface KithConnection extends EventTarget {
   ): void;
 }
 
+/**
+ * A backend: another iroh server that the user added to this app, which
+ * the app's pages reach at {@link KithBackend.url}. Each app has its own
+ * backends; the same server added to two apps is two backends, with a
+ * separate identity of the phone for each.
+ *
+ * The backend is another origin of the same site (`http://<backend
+ * id>.<app id>.alt`), so requests to it are cross-origin: the backend
+ * must answer with `Access-Control-Allow-Origin: http://<app id>.alt` (and
+ * `Access-Control-Allow-Credentials: true` for cookies), and answer
+ * preflights. Kith doesn't add these headers, nor does kith-server; see
+ * its `examples/backend.rs`. It can't be loaded as a page or in a frame.
+ */
+interface KithBackend {
+  /** The backend's endpoint id, in z-base-32. */
+  readonly id: string;
+  /** `http://<backend id>.<app id>.alt`, without a trailing slash. */
+  readonly url: string;
+  /** What the user called it, or null. */
+  readonly name: string | null;
+  /** The phone's connection to it, as for the app's own server. */
+  readonly connection: KithConnection;
+}
+
+/**
+ * A signed app's versions (its manifest's `version`): the one this page
+ * was loaded from, and a newer one the phone has downloaded. A new version
+ * is served from the next page load (Kith's window offers a reload too);
+ * `updateready` fires on {@link Kith} when one is waiting.
+ *
+ * ```js
+ * window.kith?.addEventListener("updateready", () => {
+ *   showBanner(`Version ${kith.update.ready} is ready`, () => location.reload());
+ * });
+ * ```
+ */
+interface KithUpdate {
+  /**
+   * The version served now. A page loaded before an update applied keeps
+   * running the older one's code, while this says the newer: compare it
+   * with a version built into the page to tell.
+   */
+  readonly version: number;
+  /** A newer version that applies at the next page load, or null. */
+  readonly ready: number | null;
+}
+
 /** Kith's API for an app's pages. */
-interface Kith {
+interface Kith extends EventTarget {
   /**
    * The page's own server: the host it was loaded from. Available from
    * document_start, with the values as they are, so a page can read it
    * before it opens any streams. Should the state change while the page
    * loads, the page may start with the value before; `change` follows
    * within moments.
+   *
+   * Undefined for a signed app, whose files the phone keeps and serves
+   * itself: it has no server of its own (its backends have connections).
    */
-  readonly connection: KithConnection;
+  readonly connection?: KithConnection;
+
+  /**
+   * The app's backends, in the order they were added. A frozen array,
+   * replaced (and `backendschange` fired on `kith`) when one is added,
+   * removed or renamed; a backend keeps its object while it is on the
+   * list. Available from document_start, like `connection`.
+   */
+  readonly backends: readonly KithBackend[];
+
+  /**
+   * Asks the user to add the server behind `link` (a `kith://add` link,
+   * with or without an invite) as a backend of this app. Kith shows its
+   * own sheet; nothing happens unless the user agrees there, and the page
+   * learns nothing about the server until then.
+   *
+   * Resolves with the new backend (already on {@link Kith.backends}), or
+   * with an existing one if the server is a backend of this app already,
+   * or null if the user said no. Rejects if the link isn't one, if
+   * adding failed (the server couldn't be reached, or refused the
+   * invite), or while another request of this app is waiting for the
+   * user.
+   */
+  addBackend(link: string): Promise<KithBackend | null>;
+
+  /**
+   * A signed app's versions; undefined for an app served by its own
+   * server.
+   */
+  readonly update?: KithUpdate;
+
+  addEventListener(
+    type: "backendschange" | "updateready",
+    listener: (this: Kith, ev: Event) => any,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  addEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: "backendschange" | "updateready",
+    listener: (this: Kith, ev: Event) => any,
+    options?: boolean | EventListenerOptions,
+  ): void;
+  removeEventListener(
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | EventListenerOptions,
+  ): void;
 }
 
 interface Window {

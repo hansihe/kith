@@ -1,15 +1,25 @@
 //! Browser-side tunnel: a loopback SOCKS5 server whose connections are
-//! carried by a pluggable [`Connector`].
+//! carried by a pluggable [`Connector`]: over iroh ([`IrohConnector`]), or
+//! for signed apps from files on the phone ([`SignedApps`]), both behind
+//! an [`AppRouter`].
 
 pub mod addr_book;
+pub mod bundle;
 pub mod connector;
 pub mod iroh_connector;
+mod ranged;
+pub mod signed;
 pub mod socks;
 
+pub use bundle::Bundle;
 pub use connector::{BoxStream, ConnectError, Connector};
 pub use iroh_connector::{
     AddLinkError, ConnectionState, IrohConnector, PathKind, Probe, Protocol, ServerStatus,
-    host_for, id_from_host,
+    TargetId, host_for, id_from_host,
+};
+pub use signed::{
+    AppInfo, AppRouter, BundleAdded, CheckOutcome, FailureKind, LastCheck, SignedAppError,
+    SignedApps, UpdateCheck,
 };
 pub use socks::{Credentials, SocksServer};
 

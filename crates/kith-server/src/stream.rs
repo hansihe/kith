@@ -22,17 +22,25 @@ const LINGER: Duration = Duration::from_secs(5);
 ///
 /// It identifies the phone, not the page that sent the request: like a
 /// cookie, it comes with every request to the app, including ones another
-/// site's page triggers (possible through `kith socks` on a desktop).
-/// Check `Origin` or `Sec-Fetch-Site` on state-changing requests, as for
-/// CSRF in any web app.
+/// site's page triggers (a frame the app embeds, or any page through
+/// `kith socks` on a desktop). Check `Origin` on state-changing requests,
+/// as for CSRF in any web app: `http://<this server>.alt` for the app's own
+/// pages, `http://<from>.alt` when [`from`](Self::from) is set (a backend's
+/// requests are same-site, not same-origin). `examples/backend.rs` does
+/// this, with CORS.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClientInfo {
     /// The phone's identity for this server.
     pub id: EndpointId,
-    /// The app the phone asked for in the stream header. Reserved for
-    /// subdomain origins; `None` for the node's only app. Already validated
-    /// as a DNS label.
-    pub app: Option<String>,
+    /// The app whose pages opened the stream, when this server is one of
+    /// that app's backends: the page's origin is `http://<from>.alt`, and
+    /// it reached this server at `<server id>.<from>.alt`. `None` when this
+    /// server is the app (`<server id>.alt`).
+    ///
+    /// The phone's claim, from the stream header: as trustworthy as the
+    /// phone, without depending on a browser. Each app has its own phone
+    /// identity, so `id` already differs per app; this says which app it is.
+    pub from: Option<EndpointId>,
 }
 
 /// One browser connection: a bidirectional QUIC stream, after its header.

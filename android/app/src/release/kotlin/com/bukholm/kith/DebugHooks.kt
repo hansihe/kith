@@ -9,6 +9,8 @@ object DebugHooks {
 
     const val VERBOSE_LOGS = false
 
+    const val FILE_BUNDLES = false
+
     @Suppress("UNUSED_PARAMETER")
     fun filePromptAnswer(context: Context): Uri? = null
 

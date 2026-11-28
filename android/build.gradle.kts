@@ -4,4 +4,5 @@ plugins {
     // support picks it up.
     alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.roborazzi) apply false
 }

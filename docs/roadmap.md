@@ -9,13 +9,28 @@ in no particular order within each group.
   behind it which phone sent a request. Planned: an optional header with the
   phone's id (removing any the browser sent). Apps embedding `kith-server`
   already get it.
-- **Subdomain origins:** several apps under one endpoint
-  (`notes.<id>.alt`). The stream header reserves a field for it.
+- **A CORS layer in `kith-server`** that allows exactly the calling app's
+  origin (`ClientInfo::from`), so backends needn't configure CORS by hand.
 - **npm package for [`web/kith.d.ts`](../web/kith.d.ts)**, so apps don't
   have to copy it.
 - Running `kith serve` as a background service could be easier.
 - Rotating a server's key, and moving a phone's identity to a new phone,
-  aren't supported (pairing the new phone works).
+  aren't supported (pairing the new phone works). Neither is rotating a
+  publisher key: a new key is a new app.
+
+## Signed apps and backends
+
+- **Open-mode (dumbpipe) servers as backends.** Probably possible; they
+  have no phone identity to derive.
+- **Response headers from the manifest** (`Content-Security-Policy` and
+  others).
+- **Range requests to signed apps' files**, for media: Kith serves whole
+  files only.
+- **Large apps**: fetching files on first use instead of at install.
+- **Moving an app between an iroh server and signed files** under the same
+  key ([design.md](design.md#same-key-two-sources)). A `.kith` file whose
+  key is a saved iroh app's is refused for now.
+- **Sharing a `.kith` file to Kith** (`SEND`), besides opening it.
 
 ## Phone app
 
@@ -89,12 +104,8 @@ in no particular order within each group.
 
 - On NixOS, AGP's downloaded `aapt2` doesn't run (see
   [building.md](building.md#nixos)).
-- The emulator is Apple Silicon only, and CI has no device checks. A Linux
-  emulator in CI would let them run there.
 - Test gaps: the SOCKS server's handshake timeout, non-UTF-8 hostnames and
   commands other than `CONNECT`; a server whose phone stalls before sending
   the stream header or the pairing request.
-- The app's manifest parsers have no JVM unit tests; they're covered by the
-  device checks.
 - The `--network` suite has run only on the emulator, not over real
   networks (Wi-Fi to cellular handover, NAT traversal, relay paths).

@@ -141,6 +141,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/img.png", get(image))
         .route("/sw-ping", get(|| async { "from-network" }))
         .route("/whoami", get(whoami))
+        .route(
+            "/backend-whoami",
+            get(backend_whoami).options(backend_whoami),
+        )
         .route("/echo", post(echo).put(echo))
         .route("/upload", post(upload))
         .route("/ws", get(ws))
@@ -149,7 +153,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/echo-cookie", get(echo_cookie))
         .route("/beacon", post(beacon))
         .route("/beacon-status", get(beacon_status))
-        .route("/results", post(store_results))
+        // Also from other origins (a signed app reports through its
+        // backend, as its own origin only serves files).
+        .route("/results", post(store_results).options(results_preflight))
         .route("/results/latest", get(latest_results))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(middleware::from_fn(log_and_no_store))
@@ -422,6 +428,44 @@ async fn whoami(headers: HeaderMap) -> impl IntoResponse {
     )
 }
 
+/// Check 13: what a backend answers its app's page, cross-origin. Allows
+/// the requesting origin with credentials (as a backend that serves that
+/// app would), and answers preflights.
+async fn backend_whoami(headers: HeaderMap, method: axum::http::Method) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let cors = [
+        (
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_str(&origin).unwrap_or(HeaderValue::from_static("null")),
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        ),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("x-kith-check"),
+        ),
+        (header::VARY, HeaderValue::from_static("Origin")),
+    ];
+    if method == axum::http::Method::OPTIONS {
+        return (StatusCode::NO_CONTENT, cors).into_response();
+    }
+    let check = headers
+        .get("x-kith-check")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    (
+        cors,
+        Json(json!({ "host": host_of(&headers), "origin": origin, "check": check })),
+    )
+        .into_response()
+}
+
 /// Returns the request body unchanged, with the same content type.
 async fn echo(headers: HeaderMap, body: Bytes) -> impl IntoResponse {
     let content_type = headers
@@ -654,7 +698,36 @@ async fn beacon_status(State(state): State<Shared>, Query(q): Query<IdQuery>) ->
     Json(json!({ "seen": seen }))
 }
 
-async fn store_results(State(state): State<Shared>, Json(results): Json<Value>) -> StatusCode {
+/// CORS for a report from another origin (`Origin` reflected).
+fn results_cors(headers: &HeaderMap) -> [(header::HeaderName, HeaderValue); 3] {
+    let origin = headers
+        .get(header::ORIGIN)
+        .cloned()
+        .unwrap_or(HeaderValue::from_static("null"));
+    [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, origin),
+        (
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("content-type"),
+        ),
+        (header::VARY, HeaderValue::from_static("Origin")),
+    ]
+}
+
+async fn results_preflight(headers: HeaderMap) -> Response {
+    (StatusCode::NO_CONTENT, results_cors(&headers)).into_response()
+}
+
+async fn store_results(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Json(results): Json<Value>,
+) -> Response {
+    let cors = results_cors(&headers);
+    (cors, record_results(&state, results)).into_response()
+}
+
+fn record_results(state: &AppState, results: Value) -> StatusCode {
     let checks = results["checks"].as_array().cloned().unwrap_or_default();
     let failed: Vec<&str> = checks
         .iter()

@@ -3,23 +3,82 @@
 | What | Command | Time (roughly) |
 |---|---|---|
 | Rust tests, lints | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | a few minutes on a cold build |
+| Extension unit tests | `node --test extension-test/*.test.js` | a second |
+| App unit and screen tests (JVM) | `cd android && ./gradlew verifyRoborazziDebug` (`testDebugUnitTest` without the screenshots) | seconds, after the app's build |
 | Browser checks in desktop Firefox | `nix run .#desktop-check` | under a minute |
 | Browser checks in the app | `nix run .#device-check` | under a minute per suite |
-| The app's own screens | `nix run .#device-check -- --ui` | about 6 minutes |
+| The app's own screens | `nix run .#device-check -- --ui` | about 5 minutes, plus the build |
 | Connection status under network trouble | `nix run .#device-check -- --network` | several minutes |
 | Reproducible APK | `nix develop .#android -c scripts/check-reproducible.sh` | two release builds |
 | Licence notices up to date | `nix develop .#licenses -c scripts/update-licenses.sh`, then `git status` | a few minutes |
 
-CI runs the Rust checks, `desktop-check`, a release build and the licence
+While working, `e2e/run.sh` runs the end-to-end checks without the Nix
+build ([below](#a-quicker-loop-e2erunsh)).
+
+CI runs the Rust checks, the extension's and the app's unit tests, `desktop-check`, a release build and the licence
 check on every push and pull request, and on pushes to `main` a second build
 to compare the release build with
 ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
-The device checks need a phone or the emulator, so they run by hand.
+The device checks run on the flake's emulator in
+[`.github/workflows/emulator.yml`](../.github/workflows/emulator.yml)
+(x86_64 Linux with KVM): on pull requests and pushes to `main` the page
+checks and the UI sections marked `smoke` (`-m smoke`), nightly every UI
+section and the network checks. Logs, screenshots and JUnit reports are
+its `device-checks` artifact. A phone still needs a run by hand.
+
+## Extension unit tests
+
+[`extension-test/`](../extension-test) runs
+[`extension/background.js`](../extension/background.js) under Node's own
+test runner, against a fake `browser`: which requests to `.alt` hosts the
+cross-app rule lets out, that both checks fail closed, the wait for the
+app's config, `window.kith`'s registrations and views, and
+`kith.addBackend`'s requests. No dependencies; `nix flake check` runs them
+too (`checks.extension`). They live outside `extension/`, which ships in
+the app as it is.
+
+## App unit tests
+
+[`android/app/src/test`](../android/app/src/test) has the app's JVM tests
+(JUnit 4), in seconds:
+
+- **Logic** that doesn't need Android: where a link off an app's origin
+  goes (`Leave`), manifest checks (URLs on the app's origin, names,
+  colours, icons), the saved app list's format, how the list shows a
+  signed app's updates. Android's classes are stubs there that do nothing
+  (`unitTests.isReturnDefaultValues`), so code under test takes strings
+  and org.json (the real one, a test dependency) rather than `Uri` or
+  `Context`.
+- **The add flow** (`HomeModel`): links, probes, pairing again, another
+  source for a signed app, adding and its failures, against a fake tunnel
+  (`FakeAddBackend` behind the model's `AddBackend`).
+- **Screens** under [Robolectric](https://robolectric.org) with Compose's
+  test rule (`ScreensTest`): the leave prompt and the confirm sheet,
+  including their buttons' arming delay, the list's statuses and App info.
+  `Kith.showForTests` gives them a list, signed apps and connections
+  without starting the tunnel. They run at 320 × 640 dp: under Robolectric
+  a text field in a dialog never settles on wider screens.
+
+Each screen test also takes a screenshot with
+[Roborazzi](https://github.com/takahirom/roborazzi), kept in
+`android/app/src/test/screenshots`:
+
+```sh
+./gradlew recordRoborazziDebug    # write them (after a change you meant)
+./gradlew verifyRoborazziDebug    # fail on any difference
+```
+
+The ones committed are recorded on macOS. Text is drawn a little
+differently on other systems, so CI only compares (`compareRoborazziDebug`)
+and uploads the images that differ, with a picture of the difference, as
+the `screenshots` artifact. On Linux, record your own first to compare
+with.
 
 ## End-to-end checks
 
-[`e2e/check.py`](../e2e/check.py) runs through the flake, so every tool is
-pinned. It starts the test app ([`crates/testapp`](../crates/testapp)) on
+The end-to-end checks are pytest modules in [`e2e/`](../e2e), one per
+mode, run by [`e2e/check.py`](../e2e/check.py) through the flake so every
+tool is pinned. Each starts the test app ([`crates/testapp`](../crates/testapp)) on
 the host with two servers in front of it, one per origin, so the browser
 sees two apps (`app` and `other`):
 
@@ -31,6 +90,24 @@ sees two apps (`app` and `other`):
 A Gecko browser routes `*.alt` through the tunnel and loads the check page,
 and the runner collects the results. The links are short (relay only), so
 the host and the device need internet.
+
+Each test is a section of a mode (a page, or a part of the app such as its
+dialogs), and records steps: each is printed as it happens and reported as
+a subtest, and the test fails if one does but carries on to its next step.
+An exception ends just that test; on a device the screen and logcat are
+saved as `failure-<test>.*`. Everything after the mode is passed to pytest:
+
+```sh
+nix run .#device-check -- --ui -k dialogs            # one section
+nix run .#device-check -- --ui -k "not lifecycle"    # all but one
+nix run .#device-check -- --ui --collect-only -q     # the sections
+nix run .#device-check -- --ui -x --junitxml out.xml # stop at a failure; a report
+```
+
+The UI sections leave the apps as they found them, and the ones that need
+both apps add them if an earlier section didn't. Timings and connect
+times go to `info.json` in the mode's output directory, beside the
+screenshots and logs.
 
 ### The page checks
 
@@ -49,9 +126,25 @@ the host and the device need internet.
 | 10a–10c | 17 kinds of request to the other app are refused, the same to the page's own app go through, and none from a page outside `.alt` arrive |
 | 11 | `window.kith` reports the connection |
 | 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
+| 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (on the device) |
+| 14a–14f | a signed app (`e2e/signed-app`, signed with a fresh key by `kith sign` and served over http on loopback): it loads in a secure context, serves its manifest, 404s unlisted files and gives navigations the fallback, reaches the other server as its backend, can't reach the iroh app, and (on the device) has `window.kith` without a `connection`, and `window.kith.update` with the manifest's version |
 
 On a device, two more: the built-in extension is installed, and it set the
 prefs through its experiment API.
+
+### A quicker loop: `e2e/run.sh`
+
+The flake's `desktop-check` and `device-check` build `kith` and the test
+app in Nix, from scratch whenever a crate changes: minutes, plus the
+workspace's tests. While working on a change, run the same checks with
+binaries from cargo's incremental build instead (seconds to rebuild):
+
+```sh
+nix develop -c e2e/run.sh desktop
+nix develop -c e2e/run.sh device --ui     # after ./gradlew installDebug
+```
+
+It takes the same options as below, `-k` included.
 
 ### desktop-check
 
@@ -64,8 +157,8 @@ nix run .#desktop-check -- --pref name=value     # override a pref
 
 Desktop Firefox (geckodriver) with the real extension, loaded as a
 temporary add-on with the proxy settings baked in, and `kith socks` on the
-host as the proxy. The runner sets the prefs the app would set. Results and
-logs go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
+host as the proxy. The runner sets the prefs the app would set. Logs, a
+screenshot and `info.json` go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
 
 ### device-check
 
@@ -90,16 +183,26 @@ test app's port is reversed over adb, for check 9. Output goes to
 
 - **Default:** the page checks in a debug-only test browser activity, with
   the links passed as intent extras.
-- **`--ui`** drives the app through its own screens with uiautomator: About
+- **`--ui`** drives the app through its own screens: About
   and the licence notices; adding apps by paste and by `kith://add` link;
   the page checks in an app window; a restart that reopens the saved app
   without a new invite; every web dialog and a file upload; the window
   surviving a killed content process and a killed app process; site data
   persisting and cleared by removal; the offline screen with a server
   stopped and its recovery; the not-paired screen after `kith serve remove`
-  and pairing again from it; manifests (names, icons, theme colours,
-  standalone, the navigation bar override); Recents labels; pinned and
-  recent shortcuts; and removal.
+  and pairing again from it; a signed app from a `.kith` file (installed,
+  its info, updated by a newer file while its window is open, an older one
+  and a file that isn't a bundle, after a restart, removed with its
+  files); a signed app updating from a GitHub-style release source
+  (installed from its link, a new release found from app info, fetched by
+  ranges of its new entries and applied by the window's bar, an
+  incomplete release explained in app info but not yet shown as failing
+  in the list, a link with another source, the background job scheduled
+  with its constraints and run once in a process of its own, through a
+  debug-only receiver, as WorkManager won't run a periodic job early);
+  manifests (names, icons, theme colours, standalone, the
+  navigation bar override); Recents labels; pinned and recent shortcuts;
+  and removal.
 - **`--network`** checks the status pill, sheet, bar dot, offline screen,
   list and `window.kith` while it breaks things: a `kith serve` killed and
   restarted, airplane mode, Wi-Fi off with mobile data on, Kith
@@ -107,10 +210,19 @@ test app's port is reversed over adb, for check 9. Output goes to
   addresses), and the phone removed from a server. It changes the device's
   network settings and restores them at the end, also on failure.
 
+The UI and network modes look at the screen through
+[uiautomator2](https://github.com/openatx/uiautomator2), which pushes a
+small server to the device (`/data/local/tmp/u2.jar`, run with
+`app_process`; nothing is installed) and answers a look at the screen in
+tens of milliseconds; `uiautomator dump` waits for the screen to go idle,
+seconds while a web page is showing. Taps and keys go through `adb shell
+input`.
+
 ### Emulator
 
-Apple Silicon Macs only: the system image is arm64 (API 37.2, Google
-APIs, 16 KB pages). Everything lives in `.emulator/` in the repository.
+Apple Silicon Macs and x86_64 Linux with KVM (CI's): the system image
+(API 37.2, Google APIs, 16 KB pages) is the host's architecture.
+Everything lives in `.emulator/` in the repository.
 
 ```sh
 nix run .#emulator                       # boots headless, prints emulator-5554

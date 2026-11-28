@@ -62,9 +62,16 @@
         # The emulator and its system image (a few GB), kept out of the dev
         # shell. Same platform-tools as androidSdk, so either adb works. The
         # image has 16 KB pages, like recent phones, so it also checks our
-        # libraries' alignment. Apple Silicon only: the image is arm64.
+        # libraries' alignment. Apple Silicon (arm64) and x86_64 Linux with
+        # KVM (CI's emulator job): the image is the host's architecture.
+        hasEmulator = system == "aarch64-darwin" || system == "x86_64-linux";
         systemImage =
-          android-nixpkgs.packages.${system}.system-images-android-37-2-google-apis-ps16k-arm64-v8a;
+          android-nixpkgs.packages.${system}.${
+            if system == "x86_64-linux" then
+              "system-images-android-37-2-google-apis-ps16k-x86-64"
+            else
+              "system-images-android-37-2-google-apis-ps16k-arm64-v8a"
+          };
         emulatorSdk = android-nixpkgs.sdk.${system} (
           s: with s; [
             cmdline-tools-latest
@@ -128,10 +135,38 @@
           SPDX_LICENSE_TEXTS = "${pkgs.spdx-license-list-data.text}/text";
         };
 
-        checkPython = pkgs.python3.withPackages (ps: [ ps.selenium ]);
+        # The device UI checks' driver, not in nixpkgs: its wheel, which
+        # carries the server it pushes to the device (u2.jar).
+        uiautomator2 =
+          ps:
+          ps.buildPythonPackage rec {
+            pname = "uiautomator2";
+            version = "3.7.1";
+            format = "wheel";
+            src = ps.fetchPypi {
+              inherit pname version format;
+              dist = "py3";
+              python = "py3";
+              hash = "sha256-VczBb3xS0wNdvBThQAUk52UQ3DU/n8Sgv6hb9YxRzGc=";
+            };
+            dependencies = with ps; [
+              adbutils
+              click
+              lxml
+              pillow
+              requests
+              retry2
+            ];
+            pythonImportsCheck = [ "uiautomator2" ];
+          };
+        checkPython = pkgs.python3.withPackages (ps: [
+          ps.selenium
+          ps.pytest
+          (uiautomator2 ps)
+        ]);
 
-        # Check runner (e2e/check.py): the test app and SOCKS proxy run
-        # here; the browser is desktop Firefox or the app on a USB device.
+        # Check runner (e2e/check.py, pytest): the test app and SOCKS proxy
+        # run here; the browser is desktop Firefox or the app on a device.
         # dumbpipe is the iroh server for `--open` runs.
         desktopCheck = pkgs.writeShellApplication {
           name = "desktop-check";
@@ -141,8 +176,9 @@
             pkgs.geckodriver
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} desktop \
+            exec ${checkPython}/bin/python3 -I ${./e2e}/check.py desktop \
               --extension ${./extension} \
+              --signed-app ${./e2e/signed-app} \
               --firefox "''${FIREFOX:-${firefoxBin}}" \
               "$@"
           '';
@@ -156,12 +192,14 @@
             androidSdk
           ];
           text = ''
-            exec ${checkPython}/bin/python3 -I ${./e2e/check.py} device "$@"
+            exec ${checkPython}/bin/python3 -I ${./e2e}/check.py device \
+              --signed-app ${./e2e/signed-app} \
+              "$@"
           '';
         };
         # `nix run .#emulator`: boots the AVD in .emulator/ (e2e/emulator.sh).
-        # Google's signature (which Hypervisor.framework needs) survives
-        # packaging, so the emulator runs from the store as it is.
+        # On macOS, Google's signature (which Hypervisor.framework needs)
+        # survives packaging, so the emulator runs from the store as it is.
         emulatorApp = pkgs.writeShellApplication {
           name = "kith-emulator";
           runtimeInputs = [
@@ -183,7 +221,7 @@
           desktop-check = desktopCheck;
           device-check = deviceCheck;
         }
-        // lib.optionalAttrs (system == "aarch64-darwin") {
+        // lib.optionalAttrs hasEmulator {
           emulator = emulatorApp;
         };
 
@@ -199,11 +237,29 @@
             exePath = "/bin/kith";
           };
         }
-        // lib.optionalAttrs (system == "aarch64-darwin") {
+        // lib.optionalAttrs hasEmulator {
           emulator = flake-utils.lib.mkApp { drv = emulatorApp; };
         };
 
         checks.kith = kith;
+        # The extension's unit tests (Node's own runner, no dependencies).
+        checks.extension =
+          pkgs.runCommand "extension-tests"
+            {
+              nativeBuildInputs = [ pkgs.nodejs ];
+              src = lib.fileset.toSource {
+                root = ./.;
+                fileset = lib.fileset.unions [
+                  ./extension
+                  ./extension-test
+                ];
+              };
+            }
+            ''
+              cd "$src"
+              node --test extension-test/*.test.js
+              touch "$out"
+            '';
 
         devShells = {
           default = pkgs.mkShell (
@@ -216,6 +272,7 @@
                 pkgs.dumbpipe
                 checkPython
                 pkgs.curl
+                pkgs.nodejs
                 pkgs.websocat
                 pkgs.nixfmt
               ];

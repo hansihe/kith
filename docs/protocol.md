@@ -54,9 +54,11 @@ can add fields without a new ALPN.
    this arrives (within 10 s), which costs one round trip per connection,
    not per request.
 3. Each browser TCP connection is one bi stream. The phone sends a
-   `StreamHeader` frame, `{}` (with `"app": "<label>"` reserved for
-   subdomain origins), then raw bytes flow in both directions until each
-   side finishes its half. The server allows 10 s for the header.
+   `StreamHeader` frame, then raw bytes flow in both directions until each
+   side finishes its half. The server allows 10 s for the header. The
+   header is `{}` for an app's own server, and `{"from": "<app id>"}` when
+   the server is a backend of that app (see [Hostnames](#hostnames)); a
+   `from` that isn't an endpoint id in z-base-32 is a protocol error.
 4. A stream the server can't hand to the app is reset with code 4. An
    app that drops a stream without finishing it resets it (code 0), so the
    browser sees an aborted connection rather than a clean end.
@@ -97,11 +99,73 @@ kith://add?ticket=<endpoint ticket>[&invite=<token>]
 Without an invite, the phone offers `kith/0` and `DUMBPIPEV0` in one
 connection attempt and remembers which the server picked.
 
+A signed app's link names its publisher key and where its files are:
+
+```
+kith://add?app=<publisher key, z-base-32 (or hex)>&src=<base URL, percent-encoded>
+```
+
+`src` is an `https://` URL (or `http://` on a loopback host), without
+query or fragment; a missing trailing `/` is added. The manifest is
+`<src>kith.manifest`.
+
+Without `src`, `kith://add?app=<key>` names a signed app installed from a
+bundle (below): the phone saves it that way, and it only adds an app whose
+files are on the phone already.
+
+## Signed app manifests
+
+`kith.manifest` is one header line, then a JSON body:
+
+```
+kith-manifest-v1 <publisher key, z-base-32> <signature, base64url without padding>
+{"version": 42, "fallback": "/index.html", "files": {"/index.html": {"sha256": "<hex>"}}}
+```
+
+The signature is Ed25519 (strict verification) by the publisher key over
+`"kith-manifest-v1\0" || body`, the body being every byte after the first
+`\n`. The header is checked and the signature verified before the JSON is
+parsed. Unknown JSON fields are ignored. Why it looks like this is in
+[design.md](design.md#the-manifest).
+
+| Field | |
+|---|---|
+| `version` | required, an unsigned integer; a phone accepts only a higher one than it has |
+| `files` | required: each path the app serves, with `{"sha256": "<hex>"}` |
+| `fallback` | optional: a listed path, served for navigations to unlisted paths |
+| `source` | optional: where updates come from, a base URL with the rules of a link's `src` |
+| `bundle` | optional: a file name (no `/`): the source has the app as that `.kith` file next to `kith.manifest`, rather than each file at `<source><path>` |
+
+- **Paths** are absolute and decoded (`/a b.txt`), without empty, `.` or
+  `..` segments, `\`, `?`, `#` or control characters. `/kith.manifest` is
+  reserved.
+- **Limits**: at most 20,000 files and 4 MiB of manifest; each file at most
+  256 MiB; a bundle fetched from a source at most 1 GiB. There is no limit
+  on an app's total size ([design.md](design.md#sizes)).
+- A bundle fetched from a source must hold the very manifest the source
+  served, byte for byte.
+
+## Signed app bundles
+
+A `.kith` file is a zip archive (stored or deflated entries) with
+`kith.manifest` at its root and every file the manifest lists at its path
+without the leading `/`. Other entries are ignored. Each file is checked
+against the manifest's hash as it is extracted, and stored by hash: entry
+names are never used as file system paths. `kith bundle` writes the
+manifest first, then the files in the manifest's order, with no
+timestamps, so the same directory gives the same bytes.
+
 ## Hostnames
 
 An app's host is `<endpoint id in z-base-32>.alt` (52 characters, then
 `.alt`). The endpoint id is the server's public key, so the host, and with
-it the browser origin, is derived from the server's secret key.
+it the browser origin, is derived from the server's secret key. A signed
+app's host is its publisher key's, the same way.
+
+A server that an app's pages use as a backend is at
+`<backend id>.<app id>.alt`: another origin, the same site. The same server
+used by two apps has two hosts. `<id>.<id>.alt` (the same id twice) isn't
+a host. See [design.md](design.md#apps-and-origins).
 
 ## Phone keys
 
@@ -112,6 +176,13 @@ derive_key("kith client key v0", master || server_endpoint_id)
 ```
 
 with BLAKE3's key derivation, used as the Ed25519 secret key of the phone's
-endpoint for that server. Servers can't link one phone's identities to each
-other; changing the context string would unpair every phone from every
-server.
+endpoint for that server. Its key for a server used as a backend of
+another app is
+
+```
+derive_key("kith backend key v0", master || app_endpoint_id || backend_endpoint_id)
+```
+
+Servers can't link one phone's identities to each other, and a backend
+can't link the phone's identities across the apps that use it; changing a
+context string would unpair every phone it derives keys for.

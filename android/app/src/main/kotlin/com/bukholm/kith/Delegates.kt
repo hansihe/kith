@@ -11,6 +11,13 @@ import org.mozilla.geckoview.GeckoSession
  * title, so only debug builds log them ([DebugHooks.VERBOSE_LOGS]).
  */
 
+/**
+ * [value] in debug builds, "…" in release ones: for what a page shows or
+ * the user types or picks (URLs, prompt text and answers, file names),
+ * which release builds' logs leave out.
+ */
+fun forLog(value: Any?): String = if (DebugHooks.VERBOSE_LOGS) value.toString() else "…"
+
 /** Logs PAGE_STOP with the page's URL (debug builds); [onStop] runs after. */
 open class LoggingProgressDelegate(
     private val onStop: (success: Boolean) -> Unit = {},

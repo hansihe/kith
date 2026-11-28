@@ -22,6 +22,7 @@ use tokio::sync::broadcast;
 use tunnel_core::kith_proto::{ALPN, AddLink, PAIR_ALPN};
 use tunnel_core::{
     BoxStream, ConnectionState, Connector, IrohConnector, PathKind, Protocol, ServerStatus,
+    TargetId,
 };
 
 use common::{local_builder, round_trip, socks_connect, spawn_proxy, spawn_upstream};
@@ -184,8 +185,8 @@ fn quick_connector(master: [u8; 32]) -> IrohConnector {
 
 /// The next published state of `id`, within `within`.
 async fn next_state(
-    events: &mut broadcast::Receiver<(EndpointId, ServerStatus)>,
-    id: EndpointId,
+    events: &mut broadcast::Receiver<(TargetId, ServerStatus)>,
+    id: impl Into<TargetId>,
     within: Duration,
 ) -> ConnectionState {
     common::next_status(events, id, within).await.state
@@ -519,10 +520,11 @@ fn a_new_stream_on_a_dead_connection_fails_within_seconds() {
 /// The first status of `id` that isn't connected on the connection of
 /// `generation`.
 async fn next_change(
-    events: &mut broadcast::Receiver<(EndpointId, ServerStatus)>,
-    id: EndpointId,
+    events: &mut broadcast::Receiver<(TargetId, ServerStatus)>,
+    id: impl Into<TargetId>,
     generation: u64,
 ) -> ServerStatus {
+    let id = id.into();
     loop {
         let status = common::next_status(events, id, Duration::from_secs(10)).await;
         // Path changes on the same connection don't count.

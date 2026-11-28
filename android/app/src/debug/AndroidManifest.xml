@@ -23,6 +23,14 @@
             android:exported="true"
             android:permission="android.permission.DUMP"
             android:targetActivity=".AppActivity" />
+
+        <!-- e2e/check.py: runs the daily update job's work once now
+             (`am broadcast -n …/.RunUpdatesReceiver`): WorkManager won't
+             run a periodic job before its time, even forced. -->
+        <receiver
+            android:name=".RunUpdatesReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 
 </manifest>

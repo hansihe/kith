@@ -1,11 +1,15 @@
 package com.bukholm.kith
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -66,6 +70,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bukholm.kith.HomeModel.Step
+import kotlinx.coroutines.launch
 import uniffi.tunnel_ffi.ProbeResult
 
 /**
@@ -86,7 +91,7 @@ class HomeActivity : ComponentActivity() {
         setContent {
             KithTheme {
                 val context = LocalContext.current
-                LaunchedEffect(Unit) { model.open.collect { AppActivity.open(context, it) } }
+                LaunchedEffect(Unit) { model.open.collect { AppActivity.open(context, it.app, reload = it.reload) } }
                 val apps by Kith.apps.collectAsStateWithLifecycle()
                 HomeScreen(apps, model, onOpen = { app, status -> AppActivity.open(this, app, status) })
             }
@@ -105,6 +110,14 @@ class HomeActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
+        val data = intent.data
+        // A .kith file. (file:// only from check.py, in debug builds.)
+        if (intent.action == Intent.ACTION_VIEW && data != null &&
+            (data.scheme == "content" || (data.scheme == "file" && DebugHooks.FILE_BUNDLES))
+        ) {
+            Log.i(TAG, "BUNDLE_OPEN ${intent.type}")
+            return model.openBundle(applicationContext, data)
+        }
         val link = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
             ACTION_ADD -> intent.getStringExtra(EXTRA_LINK) ?: return model.startPaste()
@@ -125,10 +138,10 @@ class HomeActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
-private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
+internal fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedApp, status: Boolean) -> Unit) {
     Scaffold(
         modifier = Modifier.semantics { testTagsAsResourceId = true },
-        topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu() }) },
+        topBar = { TopAppBar(title = { Text("Kith") }, actions = { HomeMenu(apps.orEmpty()) }) },
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = model::startPaste,
@@ -144,12 +157,17 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
                 apps.isEmpty() -> EmptyState(Modifier.align(Alignment.Center))
                 else -> {
                     val states by Kith.states.collectAsStateWithLifecycle()
+                    val signed by Kith.signed.collectAsStateWithLifecycle()
                     val now = rememberNow()
                     LazyColumn(Modifier.fillMaxSize().testTag("app_list")) {
                         items(apps, key = { it.host }) { app ->
                             AppRow(
                                 app,
-                                AppConnection(states[app.host], app.lastSeen).listText(now),
+                                if (app.signed) {
+                                    signed[app.host]?.listText(now)
+                                } else {
+                                    AppConnection(states[app.host], app.lastSeen).listText(now)
+                                },
                                 onOpen = { onOpen(app, false) },
                                 onConnection = { onOpen(app, true) },
                                 show = { model.dialog = it },
@@ -163,16 +181,18 @@ private fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedAp
 
     when (val step = model.step) {
         is Step.Paste -> PasteDialog(step, model)
+        Step.Reading -> ReadingDialog(model)
+        is Step.Failed -> FailedDialog(step, model)
         is Step.Confirm -> ConfirmDialog(step, model)
         null -> {}
     }
-    AppDialogHost(model.dialog, dismiss = { model.dialog = null })
+    AppDialogHost(model.dialog, dismiss = { model.dialog = null }, show = { model.dialog = it })
 }
 
 /** The list's own menu (⋮ in the bar): About Kith. */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun HomeMenu() {
+private fun HomeMenu(apps: List<SavedApp>) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -184,6 +204,16 @@ private fun HomeMenu() {
             onDismissRequest = { menu = false },
             modifier = Modifier.semantics { testTagsAsResourceId = true },
         ) {
+            if (apps.any { it.signed }) {
+                DropdownMenuItem(
+                    text = { Text("Check for updates") },
+                    onClick = {
+                        menu = false
+                        Kith.checkAllUpdatesAndSay(context)
+                    },
+                    modifier = Modifier.testTag("menu_check_all"),
+                )
+            }
             DropdownMenuItem(
                 text = { Text("About Kith") },
                 onClick = {
@@ -206,7 +236,8 @@ private fun EmptyState(modifier: Modifier) {
         Text("No apps yet", style = MaterialTheme.typography.titleLarge)
         Text(
             "To add an app, scan its QR code with your camera, or tap Add app and paste " +
-                "its link. Whoever runs the app can make one for you (kith serve invite).",
+                "its link. Whoever runs the app can make one for you (kith serve invite). " +
+                "An app's .kith file adds it too: open it with Kith.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -262,6 +293,11 @@ private fun AppRow(
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun PasteDialog(step: Step.Paste, model: HomeModel) {
+    val context = LocalContext.current
+    // Any type: providers rarely know .kith files' type.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { model.openBundle(context.applicationContext, it) }
+    }
     AlertDialog(
         onDismissRequest = model::dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true },
@@ -286,7 +322,44 @@ private fun PasteDialog(step: Step.Paste, model: HomeModel) {
                 modifier = Modifier.testTag("paste_next"),
             ) { Text("Next") }
         },
-        dismissButton = { TextButton(onClick = model::dismiss) { Text("Cancel") } },
+        dismissButton = {
+            Row {
+                TextButton(
+                    onClick = { pick.launch(arrayOf("*/*")) },
+                    modifier = Modifier.testTag("pick_file"),
+                ) { Text("Open file") }
+                TextButton(onClick = model::dismiss) { Text("Cancel") }
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun ReadingDialog(model: HomeModel) {
+    AlertDialog(
+        onDismissRequest = model::dismiss,
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("reading_dialog"),
+        title = { Text("Add an app") },
+        text = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Text("  Reading the file…", style = MaterialTheme.typography.bodyMedium)
+            }
+        },
+        confirmButton = { TextButton(onClick = model::dismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun FailedDialog(step: Step.Failed, model: HomeModel) {
+    AlertDialog(
+        onDismissRequest = model::dismiss,
+        modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("failed_dialog"),
+        title = { Text("Can't add this file") },
+        text = { Text(step.message, Modifier.testTag("add_error")) },
+        confirmButton = { TextButton(onClick = model::dismiss) { Text("OK") } },
     )
 }
 
@@ -296,7 +369,15 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
     AlertDialog(
         onDismissRequest = model::dismiss,
         modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("confirm_dialog"),
-        title = { Text(if (step.saved) "Pair ${step.name} again?" else "Add this app?") },
+        title = {
+            Text(
+                when {
+                    (step.bundle != null || step.newSource) && step.saved -> "Update ${step.name}?"
+                    step.saved -> "Pair ${step.name} again?"
+                    else -> "Add this app?"
+                },
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -308,8 +389,24 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                         modifier = Modifier.testTag("fingerprint"),
                     )
                 }
+                val source = step.info.source
+                val bundle = step.bundle
                 Text(
                     when {
+                        step.newSource && source != null ->
+                            "Gets this app from ${Uri.parse(source).host} from now on, if it has the app " +
+                                "signed by the same key, in this version or newer. A newer version there is " +
+                                "used from the app's next page load."
+                        bundle?.installed != null ->
+                            "Version ${bundle.version} of this app, from a file. This phone has version " +
+                                "${bundle.installed}; the new one is used from the app's next page load."
+                        bundle != null ->
+                            "A signed app from a file: version ${bundle.version}, ${bundle.files} files. " +
+                                "They are checked against the publisher's signature, then kept on this " +
+                                "phone. It updates when you open a newer file of it."
+                        source != null ->
+                            "A signed app. Its files come from ${Uri.parse(source).host} and are checked " +
+                                "against the publisher's signature, then kept on this phone."
                         step.saved -> "Has an invite: this phone will pair with the server again."
                         step.info.hasInvite -> "Has an invite: this phone will pair with the server."
                         else -> "No invite: works if the server is open, or already knows this phone."
@@ -317,7 +414,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.testTag("invite_info"),
                 )
-                if (!step.info.hasInvite) ProbeInfo(step.probe)
+                if (!step.info.hasInvite && !step.info.signed) ProbeInfo(step.probe)
                 OutlinedTextField(
                     value = step.name,
                     onValueChange = model::rename,
@@ -330,7 +427,11 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(20.dp).testTag("add_progress"), strokeWidth = 2.dp)
                         Text(
-                            if (step.info.hasInvite) "  Pairing…" else "  Adding…",
+                            when {
+                                step.info.hasInvite -> "  Pairing…"
+                                step.info.signed -> "  Installing…"
+                                else -> "  Adding…"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }
@@ -346,11 +447,22 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
             }
         },
         confirmButton = {
+            // Links and files can arrive while this shows (from a page or
+            // another app) and replace what it asks about.
+            val armed = rememberArmed(Triple(step.link, step.newSource, step.bundle?.path))
             TextButton(
                 onClick = model::confirm,
-                enabled = !step.adding,
+                enabled = !step.adding && armed,
                 modifier = Modifier.testTag("confirm_add"),
-            ) { Text(if (step.error != null) "Try again" else "Add") }
+            ) {
+                Text(
+                    when {
+                        step.error != null -> "Try again"
+                        (step.bundle != null || step.newSource) && step.saved -> "Update"
+                        else -> "Add"
+                    },
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = model::dismiss, enabled = !step.adding) { Text("Cancel") }

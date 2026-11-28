@@ -23,6 +23,13 @@ object DebugHooks {
      */
     const val VERBOSE_LOGS = true
 
+    /**
+     * `.kith` files from `file://` URIs, which check.py uses for one in the
+     * app's cache (pushed there with run-as). Release builds only take
+     * `content://`: another app could name Kith's own private files.
+     */
+    const val FILE_BUNDLES = true
+
     /** Names a file in the app's cache that answers file prompts. */
     private const val FILE_PROMPT_PROP = "debug.kith.file_prompt"
 

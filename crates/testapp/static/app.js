@@ -7,6 +7,9 @@ import { attempt, hits } from "/xapp.js";
 
 const params = new URLSearchParams(location.search);
 const OTHER_HOST = params.get("other") ?? "otherapp.alt";
+// Check 13: the other app's server as a backend of this app,
+// <other id>.<this id>.alt (absent: check 13 is skipped).
+const BACKEND_HOST = params.get("backend");
 const CHECK_TIMEOUT_MS = 15000;
 
 const sandbox = document.getElementById("sandbox");
@@ -299,6 +302,57 @@ const checks = {
     } finally {
       for (const es of streams) es.close();
     }
+  },
+
+  // 13. A backend of this app (docs/design.md, "Backends"): the same site,
+  // so this page's requests reach it, except as a document (frames); and a
+  // cross-origin fetch with credentials and a preflight works with its
+  // CORS headers.
+  "13a backend: requests work, frames refused": async () => {
+    if (!BACKEND_HOST) return ok("skipped (no backend)");
+    const id = randomToken();
+    const sent = attempt(BACKEND_HOST, id);
+    const documents = new Set(["iframe", "form"]);
+    const expected = sent.filter((v) => !documents.has(v));
+    let arrived = new Set();
+    const deadline = Date.now() + 8000;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      arrived = new Set((await hits(id)).filter((h) => h.host === BACKEND_HOST).map((h) => h.v));
+    } while (expected.some((v) => !arrived.has(v)) && Date.now() < deadline);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    arrived = new Set((await hits(id)).map((h) => h.v));
+    const missing = expected.filter((v) => !arrived.has(v));
+    const framed = [...documents].filter((v) => arrived.has(v));
+    if (missing.length) return fail(`missing: ${missing.join(", ")}`);
+    if (framed.length) return fail(`loaded as documents: ${framed.join(", ")}`);
+    return ok(`${expected.length} arrived, ${documents.size} document loads refused`);
+  },
+
+  "13b backend: CORS with credentials": async () => {
+    if (!BACKEND_HOST) return ok("skipped (no backend)");
+    const token = randomToken();
+    const response = await fetch(`http://${BACKEND_HOST}/backend-whoami`, {
+      credentials: "include",
+      headers: { "X-Kith-Check": token },
+    });
+    const body = await response.json();
+    const right = body.host === BACKEND_HOST && body.origin === location.origin && body.check === token;
+    return right ? ok(`Host ${body.host}, Origin ${body.origin}`) : fail(JSON.stringify(body));
+  },
+
+  "13c window.kith.backends": async () => {
+    if (!BACKEND_HOST) return ok("skipped (no backend)");
+    if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
+    const backends = window.kith?.backends;
+    if (!Array.isArray(backends)) return fail("window.kith.backends missing");
+    const backend = backends.find((b) => b.url === `http://${BACKEND_HOST}`);
+    if (!backend) return fail(`not listed: ${backends.map((b) => b.url).join(", ") || "none"}`);
+    const c = backend.connection;
+    const shown = `${backend.id.slice(0, 8)} ${c.state} ${c.path}, generation ${c.generation}`;
+    return backend.id === BACKEND_HOST.split(".")[0] && c.state === "connected" && Object.isFrozen(backends)
+      ? ok(shown)
+      : fail(shown);
   },
 };
 

@@ -23,9 +23,14 @@
         tools:targetApi="31">
 
         <!-- The app list. One instance; kith://add links (QR codes scanned
-             by the system camera, or tapped) come here. -->
+             by the system camera, or tapped) and .kith files (signed apps'
+             bundles, opened from a file manager, a download or a chat)
+             come here. It handles configuration changes itself, so a
+             rotation keeps its dialogs, what they hold and what they're
+             doing. -->
         <activity
             android:name=".HomeActivity"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|fontScale|uiMode|orientation|screenSize|smallestScreenSize|density|layoutDirection|colorMode|fontWeightAdjustment|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
@@ -39,6 +44,19 @@
                 <data
                     android:host="add"
                     android:scheme="kith" />
+            </intent-filter>
+            <!-- .kith files. Their type is rarely known: most apps that
+                 share or open a file say octet-stream (or zip, which a
+                 bundle is), so Kith is offered for those too and says so
+                 when a file isn't a bundle. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/vnd.kith.bundle" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/x-zip-compressed" />
             </intent-filter>
         </activity>
 

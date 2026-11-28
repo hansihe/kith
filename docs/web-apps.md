@@ -102,7 +102,7 @@ depends on how it is served:
 
 | Served by | What the app gets |
 |---|---|
-| `kith-server` embedded in a Rust app | `ClientInfo { id, app }` with each stream, and as axum `ConnectInfo<ClientInfo>`. See [crates/kith-server](../crates/kith-server/README.md). |
+| `kith-server` embedded in a Rust app | `ClientInfo { id, from }` with each stream (`from`: the calling app, when your server is another app's backend), and as axum `ConnectInfo<ClientInfo>`. See [crates/kith-server](../crates/kith-server/README.md). |
 | `kith serve --upstream ...` | **Nothing.** The upstream app sees plain TCP connections from `kith serve` (from `127.0.0.1` if that's where it runs) and no identity header. Use the app's own login. An identity header is on the [roadmap](roadmap.md). |
 | `dumbpipe listen-tcp` (open mode) | Nothing; anyone who knows the endpoint id can connect. |
 
@@ -115,12 +115,26 @@ be invited again.
 
 The phone's identity comes from the connection, so it is attached to every
 request to your server, like a cookie. Kith's app refuses requests to your
-app from any page but your own, but other clients don't have to: with
-`kith socks` on a desktop, any page in a browser that uses it as its proxy
-can send requests to `.alt` hosts with that user's identity. Protect state-changing requests as
-you would against CSRF in any web app: check that `Origin` is your own
-(`http://<id>.alt`), or that `Sec-Fetch-Site` is `same-origin`, or use
-CSRF tokens.
+app from other apps' pages, but not from everything:
+
+- Frames from other sites that your own pages embed (an ad, a widget) can
+  send requests to your app and its backends, with the phone's identity.
+- Other clients don't refuse anything: with `kith socks` on a desktop, any
+  page in a browser that uses it as its proxy can send requests to `.alt`
+  hosts with that user's identity.
+
+So protect state-changing requests as you would against CSRF in any web
+app, by checking `Origin`:
+
+- **Your app's own server**: `Origin` is `http://<id>.alt` (your `Host`),
+  or `Sec-Fetch-Site` is `same-origin`.
+- **A backend** (`Host: <backend id>.<app id>.alt`): the app's pages are
+  another origin of the same site, so `Sec-Fetch-Site` is `same-site` and
+  `Origin` is `http://<app id>.alt`: `Host` without its first label. With
+  `kith-server`, that is `http://<ClientInfo::from>.alt`. A same-origin
+  check refuses every request from the app.
+
+Or use CSRF tokens.
 
 ### Other notes
 
@@ -173,6 +187,170 @@ Rules, since the manifest comes from the server:
 - Gecko doesn't pass `display_override` on; Kith reads it with its own
   fetch, so a change to it alone shows after Kith restarts.
 
+## Other servers: backends
+
+An app can talk to other iroh servers besides its own, which the user adds
+to that app: from the app's menu (Servers), or when a page calls
+`kith.addBackend(link)` and the user allows it in Kith's own dialog. Each
+is at `http://<backend id>.<app id>.alt`, with an identity of the phone
+used only for that app and server. See
+[design.md](design.md#backends) for the model.
+
+```js
+const backend = await window.kith.addBackend("kith://add?ticket=…&invite=…");
+// null if the user said no
+for (const b of window.kith.backends) {
+  const notes = await fetch(`${b.url}/api/notes`, { credentials: "include" });
+}
+window.kith.addEventListener("backendschange", () => render(window.kith.backends));
+```
+
+- Requests to a backend are cross-origin (same site), so the backend has
+  to do CORS itself: answer with `Access-Control-Allow-Origin: http://<app
+  id>.alt` (plus `Access-Control-Allow-Credentials: true` for cookies) and
+  handle preflights. Neither `kith serve` nor `kith-server` adds these
+  headers; [`examples/backend.rs`](../crates/kith-server/examples/backend.rs)
+  shows them, with the `Origin` check
+  [above](#check-origin-on-state-changing-requests). A backend embedding
+  `kith-server` learns the calling app from `ClientInfo::from`.
+- `Host` is `<backend id>.<app id>.alt`: two labels before `.alt`. An
+  upstream that checks the host (Vite's `allowedHosts`, Django's
+  `ALLOWED_HOSTS`) needs a wildcard such as `.alt`.
+- A backend can't be loaded as a page or in a frame.
+- Each backend has a `connection` like the app's own (`kith.d.ts`).
+- A backend can set cookies for the app's whole site. Use `__Host-`
+  cookies, or none, if your app adds backends you don't control.
+
+## Signed apps: no server for the pages
+
+An app's pages don't have to come from an iroh server. A **signed app** is
+a directory of static files (a build output) with a `kith.manifest` that
+lists each file's hash, signed with the publisher's key. Kith fetches the
+files from an https host (or takes them from a `.kith` file, below),
+checks them, keeps them on the phone and serves them itself at
+`http://<publisher key>.alt`. The pages then talk to iroh servers as
+[backends](#other-servers-backends). See
+[design.md](design.md#signed-apps).
+
+```sh
+npm run build
+# --new-key the first time only: it makes the key, which is the app
+kith sign dist --key ~/keys/notes.key --new-key --fallback /index.html \
+  --src https://example.com/notes/
+# upload dist/ with kith.manifest last; share the printed link:
+# kith://add?app=<publisher key>&src=https%3A%2F%2Fexample.com%2Fnotes%2F
+```
+
+- **The key is the app.** Its public key is the origin: a new key is a new
+  app with empty storage. Keep it secret (a CI secret, or offline) and back
+  it up. Anyone with the key can ship code to every phone that has the app.
+- **Versions** must increase; `kith sign` uses the Unix time of signing
+  unless given `--version`. Signing an old build again makes it the newest
+  version, so from CI prefer the commit's time (below). Kith checks for an update at most hourly, when a page of the
+  app loads, and serves a new version from the load after it has every new
+  file. Hashed asset names (as bundlers emit) keep an open page working
+  while an update arrives. A check that finds nothing new costs a `304`
+  where the host supports `ETag` or `Last-Modified` (most do).
+- **Users see updates**: a window shows "Version N is ready" with Reload,
+  and the list and app info show an update waiting, or checks failing
+  and why. Your page can offer its own reload: `window.kith.update`
+  (`version`, and `ready`, the one waiting) and its `updateready` event
+  (`web/kith.d.ts`). Kith also checks once a day in the background.
+- **Service workers: fetch page loads from the network.** A new version
+  applies, and the next check starts, when a page load (`Sec-Fetch-Dest:
+  document`) reaches Kith. A service worker that answers navigations from
+  its cache (cache-first precaching, as workbox and vite-plugin-pwa do by
+  default) keeps them from reaching Kith: the update never applies, and
+  the worker keeps serving the old files. A signed app doesn't need one
+  for offline use, since Kith serves it from the phone; if you keep one,
+  pass navigations through to the network (`fetch(event.request)`), which
+  is the phone itself.
+- **`--src` is written to the manifest** as where updates come from. To
+  move hosting, ship a version with the new `--src`: phones switch once
+  the new place answers, and keep the old one until then.
+- **What Kith serves**: `GET` and `HEAD` only, the query string ignored,
+  `ETag` (the hash) and `Cache-Control: no-cache`, `Content-Type` from the
+  extension. A page load of an unlisted path gets `--fallback`
+  (client-side routing); anything else unlisted is 404. `/kith.manifest`
+  is the manifest.
+- **`window.kith.connection` is undefined**: there is no server of the
+  app's own. `kith.backends` and `kith.addBackend` work as for any app.
+- Upload files before `kith.manifest`: a manifest whose files aren't there
+  yet just fails to install, and phones keep the version they have.
+- `kith manifest show <dir|url|file.kith>` verifies a manifest and prints
+  it.
+- **What `kith sign` leaves out**: hidden files and directories (`.git`,
+  `.env`), except `.well-known`. It refuses a key file inside the
+  directory, symlinks that point out of it, and a `kith.manifest` there
+  that another key signed (a new key is a new app).
+
+### From CI, as GitHub releases
+
+A source can have the app as one `.kith` file next to `kith.manifest`
+(`kith sign --bundle <name>`), instead of every file at its path. GitHub
+Releases fit that: `releases/latest/download/<file>` is always the newest
+release's. Make a key once (`kith sign <dir> --key notes.key --new-key`),
+store the file's contents as the repository secret `KITH_PUBLISHER_KEY`,
+and keep the key itself offline too: it is the app.
+
+```yaml
+# .github/workflows/release.yml
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: npm ci && npm run build
+      - run: cargo install --locked --git https://github.com/hansihe/kith tunnel-cli
+      - name: Sign and bundle
+        env:
+          KITH_PUBLISHER_KEY: ${{ secrets.KITH_PUBLISHER_KEY }}
+        # The commit's time as the version: a re-run of an old tag's
+        # workflow signs an older version, which phones refuse.
+        run: |
+          kith sign dist --fallback /index.html --bundle notes.kith \
+            --version "$(git log -1 --format=%ct)" \
+            --src "https://github.com/${{ github.repository }}/releases/latest/download/"
+          kith bundle dist notes.kith
+      # A draft first: "latest" moves only once both files are there.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" --draft notes.kith dist/kith.manifest
+          gh release edit "${{ github.ref_name }}" --draft=false
+```
+
+The add link `kith sign` prints is
+`kith://add?app=<key>&src=https%3A%2F%2Fgithub.com%2F<owner>%2F<repo>%2Freleases%2Flatest%2Fdownload%2F`.
+Phones check `kith.manifest` and download `notes.kith` only for a newer
+version, and then only its changed files where the host answers byte
+ranges (GitHub does); prereleases aren't `latest`, so they don't reach
+phones.
+
+### Without a host: `.kith` files
+
+```sh
+kith sign dist --key ~/keys/notes.key --fallback /index.html
+kith bundle dist notes.kith
+```
+
+A `.kith` file is the signed directory as one zip: send it, put it on a
+download page or in a chat, and opening it on the phone offers to add the
+app (Kith's Add app dialog has **Open file** too). It is the same app as
+from an https source: same key, same origin, same checks. An app added
+from a file has no source, so it only updates when the user opens a newer
+file of it, unless its manifest names a source (`kith sign --src`), from
+which it then updates like any other. A file of an app the phone already
+has updates it, whichever way it was added, and an older or the same
+version just opens it. Serve `.kith` files as `application/vnd.kith.bundle`
+or `application/octet-stream`.
+
 ## Links that leave the app
 
 Top-level navigations off your origin never happen inside the window:
@@ -187,7 +365,10 @@ Top-level navigations off your origin never happen inside the window:
   similar) are dropped.
 - `target="_blank"` links and `window.open` to your own origin load in the
   same window: there is one window per app.
-- Frames may show other sites, but never another `.alt` app.
+- Frames may show other sites, but never another `.alt` app or a backend.
+- A link to one of the app's backends is dropped.
+- Leaving needs a tap: one from a script or a redirect (OAuth sign-in
+  pages that send the user to another site, say) shows "Open …?" first.
 
 ## Browser features
 

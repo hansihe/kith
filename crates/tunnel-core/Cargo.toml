@@ -12,17 +12,37 @@ publish = false
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
+bytes = "1.12.1"
+http-body-util = "0.1.5"
+# The file server of signed apps. hyper and reqwest are in the tree through
+# iroh already.
+hyper = { version = "1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 iroh = "1.3.0"
 iroh-tickets = "1.0.0"
 kith-proto = { version = "0.1.0", path = "../kith-proto" }
+percent-encoding = "2.3.2"
 rand = "0.10.3"
+# Fetching signed apps' files. TLS with ring and Mozilla's roots, as iroh's
+# relay client; no system proxy, no HTTP/2.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
 thiserror = "2.0.21"
 tokio = { version = "1.53.3", features = ["net", "io-util", "rt", "macros", "time", "sync"] }
 # StreamExt for iroh's path streams; already in the tree through iroh.
 tokio-stream = { version = "0.1.19", default-features = false }
 tracing = "0.1.44"
+url = "2.5.8"
+webpki-roots = "1.0.9"
+# .kith bundles: zip archives, deflate only (pure Rust zlib).
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+hyper = { version = "1.12.0", features = ["client", "server", "http1"] }
+tempfile = "3.27.0"
 # A local relay, for testing remembered addresses without internet.
 iroh = { version = "1.3.0", features = ["test-utils"] }
 kith-server = { version = "0.1.0", path = "../kith-server" }

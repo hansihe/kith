@@ -105,6 +105,23 @@ jobs:
         id: build
         working-directory: android
         run: nix develop .#android -c ./gradlew assembleRelease
+      # JVM unit tests (app/src/test), the screen tests under Robolectric
+      # among them. AGP makes them for the debug variant only; the Rust
+      # library is one build for all variants, already done. The screens'
+      # screenshots are compared with the committed ones, which are recorded
+      # on macOS: text may be drawn a little differently here, so a
+      # difference doesn't fail the job; the images that differ are
+      # uploaded, with a picture of the difference, for a look.
+      - name: Unit tests
+        working-directory: android
+        run: nix develop .#android -c ./gradlew compareRoborazziDebug
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screenshots
+          path: android/app/build/outputs/roborazzi/
+          retention-days: 7
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kith-unsigned-apk

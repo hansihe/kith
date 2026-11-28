@@ -1,0 +1,5 @@
+:root { --css-loaded: 1; }
+body { font-family: sans-serif; margin: 1rem; }
+td { padding: 0.2rem 0.6rem; }
+.pass { color: #1b5e20; }
+.fail { color: #b71c1c; }

@@ -12,8 +12,8 @@ use tracing::debug;
 
 use crate::close_code::{NOT_PAIRED, OK, PROTOCOL_ERROR};
 use crate::{
-    ALPN, FrameError, InvalidAppName, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse,
-    StreamHeader, Welcome, read_frame, write_frame,
+    ALPN, FrameError, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse, StreamHeader,
+    Welcome, read_frame, write_frame,
 };
 
 /// How long [`connect`] waits for the [`Welcome`] once the handshake is done.
@@ -62,8 +62,6 @@ pub enum PairClientError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenStreamError {
-    #[error(transparent)]
-    InvalidHeader(#[from] InvalidAppName),
     #[error("connection lost: {0}")]
     Connection(#[from] ConnectionError),
     #[error("could not send the stream header: {0}")]
@@ -206,7 +204,6 @@ pub async fn open_stream(
     conn: &Connection,
     header: &StreamHeader,
 ) -> Result<(SendStream, RecvStream), OpenStreamError> {
-    header.validate()?;
     let (mut send, recv) = conn.open_bi().await?;
     // QUIC only announces a stream once data is sent on it, so the header
     // also makes the stream visible to a server that waits for the client

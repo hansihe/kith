@@ -19,7 +19,11 @@ tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal"]
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tunnel-core = { version = "0.1.0", path = "../tunnel-core" }
+url = "2.5.8"
 
 [[bin]]
 name = "kith"
 path = "src/main.rs"
+
+[dev-dependencies]
+tempfile = "3.27.0"

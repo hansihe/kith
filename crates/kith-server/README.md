@@ -74,9 +74,12 @@ Run the examples from a checkout of the repository:
 ```sh
 cargo run -p kith-server --features qr --example axum -- ./state
 cargo run -p kith-server --features qr --example proxy -- 127.0.0.1:3000 ./state
+cargo run -p kith-server --features qr --example backend -- ./state-backend
 ```
 
-`proxy` puts an existing local web app behind Kith, as `kith serve` does.
+`proxy` puts an existing local web app behind Kith, as `kith serve` does;
+`backend` is a server other apps' pages use (see
+[below](#being-another-apps-backend)).
 
 Notes on the API:
 
@@ -124,10 +127,29 @@ after changing the store from another process, call
   install of the Kith app), not a person, and is different for every
   server.
 - The id comes with every request from that phone, like a cookie. The Kith
-  app refuses requests to your app from other apps' pages, but other
-  clients (such as `kith socks` on a desktop) may not. **Check `Origin` or
-  `Sec-Fetch-Site` on state-changing requests**, as for CSRF in any web app.
-- Requests arrive with `Host: <endpoint id>.alt`.
+  app refuses requests to your app from other apps' pages, but not from
+  frames your pages embed, and other clients (such as `kith socks` on a
+  desktop) refuse nothing. **Check `Origin` on state-changing requests**,
+  as for CSRF in any web app: `http://<endpoint id>.alt` for your own
+  pages; for a backend, `http://<ClientInfo::from>.alt`.
+- Requests arrive with `Host: <endpoint id>.alt`, or
+  `Host: <endpoint id>.<app id>.alt` when your server is another app's
+  backend.
+
+## Being another app's backend
+
+A page of another app (`http://<app id>.alt`) reaches your server at
+`http://<endpoint id>.<app id>.alt`, once the user adds it to that app.
+`ClientInfo::from` says which app, and the phone has a separate identity
+(`ClientInfo::id`) for each app it uses your server from. The requests are
+cross-origin, so your server answers CORS itself: `kith-server` adds no
+headers. [`examples/backend.rs`](examples/backend.rs) allows the calling
+app's origin with credentials, answers preflights and refuses
+state-changing requests from other origins:
+
+```sh
+cargo run -p kith-server --features qr --example backend -- ./state-backend
+```
 
 See the repository's [docs](https://github.com/hansihe/kith/tree/main/docs)
 for the design, the protocol and a guide for web app authors.

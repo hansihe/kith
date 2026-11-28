@@ -13,7 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use kith_proto::close_code::{NOT_PAIRED, PROTOCOL_ERROR, UNAVAILABLE};
 use kith_proto::{
     ALPN, ConnectError, InviteToken, PAIR_ALPN, PairClientError, PairError, StreamHeader, connect,
@@ -404,7 +404,7 @@ fn bad_header_resets_only_that_stream() {
         for garbage in [
             &b"\x00\x01{"[..],
             b"\x00\x02[]",
-            b"\x00\x0e{\"app\":\"Bad!\"}",
+            b"\x00\x0f{\"from\":\"Bad!\"}",
             b"\xff\xff",
         ] {
             let (mut send, mut recv) = conn.open_bi().await.unwrap();
@@ -452,7 +452,7 @@ fn axum_handlers_see_the_client() {
         let app = axum::Router::new().route(
             "/",
             get(|ConnectInfo(client): ConnectInfo<ClientInfo>| async move {
-                format!("id={} app={:?}", client.id, client.app)
+                format!("id={} from={:?}", client.id, client.from)
             }),
         );
         let listener = server.listener().unwrap();
@@ -468,8 +468,8 @@ fn axum_handlers_see_the_client() {
         let phone = t.paired_phone().await;
         let conn = connect(&phone, t.addr.clone()).await.unwrap();
 
-        for app in [None, Some("notes".to_owned())] {
-            let header = StreamHeader { app: app.clone() };
+        for from in [None, Some(SecretKey::generate().public())] {
+            let header = StreamHeader { from };
             let (mut send, mut recv) = open_stream(&conn, &header).await.unwrap();
             send.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
                 .await
@@ -477,7 +477,7 @@ fn axum_handlers_see_the_client() {
             let response = String::from_utf8(recv.read_to_end(64 * 1024).await.unwrap()).unwrap();
             assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
             let body = response.split("\r\n\r\n").nth(1).unwrap();
-            assert_eq!(body, format!("id={} app={app:?}", phone.id()));
+            assert_eq!(body, format!("id={} from={from:?}", phone.id()));
         }
     });
 }

@@ -86,10 +86,10 @@ mod tests {
     async fn messages_round_trip() {
         assert_eq!(round_trip(&Welcome { version: 7 }).await.version, 7);
         let header = StreamHeader {
-            app: Some("notes".into()),
+            from: Some(iroh::SecretKey::generate().public()),
         };
         assert_eq!(round_trip(&header).await, header);
-        assert_eq!(round_trip(&StreamHeader::default()).await.app, None);
+        assert_eq!(round_trip(&StreamHeader::default()).await.from, None);
 
         let token = crate::InviteToken::generate();
         assert_eq!(round_trip(&PairRequest { token }).await.token, token);
@@ -127,9 +127,7 @@ mod tests {
     #[tokio::test]
     async fn size_limit() {
         // Writing: refused before anything is sent.
-        let big = StreamHeader {
-            app: Some("a".repeat(MAX_FRAME_LEN)),
-        };
+        let big = serde_json::json!({ "pad": "a".repeat(MAX_FRAME_LEN) });
         let mut buf = Vec::new();
         assert!(matches!(
             write_frame(&mut buf, &big).await,
