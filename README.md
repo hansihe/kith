@@ -206,6 +206,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 | Path | What |
 |---|---|
 | [`android/`](android) | The Android app (Kotlin, Compose, GeckoView 158). Gradle builds the Rust library, generates its bindings and bundles `extension/`. |
+| [`macos/`](macos) | The Mac app (Swift, AppKit, WebKit): Kith.app, the agent that hosts the tunnel, and a generated app bundle per Kith app. Xcode builds the Rust library and its bindings. |
 | [`extension/`](extension) | The built-in WebExtension: proxies `*.alt` (failing closed until configured), refuses cross-app requests, provides `window.kith`, sets Gecko prefs. |
 | [`extension-test/`](extension-test) | The extension's unit tests (Node's test runner). |
 | [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing, signed manifests. |

@@ -799,6 +799,143 @@ microphone, location, notifications), downloads, Web Share, colour picker,
 HTTP authentication, saved logins and autofill, the long-press menu on links
 and images, and element fullscreen. See [roadmap.md](roadmap.md).
 
+## The Mac app
+
+Swift and AppKit, in [`macos/`](../macos), with the same tunnel and app
+list as the phone (tunnel-ffi, through its Swift bindings) and WebKit as
+the engine. Each Kith app is a Mac app of its own: its own name, icon, Dock
+tile, Cmd-Tab entry, notifications and storage.
+
+```
+Kith.app                     the app list, adding apps, kith:// links
+ ├ Contents/MacOS/KithAgent  the tunnel and the app list (launchd agent)
+ ├ Contents/MacOS/KithStub   copied into each app's bundle
+ └ Contents/Frameworks/      KithWindow (an app's window), TunnelFFI
+~/Applications/Kith Apps/
+   Notes.app                 Info.plist, icon, KithStub: loads KithWindow
+   Photos.app                from Kith.app, a window on https://<id>.alt
+```
+
+Status: the agent, the bundles and the windows' engine work, with
+`window.kith`, the update bar, the app list's UI and Developer ID signing
+still to come; see [roadmap.md](roadmap.md).
+
+### The agent
+
+One per user: `KithAgent`, a launchd agent that launchd starts when
+something first connects to its Mach service (`com.bukholm.kith.agent`),
+and that keeps running. It holds the tunnel (so one iroh endpoint per
+server, whichever apps are open), the app list, and each app's bundle.
+Kith.app and the app windows talk to it over XPC
+(`macos/Shared/AgentProtocol.swift`), with JSON payloads as the phone's
+extension messages have, so the interface stays narrow.
+
+Its data, the tunnel's storage as on the phone, is in `~/Library/
+Application Support/com.bukholm.kith/`. The master secret is a file there
+for now, readable by the user only; it moves to the Keychain once builds
+are signed with a stable identity (an ad-hoc signed agent is a new app to
+the Keychain after every build).
+
+Kith.app sets the agent up on start: a plist in `~/Library/LaunchAgents/`
+naming the `KithAgent` inside it, loaded with `launchctl bootstrap`, and
+written and loaded again when it no longer matches (another build of the
+agent, which also replaces one still running from before an update, or
+Kith.app moved). Not `SMAppService`: for an agent without a Team ID it
+records the binary's checksum, and launchd then kills a rebuilt agent
+("Launch Constraint Violation") even after registering it again. Worth
+another look with Developer ID builds.
+
+### App bundles
+
+The agent keeps one bundle per saved app in `~/Applications/Kith Apps/`,
+named after the app's label (made unique), with bundle id
+`com.bukholm.kith.app.<app id>`:
+
+- **Info.plist**: name, icon, the app's host, the agent's label, the path
+  to `KithWindow.framework`, and an App Transport Security exception for
+  `.alt` (see below).
+- **The icon**: the manifest's, on the macOS icon grid, or the app's
+  initial on a colour of its own.
+- **The executable is `KithStub`**, 34 KB of C that loads
+  `KithWindow.framework` from Kith.app and runs it, as Chrome's app shims
+  load Chrome. The process keeps the bundle's identity (macOS takes it from
+  the bundle, not from where the code is), and Kith updates don't touch the
+  bundles. About 150 KB each.
+- **Signed ad-hoc** (`codesign -s -`). Made on this Mac, so never
+  quarantined, and Gatekeeper doesn't ask. The stub has no hardened
+  runtime, so it may load Kith.app's framework.
+
+A bundle is rewritten when what it should hold changes (a hash of it is in
+its Info.plist: a new name or icon, a Kith.app that moved, a new stub),
+renamed when the app's label changes, and removed with the app, together
+with what WebKit and AppKit kept for its bundle id. Debug builds keep their
+bundles in `Kith Debug Apps` instead, with `.debug` ids, their own agent
+and data, so they never touch an installed Kith.
+
+### App windows on WebKit
+
+`KithWindow`, in the app bundle's process, asks the agent for the proxy
+and the CA and opens a `WKWebView`:
+
+- **Storage**: WebKit's default data store, which is per bundle id, so per
+  app.
+- **The proxy**: SOCKS5 to the tunnel for `.alt` only
+  (`WKWebsiteDataStore.proxyConfigurations`, macOS 14), with the app's
+  host as the username, so the tunnel lets the window reach this app and
+  its backends only, as on the phone.
+- **TLS**: the window's navigation delegate answers every `.alt` server
+  trust challenge with the tunnel's CA as the only anchor; nothing is
+  installed in the system. The bundle's ATS exception for `.alt` is needed
+  too: without it, App Transport Security has WebKit evaluate the
+  certificate against the system's roots again after the delegate trusted
+  it, and the load fails ("bad certificate"). Default handling still
+  refuses the CA, so the delegate stays the only way in.
+- **Tracking prevention off** (private API): WebKit takes every `.alt`
+  host for its own site (`alt` isn't on its public suffix list), so it
+  would block a backend's cookies as third-party ones. Each window has its
+  own data store, so there's nothing for it to protect. Backends also see
+  `Sec-Fetch-Site: cross-site` from WebKit where Gecko says `same-site`;
+  they should rely on `Origin`.
+- **Navigation**: tunnel-ffi's `navigation` and `frameAllowed`, as on the
+  phone. Another app's page opens that app's bundle (found by bundle id,
+  through LaunchServices); other URLs go to the system.
+- **`window.kith`**: `KithWindow/page.js`, Gecko's `page.js` as a WebKit
+  user script in the page's world, at document start in the app's frames,
+  given the app's view (tunnel-ffi's `page_views`, which the agent sends
+  each window on every change over XPC). The window adds the script again
+  when the view changes, for the next pages, and hands the change to the
+  open page through a hook on its top window, which passes it to the
+  app's frames below. The script keeps the `kith` script message handler
+  from before any page script runs; the window answers it only for the
+  app's own origin: the view (after the back-forward cache), and
+  `addBackend`, which asks in a sheet on the window (whose Allow is off
+  for a moment and takes no keystroke) once the window is visible and the
+  agent's `backendRequestRefusal` says nothing. The agent sends the view
+  with the saved backend before its answer, so the page finds it, named,
+  on `kith.backends`.
+- **Dialogs** (`KithWindow/WebDialogs.swift`): alert, confirm, prompt,
+  leaving a page that asks, and sending a form again (back or forward to
+  its page; WebKit reloads such a page with a GET) are sheets on the
+  window. Leaving needs a private UI delegate method; without it WebKit
+  leaves without asking. File inputs get the open panel, as a sheet,
+  limited to the input's `accept` when every type in it is known here
+  (private API again: `WKOpenPanelParameters` has no accept types in
+  public). WebKit draws `<select>` and the date and time inputs itself.
+  Popups are allowed, as on the phone, and go where links go.
+- **Downloads** (`KithWindow/Downloads.swift`): attachments, `<a
+  download>` and types WebKit can't show go to `~/Downloads`, numbered
+  past the names there, with their progress on the file in the Finder
+  and the Dock, quarantined. The phone has no downloads yet.
+
+What differs from Gecko:
+
+- **Six connections per host.** WebKit has no setting for it, so long-lived
+  streams (more than six server-sent event streams, say) hold up further
+  requests to the same host (check 12). HTTP/2 would lift it; the tunnel
+  only offers `http/1.1`.
+- No `navigator.setAppBadge` or Push API in `WKWebView`. Notifications are
+  per app bundle: macOS asks for each app by its own name.
+
 ## Server side
 
 ### kith-server

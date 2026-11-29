@@ -39,7 +39,7 @@ in no particular order within each group.
   on Google's barcode library, so phones without Google services keep
   working.
 - **Browser features:** permission prompts (camera, microphone, location,
-  notifications), downloads, Web Share, the colour picker, HTTP
+  notifications), downloads (the Mac app has them), Web Share, the colour picker, HTTP
   authentication, the long-press menu on links and images, element
   fullscreen.
 - **32-bit ARM** (`armeabi-v7a`) isn't built; only `arm64-v8a` and
@@ -87,6 +87,24 @@ in no particular order within each group.
 - dumbpipe accepts only one stream per connection, so open mode costs a
   QUIC connection per browser connection. Accepting several would be
   backwards compatible.
+
+## Mac app
+
+The agent, the per-app bundles and the windows' engine work
+([design.md](design.md#the-mac-app)); missing for a first version:
+
+- **In app windows:** the update bar, the leave confirmation
+  for leaves no tap started, a list of downloads,
+  `window.open` into new windows, `theme_color`, several windows per app.
+- **Kith.app's UI:** the add sheet (probe, pair, name), connection states,
+  app details (backends, signed-app updates), `.kith` files, adding an
+  unknown `.alt` app from a link.
+- **The agent:** the daily update check, the master secret in the Keychain.
+- **Distribution:** releases are self-signed, not notarized (Gatekeeper
+  asks on each download; see [releasing.md](releasing.md#the-mac-app)): a
+  Developer ID and notarization would end that. An updater, Intel Macs
+  (x86_64).
+- **WebKit gaps:** six connections per host; no `setAppBadge` or Push API.
 
 ## Distribution
 

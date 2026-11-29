@@ -3,8 +3,10 @@ name: Release
 # Push a tag vX.Y.Z on a commit of main whose CI passed, matching versionName
 # in android/app/build.gradle.kts (docs/releasing.md). Signs the unsigned
 # APK that CI built from that commit (and found reproducible): no build
-# here, and the signing key never meets Gradle. Makes a draft GitHub
-# release with the signed APK and SHA256SUMS; publish it by hand.
+# here, and the signing key never meets Gradle. Builds the Mac app at that
+# version and signs it in another job (self-signed, not notarized), so its
+# key never meets Xcode either. Makes a draft GitHub release with the
+# signed APK, the Mac app's zip and SHA256SUMS; publish it by hand.
 on:
   push:
     tags: ["v*"]
@@ -162,10 +164,86 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  mac-build:
+    name: Build the Mac app
+    needs: find
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Xcode and rustup from the runner image; rust-toolchain.toml picks
+      # the toolchain.
+      - name: Build
+        env:
+          VERSION: ${{ needs.find.outputs.version }}
+        run: |
+          macos/build.sh Release MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$VERSION"
+          # tar keeps the frameworks' symlinks, which the artifact's zip wouldn't.
+          tar -C macos/build/Build/Products/Release -czf kith-mac-unsigned.tar.gz Kith.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kith-mac-unsigned
+          path: kith-mac-unsigned.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  mac-sign:
+    name: Sign the Mac app
+    needs: [find, mac-build]
+    runs-on: macos-26
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check the signing secrets
+        env:
+          KITH_MAC_P12_BASE64: ${{ secrets.KITH_MAC_P12_BASE64 }}
+          KITH_MAC_P12_PASSWORD: ${{ secrets.KITH_MAC_P12_PASSWORD }}
+        run: |
+          missing=0
+          for name in KITH_MAC_P12_BASE64 KITH_MAC_P12_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::secret $name is not set (docs/releasing.md)"
+              missing=1
+            fi
+          done
+          exit "$missing"
+      # For the flake (rcodesign) and macos/release.sh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nixbuild/nix-quick-install-action@9f63be77f412a248c9d9a65a4c82cf066cdf8f0c # v35
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kith-mac-unsigned
+      - name: Sign, zip
+        env:
+          VERSION: ${{ needs.find.outputs.version }}
+          KITH_MAC_P12_BASE64: ${{ secrets.KITH_MAC_P12_BASE64 }}
+          KITH_MAC_P12_PASSWORD: ${{ secrets.KITH_MAC_P12_PASSWORD }}
+          # Optional repository variable: the certificate's SHA-1 (lowercase
+          # hex), to catch a wrong identity.
+          KITH_MAC_CERT_SHA1: ${{ vars.KITH_MAC_CERT_SHA1 }}
+        run: |
+          mkdir unsigned
+          tar -C unsigned -xzf kith-mac-unsigned.tar.gz
+          KITH_MAC_APP=unsigned/Kith.app nix develop .#mac-release -c macos/release.sh "$VERSION" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac
+          path: dist/
+          retention-days: 7
+          if-no-files-found: error
+
   # Separate from the signing secrets: only this job can write to the repository.
   publish:
     name: Draft the GitHub release
-    needs: [find, sign]
+    needs: [find, sign, mac-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -175,6 +253,16 @@ jobs:
         with:
           name: release
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-mac
+          path: dist
+      - name: SHA256SUMS of everything
+        run: |
+          cd dist
+          rm -f SHA256SUMS
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

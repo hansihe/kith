@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>Kith link</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kith</string>
+			</array>
+		</dict>
+	</array>
+	<key>KithAgentLabel</key>
+	<string>$(KITH_AGENT_LABEL)</string>
+	<key>KithAppsFolder</key>
+	<string>$(KITH_APPS_FOLDER)</string>
+</dict>
+</plist>

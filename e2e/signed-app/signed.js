@@ -9,6 +9,9 @@ const BACKEND_HOST = params.get("backend");
 // An iroh app, another site: unreachable from here.
 const OTHER_APP = params.get("other");
 const CHECK_TIMEOUT_MS = 15000;
+// In a Kith window, which has window.kith: Android's (GeckoView) or the
+// Mac's (WebKit). The desktop runs are Firefox, without.
+const IN_KITH = /Android/.test(navigator.userAgent) || !/Firefox\//.test(navigator.userAgent);
 
 // Loaded in a frame at an unlisted path (check 14c): say so, and stop.
 if (params.has("probe")) {
@@ -80,7 +83,7 @@ const checks = {
   },
 
   "14e signed app: window.kith": async () => {
-    if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
+    if (!IN_KITH) return ok("skipped (desktop)");
     const kith = window.kith;
     if (!kith) return fail("window.kith missing");
     if (kith.connection !== undefined) return fail(`kith.connection is ${JSON.stringify(kith.connection)}`);
@@ -92,7 +95,7 @@ const checks = {
   },
 
   "14f signed app: window.kith.update": async () => {
-    if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
+    if (!IN_KITH) return ok("skipped (desktop)");
     // Kith may say it a moment after the page loads.
     for (let i = 0; i < 30 && !window.kith?.update; i++) await new Promise((r) => setTimeout(r, 100));
     const update = window.kith?.update;

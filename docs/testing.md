@@ -142,6 +142,7 @@ binaries from cargo's incremental build instead (seconds to rebuild):
 ```sh
 nix develop -c e2e/run.sh desktop
 nix develop -c e2e/run.sh device --ui     # after ./gradlew installDebug
+nix develop -c e2e/run.sh macos           # see macOS below
 ```
 
 It takes the same options as below, `-k` included.
@@ -161,6 +162,42 @@ host as the proxy. The runner sets the prefs the app would set, and makes
 a profile that trusts the proxy's CA (NSS `certutil`, in the dev shell and
 `desktop-check`). Logs, a
 screenshot and `info.json` go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
+
+### macOS
+
+```sh
+nix develop -c e2e/run.sh macos                  # builds macos/ with Xcode first
+nix develop -c e2e/run.sh macos --mac-no-build   # the Kith.app built last
+```
+
+The page checks in a Debug Kith.app's own app windows (WebKit), the agent
+hosting the tunnel, against the test app behind two paired `kith serve`.
+It starts from no debug Kith (agent unloaded, data, bundles and their
+WebKit data removed; an installed release Kith isn't touched), hands
+Kith.app the apps' `kith://add` links and the debug build's
+`kith://debug-backend` links, waits for each app's bundle, and opens the
+check pages in them. Check 12 (more than six connections per host) is a
+known WebKit gap: reported, and failing only if it starts to pass. Then
+`window.kith` live, as `--network` does on the phone (the app's server
+killed and started again: `offline`, then `online` on a new connection),
+and `kith.addBackend`: a page of the other app asks for the app's server
+(a fresh invite), and the sheet is answered no and then yes with a name.
+Then the dialogs page, as `--ui` does on the phone but without the
+pickers WebKit draws itself (alert, confirm, prompt, the open panel
+cancelled, a file uploaded, a popup, leaving a page; a reload of a
+form's page is a GET in WebKit, so nothing asks), and downloads (an attachment, `<a download>`, a type WebKit can't
+show, a blob, a name that's taken), into the control directory.
+Needs Xcode; not in the flake.
+
+The runner drives app windows from inside their process, not with the
+pointer and keyboard: a debug build's window launched with
+`KITH_TEST_CONTROL=<dir>` takes requests on a Unix socket there (find,
+click or fill a control by its accessibility identifier, run a script in
+the page, give the next file input its files or cancel the open panel;
+see `macos/KithWindow/TestControl.swift`). Windows come to the
+front without taking focus, and nothing needs Accessibility or Automation
+permissions. XCUITest would take over the desktop instead: keep it for a
+VM, if ever.
 
 ### device-check
 

@@ -25,3 +25,6 @@ __pycache__/
 .idea/
 *.iml
 .DS_Store
+
+# macos/release.sh
+/dist/
