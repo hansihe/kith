@@ -30,6 +30,10 @@ change depending on what I need.
 3. Use the invite link / QR code this prints on your device to add the app.
    The invite is single-use, see `kith --help` for details on how to add more.
 
+No backend, just pages? `kith share ./dist` puts a built web app on your
+device from your machine: scan the code to install it, run it again to update
+([how](docs/web-apps.md#from-your-own-machine-kith-share)).
+
 ### Embedding in your Rust app
 
 [`crates/kith-server`](crates/kith-server) can also be embedded directly into your
