@@ -9,11 +9,17 @@ import os
 
 let log = Logger(subsystem: "com.bukholm.kith", category: "agent")
 
-final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppListListener, @unchecked Sendable {
+final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppListListener, PageViewListener,
+    @unchecked Sendable
+{
     let tunnel: Tunnel
     let bundles: Bundles
     /// Kith.app windows that asked for the list, to tell about changes.
     private var clients: [NSXPCConnection] = []
+    /// App windows, with their app's host, to tell about view changes.
+    private var windows: [(connection: NSXPCConnection, host: String)] = []
+    /// Every app's page view, by host, as last sent (JSON).
+    private var views: [String: String] = [:]
     private let queue = DispatchQueue(label: "agent")
 
     init(storage: URL) throws {
@@ -23,6 +29,8 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         bundles = Bundles(kith: Bundle.main)
         super.init()
         tunnel.setAppsListener(listener: self)
+        views = Self.split(tunnel.pageViews())
+        tunnel.setPageViewListener(listener: self)
         let tunnel = tunnel
         Task.detached {
             await tunnel.restored()
@@ -48,6 +56,36 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         return (try? JSONEncoder().encode(list)) ?? Data("[]".utf8)
     }
 
+    // MARK: PageViewListener
+
+    func onPageViews(views _: String) {
+        queue.async { self.sendViews() }
+    }
+
+    /// The views as they are now to the windows whose app's view changed.
+    /// Read here, on the queue, rather than taken from the listener: a
+    /// later change may have come meanwhile, and the views sent never go
+    /// back to an older one.
+    private func sendViews() {
+        let next = Self.split(tunnel.pageViews())
+        for (connection, host) in windows where next[host] != views[host] {
+            (connection.remoteObjectProxy as? ClientProtocol)?.viewChanged(next[host] ?? "null")
+        }
+        views = next
+    }
+
+    /// The views (`page_views`) as JSON per app, by host; keys sorted, so
+    /// equal views are equal strings.
+    private static func split(_ json: String) -> [String: String] {
+        guard let all = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            return [:]
+        }
+        return all.compactMapValues { view in
+            (try? JSONSerialization.data(withJSONObject: view, options: [.sortedKeys]))
+                .map { String(decoding: $0, as: UTF8.self) }
+        }
+    }
+
     // MARK: AgentProtocol
 
     func windowConfig(host: String, reply: @escaping (Data?, String?) -> Void) {
@@ -55,9 +93,17 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             return reply(nil, "\(host) isn't on the list")
         }
         let proxy = tunnel.proxyConfig()
+        let connection = NSXPCConnection.current()
+        // Registered with the view it gets, so it misses no change.
+        let view = queue.sync {
+            if let connection, !windows.contains(where: { $0.connection === connection }) {
+                windows.append((connection, host))
+            }
+            return views[host] ?? "null"
+        }
         let config = WindowConfig(
             port: proxy.port, password: proxy.password, ca: proxy.caDer, label: app.label,
-            startUrl: app.startUrl)
+            startUrl: app.startUrl, view: view)
         reply(try? JSONEncoder().encode(config), nil)
     }
 
@@ -86,18 +132,29 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         }
     }
 
-    func addBackend(appHost: String, link: String, reply: @escaping (String?, String?) -> Void) {
+    func addBackend(appHost: String, link: String, name: String, reply: @escaping (String?, String?) -> Void) {
         let tunnel = tunnel
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         Task.detached {
             do {
-                let backend = try await tunnel.addAppBackend(appHost: appHost, link: link, name: nil)
+                let backend = try await tunnel.addAppBackend(
+                    appHost: appHost, link: link, name: name.isEmpty ? nil : name)
                 log.info("added backend \(backend.host, privacy: .public)")
-                reply(backend.host, nil)
+                // The view with it (saved, named) before the answer, over the
+                // same connection: the page finds it on kith.backends.
+                self.queue.async {
+                    self.sendViews()
+                    reply(backend.host, nil)
+                }
             } catch {
                 log.error("adding a backend failed: \(String(describing: error), privacy: .public)")
                 reply(nil, String(describing: error))
             }
         }
+    }
+
+    func backendRequestRefusal(appHost: String, link: String, reply: @escaping (String?) -> Void) {
+        reply(tunnel.backendRequestRefusal(appHost: appHost, link: link))
     }
 
     func removeApp(host: String, reply: @escaping (String?) -> Void) {
@@ -117,7 +174,10 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         connection.remoteObjectInterface = AgentXPC.clientInterface()
         connection.invalidationHandler = { [weak self, weak connection] in
             guard let self, let connection else { return }
-            self.queue.async { self.clients.removeAll { $0 === connection } }
+            self.queue.async {
+                self.clients.removeAll { $0 === connection }
+                self.windows.removeAll { $0.connection === connection }
+            }
         }
         connection.resume()
         return true

@@ -11,6 +11,9 @@ const OTHER_HOST = params.get("other") ?? "otherapp.alt";
 // <other id>.<this id>.alt (absent: check 13 is skipped).
 const BACKEND_HOST = params.get("backend");
 const CHECK_TIMEOUT_MS = 15000;
+// In a Kith window, which has window.kith: Android's (GeckoView) or the
+// Mac's (WebKit). The desktop runs are Firefox, without.
+const IN_KITH = /Android/.test(navigator.userAgent) || !/Firefox\//.test(navigator.userAgent);
 
 const sandbox = document.getElementById("sandbox");
 
@@ -265,10 +268,10 @@ const checks = {
     return missing.length === 0 ? ok(same.sent.join(", ")) : fail(`missing: ${missing.join(", ")}`);
   },
 
-  // 11. The app's connection state (web/kith.d.ts): in Kith's windows on
-  // Android, never in desktop Firefox.
+  // 11. The app's connection state (web/kith.d.ts): in Kith's windows,
+  // never in desktop Firefox.
   "11 window.kith": async () => {
-    if (!/Android/.test(navigator.userAgent)) {
+    if (!IN_KITH) {
       return window.kith === undefined ? ok("absent (desktop)") : fail("window.kith is defined");
     }
     const c = window.kith?.connection;
@@ -349,7 +352,7 @@ const checks = {
 
   "13c window.kith.backends": async () => {
     if (!BACKEND_HOST) return ok("skipped (no backend)");
-    if (!/Android/.test(navigator.userAgent)) return ok("skipped (desktop)");
+    if (!IN_KITH) return ok("skipped (desktop)");
     const backends = window.kith?.backends;
     if (!Array.isArray(backends)) return fail("window.kith.backends missing");
     const backend = backends.find((b) => b.url === `https://${BACKEND_HOST}`);

@@ -45,6 +45,8 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
         Task { @MainActor in self.show(data) }
     }
 
+    nonisolated func viewChanged(_ view: String) {}
+
     private func show(_ data: Data) {
         if let apps = try? JSONDecoder().decode([AppEntry].self, from: data) { self.apps = apps }
     }
@@ -60,7 +62,7 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
                 let app = url.queryItems?.first(where: { $0.name == "app" })?.value,
                 let backend = url.queryItems?.first(where: { $0.name == "link" })?.value
             {
-                agent?.addBackend(appHost: app, link: backend) { _, error in
+                agent?.addBackend(appHost: app, link: backend, name: "") { _, error in
                     Task { @MainActor in self.problem = error.map { "Couldn't add the backend: \($0)" } }
                 }
                 return

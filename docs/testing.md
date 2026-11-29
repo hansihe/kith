@@ -177,8 +177,17 @@ WebKit data removed; an installed release Kith isn't touched), hands
 Kith.app the apps' `kith://add` links and the debug build's
 `kith://debug-backend` links, waits for each app's bundle, and opens the
 check pages in them. Check 12 (more than six connections per host) is a
-known WebKit gap: reported, and failing only if it starts to pass. Needs
+known WebKit gap: reported, and failing only if it starts to pass. Then
+`window.kith` live, as `--network` does on the phone (the app's server
+killed and started again: `offline`, then `online` on a new connection),
+and `kith.addBackend`: a page of the other app asks for the app's server
+(a fresh invite), and a UI test (`macos/KithUITests`, run by
+`macos/ui-test.sh`) answers the sheet, no and then yes with a name. Needs
 Xcode; not in the flake.
+
+UI tests run in Automation Mode, which asks for an admin password on the
+first run after a restart unless turned off once:
+`sudo automationmodetool enable-automationmode-without-authentication`.
 
 ### device-check
 

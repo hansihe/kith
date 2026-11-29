@@ -11,6 +11,10 @@
 // - Tracking prevention off (private API): WebKit takes every `.alt` host
 //   for its own site, and would block a backend's cookies.
 // - Where loads go: tunnel-ffi's `navigation` and `frameAllowed`.
+// - window.kith: page.js, a user script given the app's view, which the
+//   agent keeps current (`ClientProtocol.viewChanged`). Its `kith` message
+//   handler answers the app's own origin only: for the view, and for
+//   kith.addBackend, which asks the user here.
 
 import AppKit
 import Network
@@ -20,7 +24,9 @@ import os
 
 let log = Logger(subsystem: "com.bukholm.kith", category: "window")
 
-final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
+    WKScriptMessageHandlerWithReply, ClientProtocol
+{
     let host: String
     let bundleIdPrefix: String
     var agent: NSXPCConnection?
@@ -31,6 +37,13 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     /// A URL given before the window was up (opened by a link elsewhere).
     var pending: URL?
     private var titleObservation: NSKeyValueObservation?
+    /// The app's page view (JSON), as the agent last said.
+    private var view = "null"
+    /// What the user script was last made with: the view without its
+    /// round-trip times, which pages read only with other changes.
+    private var scriptKey = ""
+    /// A page's kith.addBackend waiting for the user: one at a time.
+    private var backendRequest: ((Any?, String?) -> Void)?
 
     init(host: String) {
         self.host = host
@@ -43,11 +56,10 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        agent = AgentXPC.connect()
-        let proxy = agent?.remoteObjectProxyWithErrorHandler { error in
-            DispatchQueue.main.async { self.fail("Kith isn't running: \(error.localizedDescription)") }
-        } as? AgentProtocol
-        guard let proxy else { return fail("This app's bundle names no Kith agent.") }
+        agent = AgentXPC.connect(exporting: self)
+        guard let proxy = agentProxy({ error in self.fail("Kith isn't running: \(error)") }) else {
+            return fail("This app's bundle names no Kith agent.")
+        }
         proxy.windowConfig(host: host) { data, error in
             DispatchQueue.main.async {
                 guard let data, let config = try? JSONDecoder().decode(WindowConfig.self, from: data) else {
@@ -64,6 +76,14 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         }
     }
 
+    /// The agent, calling `failed` on the main queue if a call can't be
+    /// made or answered.
+    private func agentProxy(_ failed: @escaping (String) -> Void) -> AgentProtocol? {
+        agent?.remoteObjectProxyWithErrorHandler { error in
+            DispatchQueue.main.async { failed(error.localizedDescription) }
+        } as? AgentProtocol
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
     private func fail(_ message: String) {
@@ -77,6 +97,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
 
     private func open(_ config: WindowConfig) {
         self.config = config
+        view = config.view
         ca = SecCertificateCreateWithData(nil, config.ca as CFData)
 
         let store = WKWebsiteDataStore.default()
@@ -89,6 +110,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
+        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "kith")
         #if DEBUG
             // The end-to-end checks' windows open behind whatever the user
             // has in front (a launch from a terminal doesn't take focus),
@@ -114,12 +136,183 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         }
         self.webView = webView
         self.window = window
+        installScript()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
 
         let start = pending ?? URL(string: config.startUrl) ?? URL(string: "https://\(host)/")!
         pending = nil
         webView.load(URLRequest(url: start))
+    }
+
+    // MARK: window.kith
+
+    private static let pageScript: String = {
+        guard let url = Bundle(for: AppWindow.self).url(forResource: "page", withExtension: "js"),
+            let script = try? String(contentsOf: url, encoding: .utf8)
+        else {
+            log.fault("page.js is missing: no window.kith")
+            return "() => {}"
+        }
+        return script
+    }()
+
+    /// page.js with the view now, for the pages from here on.
+    private func installScript() {
+        guard let controller = webView?.configuration.userContentController else { return }
+        scriptKey = Self.withoutRtt(view)
+        let host = String(decoding: (try? JSONEncoder().encode(self.host)) ?? Data("\"\"".utf8), as: UTF8.self)
+        controller.removeAllUserScripts()
+        controller.addUserScript(
+            WKUserScript(
+                source: "(\(Self.pageScript))(\(view), \(host));", injectionTime: .atDocumentStart,
+                forMainFrameOnly: false, in: .page))
+    }
+
+    private static func withoutRtt(_ view: String) -> String {
+        view.replacingOccurrences(of: #""rttMs":[^,}]*"#, with: "", options: .regularExpression)
+    }
+
+    nonisolated func appsChanged(_ apps: Data) {}
+
+    nonisolated func viewChanged(_ view: String) {
+        DispatchQueue.main.async { self.show(view) }
+    }
+
+    private func show(_ next: String) {
+        view = next
+        if Self.withoutRtt(next) != scriptKey { installScript() }
+        // The page there now, and through it its frames of the app.
+        webView?.evaluateJavaScript("window.__kithView?.(\(next)); undefined")
+    }
+
+    func userContentController(
+        _ controller: WKUserContentController, didReceive message: WKScriptMessage,
+        replyHandler: @escaping (Any?, String?) -> Void
+    ) {
+        let origin = message.frameInfo.securityOrigin
+        guard origin.protocol == "https", origin.host == host, origin.port == 0 || origin.port == 443,
+            let body = message.body as? [String: Any]
+        else {
+            log.error("kith message from \(origin.host, privacy: .public) refused")
+            return replyHandler(nil, "not allowed")
+        }
+        switch body["type"] as? String {
+        case "view": replyHandler(view, nil)
+        case "addBackend": requestBackend(body["link"] as? String, reply: replyHandler)
+        default: replyHandler(nil, "unknown message")
+        }
+    }
+
+    // MARK: kith.addBackend
+
+    /// A page asked to add `link` as a backend: the user says whether, in
+    /// a sheet on the window, if nothing refuses it first.
+    private func requestBackend(_ link: String?, reply: @escaping (Any?, String?) -> Void) {
+        func refuse(_ why: String) {
+            log.info("BACKEND_REQUEST_REFUSED \(why, privacy: .public)")
+            reply(["result": "error", "error": why], nil)
+        }
+        guard let link, link.count <= 4096 else { return refuse("not a link") }
+        guard backendRequest == nil else { return refuse("another request is waiting for the user") }
+        guard let window, window.occlusionState.contains(.visible), !window.isMiniaturized else {
+            return refuse("the app's window isn't in front")
+        }
+        backendRequest = reply
+        let done = { (why: String?) in
+            guard let why else { return self.askForBackend(link) }
+            self.backendRequest = nil
+            refuse(why)
+        }
+        agentProxy({ _ in done("Kith isn't running") })?
+            .backendRequestRefusal(appHost: host, link: link) { why in
+                DispatchQueue.main.async { done(why) }
+            }
+    }
+
+    private func askForBackend(_ link: String) {
+        guard let window else { return answerBackendRequest(["result": "cancelled"]) }
+        let label = config?.label ?? host
+        let info = try? inspectLink(link: link)
+        let existing = (try? JSONSerialization.jsonObject(with: Data(view.utf8)) as? [String: Any])
+            .flatMap { $0["backends"] as? [[String: Any]] }?
+            .first { $0["id"] as? String == info?.endpointId }
+
+        let alert = NSAlert()
+        alert.messageText = "Let \(label) use another server?"
+        alert.informativeText =
+            "\(label) wants to connect to this server as you. The server knows this Mac by an identity "
+            + "used only by \(label)."
+            + (info?.hasInvite == true ? " This Mac pairs with it using the invite in the link." : "")
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        if let info {
+            let fingerprint = NSTextField(labelWithString: "Fingerprint: \(info.fingerprint)")
+            fingerprint.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            fingerprint.isSelectable = true
+            fingerprint.setAccessibilityIdentifier("backend_request_fingerprint")
+            stack.addArrangedSubview(fingerprint)
+        }
+        let name = NSTextField(string: "")
+        if let existing {
+            let named = (existing["name"] as? String).map { " (\($0))" } ?? ""
+            let note = NSTextField(wrappingLabelWithString: "It's one of \(label)'s servers already\(named).")
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            stack.addArrangedSubview(note)
+        } else {
+            name.placeholderString = "Name (optional)"
+            name.setAccessibilityIdentifier("backend_request_name")
+            name.widthAnchor.constraint(equalToConstant: 260).isActive = true
+            stack.addArrangedSubview(name)
+        }
+        stack.frame.size = stack.fittingSize
+        alert.accessoryView = stack
+
+        let allow = alert.addButton(withTitle: "Allow")
+        let deny = alert.addButton(withTitle: "Don't Allow")
+        // A page brings this up: neither a keystroke nor a click meant for
+        // the page confirms it.
+        allow.keyEquivalent = ""
+        deny.keyEquivalent = "\u{1b}"
+        allow.isEnabled = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { allow.isEnabled = true }
+        allow.setAccessibilityIdentifier("backend_request_allow")
+        deny.setAccessibilityIdentifier("backend_request_deny")
+        log.info("BACKEND_REQUEST app=\(self.host, privacy: .public)")
+
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else {
+                log.info("BACKEND_REQUEST_CANCELLED app=\(self.host, privacy: .public)")
+                return self.answerBackendRequest(["result": "cancelled"])
+            }
+            let failed = { (error: String) in
+                log.error("BACKEND_REQUEST_FAILED app=\(self.host, privacy: .public): \(error, privacy: .public)")
+                self.answerBackendRequest(["result": "error", "error": error])
+                self.showError("Couldn't add the server", error)
+            }
+            self.agentProxy({ failed("Kith isn't running: \($0)") })?
+                .addBackend(appHost: self.host, link: link, name: name.stringValue) { backend, error in
+                    DispatchQueue.main.async {
+                        guard let backend else { return failed(error ?? "failed") }
+                        log.info("BACKEND_REQUEST_ADDED app=\(self.host, privacy: .public)")
+                        self.answerBackendRequest(["result": "added", "host": backend])
+                    }
+                }
+        }
+    }
+
+    private func answerBackendRequest(_ answer: [String: String]) {
+        backendRequest?(answer, nil)
+        backendRequest = nil
+    }
+
+    private func showError(_ title: String, _ message: String) {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.beginSheetModal(for: window)
     }
 
     // MARK: the tunnel's certificates
@@ -291,7 +484,7 @@ public func kithWindowMain() -> Int32 {
             let visible = delegate?.window?.occlusionState.contains(.visible) ?? false
             log.info("page: window visible: \(visible), app active: \(NSApp.isActive)")
             delegate?.webView?.evaluateJavaScript("location.href + '\\n' + document.body.innerText") { text, error in
-                for line in String(describing: text ?? error).split(separator: "\n") {
+                for line in String(describing: text ?? error as Any).split(separator: "\n") {
                     log.info("page: \(line, privacy: .public)")
                 }
             }

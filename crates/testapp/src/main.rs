@@ -11,6 +11,9 @@
 //! is a chain of pages for the app window's back, forward and reload.
 //! `/poll` requests `/tick` every 500 ms; the runner reads when each
 //! arrived from `/ticks` (GET, by Host; DELETE clears), to measure stalls.
+//! `/add-backend?link=` asks Kith to add a backend (`kith.addBackend`) on
+//! each click of its button, and reports the answers to
+//! `/reports/addbackend`.
 //!
 //! Every page links a web app manifest (`/manifest.webmanifest`), which
 //! the runner can change per Host (`POST /manifest`).
@@ -51,6 +54,7 @@ const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
 const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
 const STORAGE_HTML: &str = include_str!("../static/storage.html");
 const POLL_HTML: &str = include_str!("../static/poll.html");
+const ADD_BACKEND_HTML: &str = include_str!("../static/add-backend.html");
 const XAPP_JS: &str = include_str!("../static/xapp.js");
 const XAPP_PAGE_HTML: &str = include_str!("../static/xapp-page.html");
 // Plain discs on distinct colours, so a screenshot shows which one is in
@@ -107,6 +111,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/storage", get(|| async { Html(STORAGE_HTML) }))
         .route("/nav", get(nav))
         .route("/poll", get(|| async { Html(POLL_HTML) }))
+        .route("/add-backend", get(|| async { Html(ADD_BACKEND_HTML) }))
         .route("/tick", get(tick))
         .route("/ticks", get(get_ticks).delete(clear_ticks))
         .route("/xapp", get(xapp).post(xapp))

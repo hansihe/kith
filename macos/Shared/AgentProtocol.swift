@@ -10,7 +10,9 @@ import Foundation
 
 /// The agent's side.
 @objc protocol AgentProtocol {
-    /// What `host`'s window needs: a `WindowConfig`, or an error.
+    /// What `host`'s window needs: a `WindowConfig`, or an error. Later
+    /// changes of the app's page view go to `ClientProtocol.viewChanged`
+    /// of the window that called this.
     func windowConfig(host: String, reply: @escaping (Data?, String?) -> Void)
     /// The app list now (`[AppEntry]`); later changes go to
     /// `ClientProtocol.appsChanged` of a client that called this.
@@ -19,17 +21,24 @@ import Foundation
     /// or `.kith` file path): its host, or an error.
     func addApp(link: String, reply: @escaping (String?, String?) -> Void)
     /// Adds and saves the server behind `link` as a backend of the app at
-    /// `appHost`: the backend's host, or an error.
-    func addBackend(appHost: String, link: String, reply: @escaping (String?, String?) -> Void)
+    /// `appHost`, named `name` (if not empty): the backend's host, or an
+    /// error.
+    func addBackend(appHost: String, link: String, name: String, reply: @escaping (String?, String?) -> Void)
+    /// Why a page of `appHost` can't ask the user to add `link` as a
+    /// backend (`kith.addBackend`), or nil if it can.
+    func backendRequestRefusal(appHost: String, link: String, reply: @escaping (String?) -> Void)
     /// Removes `host` from the list, with its bundle and its data. An
     /// error, or nil.
     func removeApp(host: String, reply: @escaping (String?) -> Void)
 }
 
-/// Kith.app's side, for updates.
+/// Kith.app's side and app windows', for updates.
 @objc protocol ClientProtocol {
-    /// `[AppEntry]`, after a change.
+    /// `[AppEntry]`, after a change; to Kith.app.
     func appsChanged(_ apps: Data)
+    /// The window's app's page view (JSON, see tunnel-ffi's
+    /// `page_view.rs`), after a change; to app windows.
+    func viewChanged(_ view: String)
 }
 
 /// One app on the list, as Kith.app shows it.
@@ -51,6 +60,9 @@ struct WindowConfig: Codable {
     var ca: Data
     var label: String
     var startUrl: String
+    /// The app's page view now (JSON, `window.kith`'s source; "null" if
+    /// the tunnel has none).
+    var view: String
 }
 
 enum AgentXPC {

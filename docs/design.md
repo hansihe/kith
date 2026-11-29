@@ -899,6 +899,20 @@ and the CA and opens a `WKWebView`:
 - **Navigation**: tunnel-ffi's `navigation` and `frameAllowed`, as on the
   phone. Another app's page opens that app's bundle (found by bundle id,
   through LaunchServices); other URLs go to the system.
+- **`window.kith`**: `KithWindow/page.js`, Gecko's `page.js` as a WebKit
+  user script in the page's world, at document start in the app's frames,
+  given the app's view (tunnel-ffi's `page_views`, which the agent sends
+  each window on every change over XPC). The window adds the script again
+  when the view changes, for the next pages, and hands the change to the
+  open page through a hook on its top window, which passes it to the
+  app's frames below. The script keeps the `kith` script message handler
+  from before any page script runs; the window answers it only for the
+  app's own origin: the view (after the back-forward cache), and
+  `addBackend`, which asks in a sheet on the window (whose Allow is off
+  for a moment and takes no keystroke) once the window is visible and the
+  agent's `backendRequestRefusal` says nothing. The agent sends the view
+  with the saved backend before its answer, so the page finds it, named,
+  on `kith.backends`.
 
 What differs from Gecko:
 

@@ -93,8 +93,7 @@ in no particular order within each group.
 The agent, the per-app bundles and the windows' engine work
 ([design.md](design.md#the-mac-app)); missing for a first version:
 
-- **In app windows:** `window.kith` (a user script fed by the agent, with
-  the `addBackend` consent sheet), the update bar, the leave confirmation
+- **In app windows:** the update bar, the leave confirmation
   for leaves no tap started, JS dialogs, file uploads and downloads,
   `window.open` into new windows, `theme_color`, several windows per app.
 - **Kith.app's UI:** the add sheet (probe, pair, name), connection states,

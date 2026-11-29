@@ -87,6 +87,7 @@ Needs Xcode (macOS 14 or later to run it) and rustup; not built in Nix.
 ```sh
 macos/build.sh             # Debug: macos/build/Build/Products/Debug/Kith.app
 macos/build.sh Release     # Release, Apple Silicon only for now
+macos/ui-test.sh           # the UI tests (KithUITests), for the e2e run
 ```
 
 Or open `macos/Kith.xcodeproj` and run the `Kith` scheme. Either way a build
