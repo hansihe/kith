@@ -165,8 +165,10 @@ device suite kept for what needs a device.
      `crossAppRefusal` and the proxy decisions, as a table
      (`extension-test/`, in `nix flake check`).
    - [x] Kotlin JVM unit tests for pure logic: update status
-     (`failing`/`listText`), leave rules (now `Leave.kt`), manifests,
-     saved-app parsing (`AppStore.decode`/`encode`); in CI.
+     (`failing`/`listText`); in CI. Leave rules, manifests, the saved-app
+     list and the pages' views moved to Rust (tunnel-ffi's
+     `navigation.rs`, `web_manifest.rs`, `apps.rs`, `page_view.rs`),
+     tested there.
    - [x] A seam in front of the `Kith` singleton so `HomeModel` (the add
      flow) can be tested: `AddBackend`, and `Kith.showForTests` for
      screens. Link parsing is Rust's (`inspectLink`), tested there.

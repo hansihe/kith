@@ -252,7 +252,9 @@ already.
 - Navigations (`Sec-Fetch-Mode: navigate`, or without Fetch Metadata an
   `Accept` with `text/html`) to unlisted paths get the `fallback`; other
   unlisted paths are 404. `/kith.manifest` is the manifest, so a page can
-  read its own version.
+  read its own version. The tunnel's own manifest fetch asks for the page
+  as a navigation that isn't a document (`Sec-Fetch-Dest: empty`), so it
+  gets the fallback but doesn't apply an update.
 - The app works offline from the store, without a service worker. One
   that answers page loads from its own cache keeps updates from applying,
   since they apply when a page load reaches Kith
@@ -567,15 +569,18 @@ messaging.
   document, not the target), and the tunnel refuses other apps' hosts for
   it: a request these checks miss, or one that keeps a proxy chosen for an
   earlier URL, still can't reach another app.
-- **`window.kith`.** The app pushes every host's connection state, each
-  app's backends and signed apps' versions. For each app's origin, a
+- **`window.kith`.** The tunnel builds each app's view (its own
+  connection or version, and its backends: tunnel-ffi's `page_view.rs`,
+  the same for every platform), and the app pushes them all to the
+  extension whenever one changes. For each app's origin, a
   `contentScripts.register` entry carries the app's current view (its own
   connection or version, and its backends) into a `document_start` content
   script (`page.js`) that builds `window.kith` in the page's compartment;
   live updates arrive over a port. `kith.addBackend(link)` goes from the
   page through the background script to the app, which asks the user in
   the app's window (only while it is visible, one request per app at a
-  time) and answers after the new backend's state has gone out. See
+  time; the tunnel's `backend_request_refusal` has the other reasons to
+  refuse) and answers after the view with the new backend has gone out. See
   [web-apps.md](web-apps.md).
 - **Prefs and the CA.** GeckoView has no API for arbitrary prefs or the
   certificate database, so a privileged experiment API (`kithPrefs`,
@@ -627,9 +632,13 @@ other engines alike, with no pref for each host.
 
 Native UI (Compose), not a page in Gecko. Each entry shows the app's name,
 icon and status: "last seen" for an iroh app, or for a signed app "Update
-ready" or "Updates failing". Saved apps live in `files/apps.json` (without
-their invites) with each app's cached manifest and icons, so the list works
-offline. Long-press or ⋮ gives the app's menu: Connection (iroh apps), App
+ready" or "Updates failing". The list is the tunnel's (tunnel-ffi's
+`apps.rs`, shared by every platform's shell): it lives in the tunnel's
+storage directory (`no_backup/` on Android) as `apps.json` (without
+invites), with each app's cached manifest and its icons (`icons/<host>/`),
+so the list works offline. Adding and removing an app changes the list and
+the tunnel together; on start, the tunnel adds every saved app and backend
+back. Long-press or ⋮ gives the app's menu: Connection (iroh apps), App
 info, Servers (its backends), Show navigation bar, Add to home screen,
 Clear data, Remove. The list's own menu has Check for updates while a
 signed app is saved.
@@ -656,7 +665,10 @@ its recent one.
   `mailto:`, `tel:`, other apps' schemes) are handed to Android, which opens
   the default browser or the app that handles them. Schemes that would
   reach Kith's own files or pick a component (`file:`, `content:`,
-  `intent:`, `android-app:` and similar) are never handed out.
+  `intent:`, `android-app:` and similar) are never handed out. These rules,
+  and that frames never show another app or a backend, are the tunnel's
+  (tunnel-ffi's `navigation.rs`), so every platform's window follows the
+  same ones.
 - **Leaving takes a tap.** All of these (another app's window, the add
   sheet, `kith://` links and their add and update sheets, other apps)
   follow a tap on a link at once. A leave that no tap started (a script, a
@@ -731,13 +743,16 @@ looks for them.
 
 ### Manifests
 
-Kith reads the web app manifest two ways, both through the tunnel: Gecko
-reports the manifest of every page it loads (`onWebAppManifest`), and Kith
-fetches it itself (`GET /`, the first `<link rel="manifest">`, then the
-manifest and its icons) when an app is added, when Gecko's version changes
-and once per app per process. The second path is needed because Gecko's
-processed manifest drops `display_override`. What Kith uses and how it
-validates it is in [web-apps.md](web-apps.md#manifests).
+The tunnel fetches each app's manifest itself, as plain HTTP over its own
+connection to the app (no browser involved): `GET /`, the first
+`<link rel="manifest">`, then the manifest and its icons. It does that when
+an app is added, the first time its window opens in a process, and when
+the manifest Gecko reports for a page (`onWebAppManifest`) changes. Our
+fetch sends no cookies; if it finds no manifest, Gecko's processed one is
+kept instead (it lacks `display_override`). Icons are decoded in Rust
+(PNG, JPEG, WebP, GIF, ICO), scaled to at most 256 px and stored as PNG.
+What Kith uses and how it validates it is in
+[web-apps.md](web-apps.md#manifests).
 
 ### Shortcuts
 
@@ -771,8 +786,8 @@ is the normal case.
   Relayed but working is not a problem and shows nothing. Tapping the pill
   opens the connection sheet: status, path and round trip, last seen, Retry
   and Reload.
-- **Last seen** is saved in `apps.json` at most every 15 s, and every five
-  minutes while connected.
+- **Last seen** is saved in `apps.json` by the tunnel at most every 15 s,
+  and every five minutes while connected.
 
 ### Web features
 

@@ -88,9 +88,9 @@ object Shortcuts {
         val canvasBitmap = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
         val canvas = Canvas(canvasBitmap)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        val maskable = AppIcons.file(context, app.host, app.manifest?.maskable)?.let { BitmapFactory.decodeFile(it.path) }
+        val maskable = AppIcons.file(app.maskablePath)?.let { BitmapFactory.decodeFile(it.path) }
         val any = if (maskable == null) {
-            AppIcons.file(context, app.host, app.manifest?.icon)?.let { BitmapFactory.decodeFile(it.path) }
+            AppIcons.file(app.iconPath)?.let { BitmapFactory.decodeFile(it.path) }
         } else {
             null
         }
@@ -104,7 +104,7 @@ object Shortcuts {
                 maskable.recycle()
             }
             any != null -> {
-                canvas.drawColor(app.manifest?.backgroundColor ?: android.graphics.Color.WHITE)
+                canvas.drawColor(app.manifest?.backgroundColor?.toInt() ?: android.graphics.Color.WHITE)
                 drawCentered(canvas, any, size * ANY_FRACTION, paint)
                 any.recycle()
             }

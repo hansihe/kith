@@ -166,7 +166,7 @@ internal fun HomeScreen(apps: List<SavedApp>?, model: HomeModel, onOpen: (SavedA
                                 if (app.signed) {
                                     signed[app.host]?.listText(now)
                                 } else {
-                                    AppConnection(states[app.host], app.lastSeen).listText(now)
+                                    AppConnection(states[app.host], app.lastSeenMs).listText(now)
                                 },
                                 onOpen = { onOpen(app, false) },
                                 onConnection = { onOpen(app, true) },
@@ -383,7 +383,7 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Fingerprint  ", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        fingerprint(step.info.endpointId),
+                        step.info.fingerprint,
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.testTag("fingerprint"),

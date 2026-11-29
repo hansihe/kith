@@ -30,16 +30,14 @@
 // each request goes to the tunnel with the app it is for as the SOCKS
 // username, and the tunnel refuses other apps' hosts too (see appOf).
 //
-// The app also pushes each host's connection state, each app's backends
-// and each signed app's versions ({ type: "states", states: { host:
-// { state, path, rttMs, generation } }, backends: { appHost: [{ host,
-// name }] }, updates: { appHost: { version, ready } } }, all of it on
-// every change), which content scripts expose to the app's pages as
-// window.kith (see page.js and web/kith.d.ts). A page's kith.addBackend
-// goes to the app as { type: "addBackend", requestId, app, link }, and the
-// app answers { type: "addBackendResult", requestId, result: "added" |
-// "cancelled" | "error", host?, error? }, after the states that include
-// the new backend.
+// The app also pushes every app's view ({ type: "views", views: { appHost:
+// view } }, all of them on every change; the tunnel builds them, see
+// tunnel-ffi's page_view.rs), which content scripts expose to the app's
+// pages as window.kith (see page.js and web/kith.d.ts). A page's
+// kith.addBackend goes to the app as { type: "addBackend", requestId, app,
+// link }, and the app answers { type: "addBackendResult", requestId,
+// result: "added" | "cancelled" | "error", host?, error? }, after the views
+// that include the new backend.
 
 const PROXIED_URLS = ["*://*.alt/*"];
 // Request types that load a document (or a plugin) from the target.
@@ -135,7 +133,7 @@ function isBackendHost(host) {
  *   has no documentUrl, so it is judged by its frame's top alone, and
  *   refused without one.
  * - Document-less requests are top-level navigations and Gecko's own loads
- *   (system principal: the app's GeckoWebExecutor fetches, no tab).
+ *   (system principal, no tab).
  */
 function crossAppRefusal(details) {
   const target = hostOf(details.url);
@@ -227,8 +225,8 @@ async function applyPrefs(prefs) {
 let applying = Promise.resolve();
 
 function onNativeMessage(port, msg) {
-  if (msg?.type === "states") {
-    setStates(msg.states ?? {}, msg.backends ?? {}, msg.updates ?? {});
+  if (msg?.type === "views") {
+    setViews(msg.views ?? {});
     return;
   }
   if (msg?.type === "addBackendResult") {
@@ -277,37 +275,16 @@ async function applyConfig(port, msg) {
 //
 // An app's view: { host, connection, backends: [{ id, host, url, name,
 // connection }], update }, where each connection is { state, path, rttMs,
-// generation } as the app sent it for that host (connection is null for an
-// app without its own server), and update is a signed app's { version,
-// ready } (null for others). Backend hosts get no registration: they are
-// never documents.
+// generation } (connection is null for an app without its own server), and
+// update is a signed app's { version, ready } (null for others). Backend
+// hosts get no registration: they are never documents.
 
-/** host → { state, path, rttMs, generation }, as the app last sent it. */
-const pageStates = new Map();
-/** App origin host → [{ host, name }], as the app last sent them. */
-const backendLists = new Map();
-/** Signed app host → { version, ready }, as the app last sent them. */
-const updates = new Map();
 /** App origin host → its view as last registered. */
 const views = new Map();
 /** host → the registration for it (a promise), in the order they were made. */
 const registrations = new Map();
 /** App origin host → the ports of the pages (frames) showing it. */
 const pagePorts = new Map();
-
-/** A backend's connection before the tunnel has said anything about it. */
-const NO_STATE = { state: "idle", path: null, rttMs: null, generation: 0 };
-
-function viewOf(host) {
-  const backends = (backendLists.get(host) ?? []).map((b) => ({
-    id: b.host.split(".")[0],
-    host: b.host,
-    url: `https://${b.host}`,
-    name: b.name ?? null,
-    connection: pageStates.get(b.host) ?? NO_STATE,
-  }));
-  return { host, connection: pageStates.get(host) ?? null, backends, update: updates.get(host) ?? null };
-}
 
 /** A view without round-trip times: a page would see no difference. */
 function viewKey(view) {
@@ -319,19 +296,8 @@ function viewKey(view) {
   });
 }
 
-function setStates(states, backends, updateInfo) {
-  pageStates.clear();
-  for (const [host, state] of Object.entries(states)) pageStates.set(host, state);
-  backendLists.clear();
-  for (const [host, list] of Object.entries(backends ?? {})) {
-    if (!isBackendHost(host)) backendLists.set(host, list);
-  }
-  updates.clear();
-  for (const [host, update] of Object.entries(updateInfo ?? {})) {
-    if (!isBackendHost(host)) updates.set(host, { version: update.version, ready: update.ready ?? null });
-  }
-  const apps = new Set([...backendLists.keys(), ...updates.keys()]);
-  for (const host of pageStates.keys()) if (!isBackendHost(host)) apps.add(host);
+function setViews(next) {
+  const apps = new Map(Object.entries(next).filter(([host]) => !isBackendHost(host)));
 
   for (const host of [...views.keys()]) {
     if (!apps.has(host)) {
@@ -339,9 +305,9 @@ function setStates(states, backends, updateInfo) {
       register(host, null);
     }
   }
-  for (const host of apps) {
-    const view = viewOf(host);
+  for (const [host, view] of apps) {
     const before = views.get(host);
+    if (before && JSON.stringify(before) === JSON.stringify(view)) continue;
     views.set(host, view);
     if (!before || viewKey(before) !== viewKey(view)) register(host, view);
     for (const port of pagePorts.get(host) ?? []) port.postMessage({ type: "view", view });

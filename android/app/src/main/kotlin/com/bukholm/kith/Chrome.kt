@@ -103,9 +103,9 @@ data class Chrome(
         fun of(app: SavedApp) = Chrome(
             display = app.display,
             bar = app.barShown,
-            themeColor = app.manifest?.themeColor,
-            backgroundColor = app.manifest?.backgroundColor,
-            orientation = app.manifest?.screenOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+            themeColor = app.manifest?.themeColor?.toInt(),
+            backgroundColor = app.manifest?.backgroundColor?.toInt(),
+            orientation = screenOrientation(app.manifest?.orientation),
         )
 
         /** No manifest, no bar, system bars shown: until the window knows its app. */

@@ -226,7 +226,7 @@ fun BackendRequestDialog(app: SavedApp, request: Kith.BackendRequest, done: () -
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (info != null) {
-                    InfoRow("Fingerprint", fingerprint(info.endpointId), monospace = true, tag = "backend_request_fingerprint")
+                    InfoRow("Fingerprint", info.fingerprint, monospace = true, tag = "backend_request_fingerprint")
                 }
                 if (existing != null) {
                     Text(

@@ -41,10 +41,10 @@ the app as it is.
 [`android/app/src/test`](../android/app/src/test) has the app's JVM tests
 (JUnit 4), in seconds:
 
-- **Logic** that doesn't need Android: where a link off an app's origin
-  goes (`Leave`), manifest checks (URLs on the app's origin, names,
-  colours, icons), the saved app list's format, how the list shows a
-  signed app's updates. Android's classes are stubs there that do nothing
+- **Logic** that doesn't need Android: how the list shows a signed app's
+  updates, how a leave's target is worded. Where links go, manifest
+  checks, the saved app list and the pages' views are the tunnel's, tested
+  in tunnel-ffi (`cargo test`). Android's classes are stubs there that do nothing
   (`unitTests.isReturnDefaultValues`), so code under test takes strings
   and org.json (the real one, a test dependency) rather than `Uri` or
   `Context`.

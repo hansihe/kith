@@ -1,5 +1,7 @@
-//! Android bindings for the browser-side tunnel, generated with uniffi
-//! (proc-macro mode, Kotlin through JNA).
+//! The apps' native core, as bindings generated with uniffi (proc-macro
+//! mode; Kotlin through JNA on Android, Swift on the Mac): the
+//! browser-side tunnel, the app list, what pages see as `window.kith`
+//! (`page_view.rs`) and where an app window may go (`navigation.rs`).
 //!
 //! [`Tunnel`] is the whole proxy in one object: a tokio runtime, an
 //! [`IrohConnector`] keyed by the phone's master secret, and a loopback
@@ -28,12 +30,24 @@
 //! its saved link is `kith://add?app=<key>`, which only adds it again
 //! while its files are on the phone.
 //!
+//! The tunnel keeps the app list too ([`SavedApp`], see `apps.rs`): what
+//! the user added, with backends, manifests and icons, the same for every
+//! platform's shell. [`Tunnel::add_app`] and the other `*_app*` methods
+//! change it and the tunnel together; [`Tunnel::set_apps_listener`] hears
+//! of changes. [`load_apps`] reads it without a tunnel, for a first frame.
+//!
 //! On Android, call `KithNative.installContext` (see [`android`]) before
 //! creating a [`Tunnel`], so iroh reads the system's DNS servers.
 
 #[cfg(target_os = "android")]
 mod android;
+mod apps;
+mod fetch;
+mod icons;
 mod logging;
+mod navigation;
+mod page_view;
+mod web_manifest;
 
 use std::str::FromStr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -52,7 +66,12 @@ use tunnel_core::{
     host_for, id_from_host,
 };
 
+pub use apps::{AddedApp, SavedApp, SavedBackend, default_name, fingerprint, load_apps};
 pub use logging::init_logging;
+pub use navigation::{Navigation, frame_allowed, navigation};
+pub use web_manifest::{AppManifest, Display, ManifestIcon};
+
+use crate::apps::Apps;
 
 uniffi::setup_scaffolding!();
 
@@ -96,8 +115,14 @@ pub struct LinkInfo {
     /// list uses.
     pub host: String,
     /// The endpoint id (a signed app's publisher key) in z-base-32 (the
-    /// host's label), for fingerprints.
+    /// host's label).
     pub endpoint_id: String,
+    /// The endpoint id's [`fingerprint`], to compare with what the server
+    /// shows.
+    pub fingerprint: String,
+    /// The name an app from this link gets unless the user names it
+    /// (until its manifest is known).
+    pub default_name: String,
     /// Whether adding pairs first.
     pub has_invite: bool,
     /// The link without its invite, in canonical `kith://add` form: what to
@@ -121,6 +146,8 @@ pub fn inspect_link(link: String) -> Result<LinkInfo, TunnelError> {
             Ok(LinkInfo {
                 host: host_for(id),
                 endpoint_id: id.to_z32(),
+                fingerprint: fingerprint(id.to_z32()),
+                default_name: default_name(id.to_z32()),
                 has_invite,
                 saved_link: link.to_string(),
                 signed: false,
@@ -135,6 +162,8 @@ fn app_link_info(link: &AppLink) -> LinkInfo {
     LinkInfo {
         host: host_for(link.publisher),
         endpoint_id: link.publisher.to_z32(),
+        fingerprint: fingerprint(link.publisher.to_z32()),
+        default_name: default_name(link.publisher.to_z32()),
         has_invite: false,
         saved_link: link.to_string(),
         signed: true,
@@ -376,7 +405,7 @@ pub struct ServerState {
     pub generation: u64,
 }
 
-fn epoch_ms(time: SystemTime) -> i64 {
+pub(crate) fn epoch_ms(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_millis() as i64,
         Err(e) => -(e.duration().as_millis() as i64),
@@ -454,7 +483,7 @@ pub enum TunnelError {
 }
 
 impl TunnelError {
-    fn other(e: impl std::fmt::Display) -> Self {
+    pub(crate) fn other(e: impl std::fmt::Display) -> Self {
         Self::Other {
             detail: e.to_string(),
         }
@@ -510,15 +539,54 @@ pub struct Tunnel {
     handle: Handle,
     connector: Arc<IrohConnector>,
     signed: Arc<SignedApps>,
+    registry: Registry,
+    apps: Arc<Apps>,
     server: Mutex<Option<JoinHandle<()>>>,
     proxy: ProxyConfig,
     listener: Arc<Mutex<Option<Arc<dyn StateListener>>>>,
     signed_listener: Arc<Mutex<Option<Arc<dyn SignedAppListener>>>>,
+    apps_listener: Arc<Mutex<Option<Arc<dyn AppListListener>>>>,
     /// Makes the forwarder send every app's state to a new listener.
     resync: Arc<Notify>,
+    /// Makes the forwarder send the app list to a new listener.
+    apps_resync: Arc<Notify>,
+    views_listener: Arc<Mutex<Option<Arc<dyn PageViewListener>>>>,
+    /// Makes the forwarder send the page views to a new listener.
+    views_resync: Arc<Notify>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+/// Implemented by the app to hear about the pages' views, see
+/// [`Tunnel::set_page_view_listener`].
+#[uniffi::export(foreign)]
+pub trait PageViewListener: Send + Sync {
+    /// The views as they are now (as [`Tunnel::page_views`] returns them),
+    /// after a change. Called in order from one tunnel thread; return
+    /// quickly. Handled on another thread, read [`Tunnel::page_views`]
+    /// there instead: a later change may have come meanwhile.
+    fn on_page_views(&self, views: String);
+}
+
+/// Implemented by the app to hear about the app list, see
+/// [`Tunnel::set_apps_listener`].
+#[uniffi::export(foreign)]
+pub trait AppListListener: Send + Sync {
+    /// The list as it is now, after a change (several quick changes may
+    /// come as one). Called in order from one tunnel thread; return
+    /// quickly.
+    fn on_apps(&self, apps: Vec<SavedApp>);
+}
+
+/// Adds hosts to the tunnel and removes them: iroh servers to the
+/// connector, signed apps to the store. Call within the runtime.
+#[derive(Clone)]
+pub(crate) struct Registry {
+    connector: Arc<IrohConnector>,
+    signed: Arc<SignedApps>,
+    /// Told when a host is added or removed.
+    changed: Arc<Notify>,
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -533,6 +601,10 @@ impl Tunnel {
     /// signed apps' files (in `signed/`), and the local CA that https to
     /// `.alt` hosts ends at. Only used locally; `None` keeps addresses and
     /// the CA in memory and signed apps in a temporary directory.
+    ///
+    /// The app list is kept there too (`apps.json`, and app icons in
+    /// `icons/`): its apps and their backends are added to the tunnel in
+    /// the background, see [`restored`](Self::restored).
     #[uniffi::constructor]
     pub fn new(master: Vec<u8>, storage_dir: Option<String>) -> Result<Arc<Self>, TunnelError> {
         logging::init_default();
@@ -568,6 +640,21 @@ impl Tunnel {
             iroh: connector.clone(),
             signed: signed.clone(),
         });
+        let registry = Registry {
+            connector: connector.clone(),
+            signed: signed.clone(),
+            changed: Arc::new(Notify::new()),
+        };
+        let list = apps::AppList::open(
+            storage_dir.as_deref().map(std::path::Path::new),
+            &signed_dir,
+        );
+        let apps = Arc::new(Apps::new(
+            list,
+            handle.clone(),
+            registry.clone(),
+            router.clone(),
+        ));
         let password = tunnel_core::Password::random();
         let ca = match &storage_dir {
             Some(dir) => tunnel_core::LocalCa::load_or_create(std::path::Path::new(dir)),
@@ -597,12 +684,36 @@ impl Tunnel {
         ));
         let signed_listener: Arc<Mutex<Option<Arc<dyn SignedAppListener>>>> = Arc::default();
         runtime.spawn(forward_signed(signed.clone(), signed_listener.clone()));
+        let apps_listener: Arc<Mutex<Option<Arc<dyn AppListListener>>>> = Arc::default();
+        let apps_resync = Arc::new(Notify::new());
+        runtime.spawn(forward_apps(
+            apps.clone(),
+            apps_listener.clone(),
+            apps_resync.clone(),
+        ));
+        runtime.spawn(apps::track_seen(apps.clone(), connector.clone()));
+        let views_listener: Arc<Mutex<Option<Arc<dyn PageViewListener>>>> = Arc::default();
+        let views_resync = Arc::new(Notify::new());
+        runtime.spawn(forward_views(
+            Sources {
+                connector: connector.clone(),
+                signed: signed.clone(),
+                apps: apps.clone(),
+            },
+            registry.changed.clone(),
+            views_listener.clone(),
+            views_resync.clone(),
+        ));
+        let restoring = apps.clone();
+        runtime.spawn(async move { restoring.restore().await });
         info!(port, "tunnel started");
         Ok(Arc::new(Self {
             runtime: Mutex::new(Some(runtime)),
             handle,
             connector,
             signed,
+            registry,
+            apps,
             server: Mutex::new(Some(server)),
             proxy: ProxyConfig {
                 port,
@@ -611,7 +722,11 @@ impl Tunnel {
             },
             listener,
             signed_listener,
+            apps_listener,
             resync,
+            apps_resync,
+            views_listener,
+            views_resync,
         }))
     }
 
@@ -628,14 +743,12 @@ impl Tunnel {
     /// fetched and verified first (no time limit beyond each request's).
     /// One installed before (in an earlier run) is used as it is, without
     /// going online.
+    ///
+    /// Doesn't save it: that is [`add_app`](Self::add_app).
     pub async fn add_link(&self, link: String) -> Result<String, TunnelError> {
-        match parse_any_link(&link)? {
-            Link::Server(link) => {
-                let target = TargetId::own(link.addr().id);
-                self.add_target(target, link).await
-            }
-            Link::App(link) => self.add_signed(link).await,
-        }
+        let registry = self.registry.clone();
+        self.run(async move { registry.add_link(&link).await })
+            .await
     }
 
     /// The signed app at `host`, if it is one the tunnel has.
@@ -690,6 +803,12 @@ impl Tunnel {
             .spawn(async move { signed.update_from(id, &src).await })
             .await
             .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))??;
+        // The saved link names the source that worked.
+        if let Some(src) = self.signed.info(id).and_then(|i| i.src)
+            && let Ok(link) = AppLink::new(id, src.as_str())
+        {
+            self.apps.source_changed(&host, &link);
+        }
         Ok(match check {
             UpdateCheck::UpToDate { version } => UpdateResult::UpToDate { version },
             UpdateCheck::Staged { version } => UpdateResult::Staged { version },
@@ -701,20 +820,12 @@ impl Tunnel {
     /// [`BundleResult`]. One that is on the phone is updated from it if
     /// the bundle is newer, and keeps its source. The file can be deleted
     /// afterwards.
+    ///
+    /// Doesn't save a new app: that is [`add_app_bundle`](Self::add_app_bundle).
     pub async fn add_bundle(&self, path: String) -> Result<BundleResult, TunnelError> {
-        let signed = self.signed.clone();
-        let (host, added) = self
-            .handle
-            .spawn(async move { signed.add_bundle(std::path::Path::new(&path)).await })
+        let registry = self.registry.clone();
+        self.run(async move { registry.add_bundle(&path).await })
             .await
-            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
-            .inspect_err(|e| warn!("adding a bundle failed: {e}"))?;
-        info!(%host, ?added, "signed app added from a bundle");
-        Ok(match added {
-            BundleAdded::Installed { version } => BundleResult::Installed { version },
-            BundleAdded::Staged { version } => BundleResult::Staged { version },
-            BundleAdded::UpToDate { version } => BundleResult::UpToDate { version },
-        })
     }
 
     /// Fetches the signed app's manifest from its source and, if it has a
@@ -749,10 +860,12 @@ impl Tunnel {
     /// server, added with [`add_link`].
     ///
     /// [`add_link`]: Self::add_link
+    ///
+    /// Doesn't save it: that is [`add_app_backend`](Self::add_app_backend).
     pub async fn add_backend(&self, app_host: String, link: String) -> Result<String, TunnelError> {
-        let link = parse_link(&link)?;
-        let target = backend_target(&app_host, &link)?;
-        self.add_target(target, link).await
+        let registry = self.registry.clone();
+        self.run(async move { registry.add_backend(&app_host, &link).await })
+            .await
     }
 
     /// Checks whether the server behind `link` (anything [`add_link`]
@@ -822,31 +935,169 @@ impl Tunnel {
 
     /// Unregisters a host (an app's own server, a signed app, or one
     /// backend) and closes this phone's endpoint for it, or deletes the
-    /// signed app's files. Returns whether it was registered.
+    /// signed app's files. Returns whether it was registered. Leaves the
+    /// app list as it is.
     pub fn remove(&self, host: String) -> bool {
-        if let Some(app) = id_from_host(&host)
-            && self.signed.remove(app)
-        {
-            return true;
-        }
-        let Some(id) = TargetId::from_host(&host) else {
-            return false;
-        };
         // The connector closes the endpoint on the current runtime.
         let _guard = self.handle.enter();
-        self.connector.remove(id)
+        self.registry.remove(&host)
     }
 
-    /// Unregisters every host of the app at `app_host` (`<app id>.alt`):
-    /// its own server (or as a signed app, its files) and all its
-    /// backends. Returns how many there were.
-    pub fn remove_app(&self, app_host: String) -> u32 {
-        let Some(app) = id_from_host(&app_host) else {
-            return 0;
-        };
+    /// Every saved app, in the order added.
+    pub fn apps(&self) -> Vec<SavedApp> {
+        self.apps.list.views().to_vec()
+    }
+
+    /// Sets (or with `None`, clears) the one listener for the app list. A
+    /// new listener gets the list first, then the list after each change.
+    pub fn set_apps_listener(&self, listener: Option<Arc<dyn AppListListener>>) {
+        let set = listener.is_some();
+        *lock(&self.apps_listener) = listener;
+        if set {
+            self.apps_resync.notify_one();
+        }
+    }
+
+    /// What every app's pages see as `window.kith` (web/kith.d.ts): a JSON
+    /// object of each app's view, by host, for the platform's page script
+    /// (see `page_view.rs`). Every app the tunnel has is in it, saved or
+    /// not.
+    pub fn page_views(&self) -> String {
+        Sources {
+            connector: self.connector.clone(),
+            signed: self.signed.clone(),
+            apps: self.apps.clone(),
+        }
+        .views_json()
+    }
+
+    /// Sets (or with `None`, clears) the one listener for the page views.
+    /// A new listener gets them first, then again after each change.
+    pub fn set_page_view_listener(&self, listener: Option<Arc<dyn PageViewListener>>) {
+        let set = listener.is_some();
+        *lock(&self.views_listener) = listener;
+        if set {
+            self.views_resync.notify_one();
+        }
+    }
+
+    /// Why a page of the app at `app_host` can't ask the user to add
+    /// `link` as a backend (`kith.addBackend`), for the page to hear; `None`
+    /// if it can. The platform has its own reasons too (the app's window
+    /// isn't in front, another request is waiting).
+    pub fn backend_request_refusal(&self, app_host: String, link: String) -> Option<String> {
+        if self.apps.list.find(&app_host).is_none() {
+            return Some("not an app on the list".into());
+        }
+        match inspect_link(link) {
+            Err(_) => Some("not a Kith link".into()),
+            Ok(server) if server.host == app_host => Some("that is the app's own server".into()),
+            Ok(_) => None,
+        }
+    }
+
+    /// Returns once every saved app and backend has been added to the
+    /// tunnel after starting (`APPS_RESTORED` in the log), each or failing
+    /// on its own. A signed app whose files are gone is fetched again
+    /// first.
+    pub async fn restored(&self) {
+        let apps = self.apps.clone();
+        self.run(async move {
+            apps.restored().await;
+            Ok(())
+        })
+        .await
+        .ok();
+    }
+
+    /// Adds an app from `link` (anything [`add_link`](Self::add_link)
+    /// accepts; pairing if it carries an invite) and saves it, as `name`
+    /// if the user named it (`None`: the manifest's name, once known). An
+    /// app that is saved already is returned as it is, after pairing again
+    /// if the link has an invite (e.g. after its server removed this
+    /// phone). Then fetches its manifest and icons in the background.
+    ///
+    /// Runs to the end even if the caller stops waiting: a pairing that
+    /// went through is saved.
+    pub async fn add_app(
+        &self,
+        link: String,
+        name: Option<String>,
+    ) -> Result<AddedApp, TunnelError> {
+        let apps = self.apps.clone();
+        self.run(apps.add(link, name)).await
+    }
+
+    /// Installs the signed app in the `.kith` bundle at `path` (see
+    /// [`add_bundle`](Self::add_bundle)), or updates the saved one from it,
+    /// and saves a new one as `name` if the user named it.
+    pub async fn add_app_bundle(
+        &self,
+        path: String,
+        name: Option<String>,
+    ) -> Result<AddedApp, TunnelError> {
+        let apps = self.apps.clone();
+        self.run(apps.add_bundle(path, name)).await
+    }
+
+    /// Removes the app at `host` (`<app id>.alt`): from the list, and
+    /// every host of it from the tunnel (its own server or a signed app's
+    /// files, and all its backends); deletes its icons. Returns it as it
+    /// was, if it was on the list: clear its and its backends' site data.
+    pub fn remove_app(&self, host: String) -> Result<Option<SavedApp>, TunnelError> {
         let _guard = self.handle.enter();
-        let signed = u32::from(self.signed.remove(app));
-        signed + self.connector.remove_app(app) as u32
+        self.apps.remove(&host)
+    }
+
+    /// Adds the server behind `link` as a backend of the saved app at
+    /// `app_host` (see [`add_backend`](Self::add_backend)) and saves it, as
+    /// `name` if given. One that is a backend of the app already is
+    /// returned as it is, after pairing again if the link has an invite.
+    /// Fails for an app that isn't on the list.
+    pub async fn add_app_backend(
+        &self,
+        app_host: String,
+        link: String,
+        name: Option<String>,
+    ) -> Result<SavedBackend, TunnelError> {
+        let apps = self.apps.clone();
+        self.run(async move { apps.add_backend(&app_host, &link, name).await })
+            .await
+    }
+
+    /// Removes the backend at `host` from the app at `app_host`: from the
+    /// list and the tunnel. Returns whether the app had it: clear its site
+    /// data.
+    pub fn remove_app_backend(&self, app_host: String, host: String) -> Result<bool, TunnelError> {
+        let _guard = self.handle.enter();
+        self.apps.remove_backend(&app_host, &host)
+    }
+
+    /// The user's "show navigation bar" for `host`: on, off, or `None` to
+    /// follow the manifest. Returns the app after, if it is on the list.
+    pub fn set_show_bar(
+        &self,
+        host: String,
+        show: Option<bool>,
+    ) -> Result<Option<SavedApp>, TunnelError> {
+        self.apps.set_show_bar(&host, show)
+    }
+
+    /// The window of `host` was opened (created, or brought back): records
+    /// when, and fetches its manifest if that hasn't happened in this
+    /// process. Returns the app after, if it is on the list.
+    pub fn app_opened(&self, host: String) -> Result<Option<SavedApp>, TunnelError> {
+        self.apps.opened(&host)
+    }
+
+    /// A page of `host` loaded with a manifest: `manifest` is anything
+    /// that stands for its content (GeckoView's processed manifest, as
+    /// JSON). Kith fetches the app's manifest itself if this differs from
+    /// the last report, or it wasn't fetched in this process yet; the list
+    /// follows, with the icons. If that fetch finds none (it sends no
+    /// cookies: a manifest behind a login), GeckoView's is kept instead.
+    pub fn manifest_seen(&self, host: String, manifest: String) {
+        self.apps.manifest_seen(&host, manifest);
     }
 
     /// Every registered host (apps' own servers, signed apps and
@@ -889,44 +1140,16 @@ impl Tunnel {
 }
 
 impl Tunnel {
-    async fn add_signed(&self, link: AppLink) -> Result<String, TunnelError> {
-        let signed = self.signed.clone();
-        let id = link.publisher;
-        let host = self
-            .handle
-            .spawn(async move { signed.add(&link).await })
+    /// Runs `f` on the tunnel's runtime, to the end even if the caller
+    /// stops waiting.
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl Future<Output = Result<T, TunnelError>> + Send + 'static,
+    ) -> Result<T, TunnelError> {
+        self.handle
+            .spawn(f)
             .await
             .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
-            .inspect_err(|e| warn!(app = %id.fmt_short(), "adding signed app failed: {e}"))?;
-        info!(%host, "signed app added");
-        Ok(host)
-    }
-
-    async fn add_target(&self, target: TargetId, link: AddLink) -> Result<String, TunnelError> {
-        let connector = self.connector.clone();
-        let host = self
-            .handle
-            .spawn(async move {
-                let add = async {
-                    if target.is_own() {
-                        connector.add_link(&link).await
-                    } else {
-                        connector.add_backend_link(target.app, &link).await
-                    }
-                };
-                match tokio::time::timeout(ADD_TIMEOUT, add).await {
-                    Ok(result) => result.map_err(TunnelError::from),
-                    Err(_) => Err(TunnelError::Unreachable {
-                        detail: format!("no answer within {ADD_TIMEOUT:?}"),
-                    }),
-                }
-            })
-            .await
-            .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?
-            .inspect_err(|e| warn!(remote = %target, "adding failed: {e}"))?;
-        let me = self.connector.client_id(target);
-        info!(%host, me = %me.fmt_short(), "added");
-        Ok(host)
     }
 
     async fn probe_target(
@@ -957,6 +1180,204 @@ impl Tunnel {
             .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))?;
         info!(remote = %target, ?result, "probe");
         Ok(result)
+    }
+}
+
+impl Registry {
+    /// Adds what [`Tunnel::add_link`] takes, and returns its host.
+    pub(crate) async fn add_link(&self, link: &str) -> Result<String, TunnelError> {
+        match parse_any_link(link)? {
+            Link::Server(link) => {
+                let target = TargetId::own(link.addr().id);
+                self.add_target(target, link).await
+            }
+            Link::App(link) => self.add_signed(link).await,
+        }
+    }
+
+    /// See [`Tunnel::add_backend`].
+    pub(crate) async fn add_backend(
+        &self,
+        app_host: &str,
+        link: &str,
+    ) -> Result<String, TunnelError> {
+        let link = parse_link(link)?;
+        let target = backend_target(app_host, &link)?;
+        self.add_target(target, link).await
+    }
+
+    /// See [`Tunnel::add_bundle`].
+    pub(crate) async fn add_bundle(&self, path: &str) -> Result<BundleResult, TunnelError> {
+        let (host, added) = self
+            .signed
+            .add_bundle(std::path::Path::new(path))
+            .await
+            .inspect_err(|e| warn!("adding a bundle failed: {e}"))?;
+        info!(%host, ?added, "signed app added from a bundle");
+        Ok(match added {
+            BundleAdded::Installed { version } => BundleResult::Installed { version },
+            BundleAdded::Staged { version } => BundleResult::Staged { version },
+            BundleAdded::UpToDate { version } => BundleResult::UpToDate { version },
+        })
+        .inspect(|_| self.changed.notify_one())
+    }
+
+    /// See [`Tunnel::remove`].
+    pub(crate) fn remove(&self, host: &str) -> bool {
+        let removed = id_from_host(host).is_some_and(|app| self.signed.remove(app))
+            || TargetId::from_host(host).is_some_and(|id| self.connector.remove(id));
+        if removed {
+            self.changed.notify_one();
+        }
+        removed
+    }
+
+    /// Unregisters every host of the app at `app_host` (`<app id>.alt`):
+    /// its own server (or as a signed app, its files) and all its
+    /// backends. Returns how many there were.
+    pub(crate) fn unregister_app(&self, app_host: &str) -> u32 {
+        let Some(app) = id_from_host(app_host) else {
+            return 0;
+        };
+        let signed = u32::from(self.signed.remove(app));
+        let removed = signed + self.connector.remove_app(app) as u32;
+        if removed > 0 {
+            self.changed.notify_one();
+        }
+        removed
+    }
+
+    async fn add_signed(&self, link: AppLink) -> Result<String, TunnelError> {
+        let id = link.publisher;
+        let host = self
+            .signed
+            .add(&link)
+            .await
+            .inspect_err(|e| warn!(app = %id.fmt_short(), "adding signed app failed: {e}"))?;
+        info!(%host, "signed app added");
+        self.changed.notify_one();
+        Ok(host)
+    }
+
+    async fn add_target(&self, target: TargetId, link: AddLink) -> Result<String, TunnelError> {
+        let add = async {
+            if target.is_own() {
+                self.connector.add_link(&link).await
+            } else {
+                self.connector.add_backend_link(target.app, &link).await
+            }
+        };
+        let host = match tokio::time::timeout(ADD_TIMEOUT, add).await {
+            Ok(result) => result.map_err(TunnelError::from),
+            Err(_) => Err(TunnelError::Unreachable {
+                detail: format!("no answer within {ADD_TIMEOUT:?}"),
+            }),
+        }
+        .inspect_err(|e| warn!(remote = %target, "adding failed: {e}"))?;
+        let me = self.connector.client_id(target);
+        info!(%host, me = %me.fmt_short(), "added");
+        self.changed.notify_one();
+        Ok(host)
+    }
+}
+
+/// What the page views are built from.
+struct Sources {
+    connector: Arc<IrohConnector>,
+    signed: Arc<SignedApps>,
+    apps: Arc<Apps>,
+}
+
+impl Sources {
+    fn views_json(&self) -> String {
+        let saved = self
+            .apps
+            .list
+            .views()
+            .iter()
+            .map(|app| {
+                let backends = app.backends.iter();
+                (
+                    app.host.clone(),
+                    backends.map(|b| (b.host.clone(), b.name.clone())).collect(),
+                )
+            })
+            .collect();
+        let signed = self
+            .signed
+            .hosts()
+            .into_iter()
+            .filter_map(|host| {
+                let info = self.signed.info(id_from_host(&host)?)?;
+                Some((host, (info.version, info.staged)))
+            })
+            .collect();
+        let inputs = page_view::Inputs {
+            states: all_states(&self.connector).into_iter().collect(),
+            saved,
+            signed,
+        };
+        page_view::to_json(&page_view::views(&inputs))
+    }
+}
+
+/// Sends the page views to the app's listener when they change: a host's
+/// state, a signed app's versions, the list, or the hosts the tunnel has.
+/// A new listener gets them at once.
+async fn forward_views(
+    sources: Sources,
+    registry_changed: Arc<Notify>,
+    listener: Arc<Mutex<Option<Arc<dyn PageViewListener>>>>,
+    resync: Arc<Notify>,
+) {
+    let mut states = sources.connector.subscribe();
+    let mut signed = sources.signed.subscribe();
+    let mut list = sources.apps.list.subscribe();
+    let mut last: Option<String> = None;
+    loop {
+        let resynced = tokio::select! {
+            event = states.recv() => match event {
+                Err(broadcast::error::RecvError::Closed) => return,
+                _ => false,
+            },
+            event = signed.recv() => match event {
+                Err(broadcast::error::RecvError::Closed) => return,
+                _ => false,
+            },
+            changed = list.changed() => if changed.is_err() { return } else { false },
+            _ = registry_changed.notified() => false,
+            _ = resync.notified() => true,
+        };
+        let views = sources.views_json();
+        if !resynced && last.as_ref() == Some(&views) {
+            continue;
+        }
+        let Some(listener) = lock(&listener).clone() else {
+            continue;
+        };
+        last = Some(views.clone());
+        listener.on_page_views(views);
+    }
+}
+
+/// Sends the app list to the app's listener after each change, and to a
+/// new listener.
+async fn forward_apps(
+    apps: Arc<Apps>,
+    listener: Arc<Mutex<Option<Arc<dyn AppListListener>>>>,
+    resync: Arc<Notify>,
+) {
+    let mut views = apps.list.subscribe();
+    loop {
+        tokio::select! {
+            changed = views.changed() => if changed.is_err() { return },
+            _ = resync.notified() => {}
+        }
+        let list = views.borrow_and_update().to_vec();
+        let Some(listener) = lock(&listener).clone() else {
+            continue;
+        };
+        listener.on_apps(list);
     }
 }
 
@@ -1310,9 +1731,9 @@ mod tests {
             .block_on(tunnel.add_link(app.to_string()))
             .unwrap();
         assert_eq!(tunnel.hosts().len(), 2);
-        assert_eq!(tunnel.remove_app(app_host.clone()), 2);
+        // Not on the list, but every host of it is unregistered.
+        assert_eq!(tunnel.remove_app(app_host.clone()).unwrap(), None);
         assert!(tunnel.hosts().is_empty());
-        assert_eq!(tunnel.remove_app(app_host.clone()), 0);
         assert!(tunnel.signed_app(app_host.clone()).is_none());
         assert!(matches!(
             tunnel.handle.block_on(tunnel.check_update(app_host)),
@@ -1450,6 +1871,310 @@ mod tests {
         ));
         tunnel.stop();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_app_list_follows_the_tunnel() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dir.path().to_string_lossy().into_owned();
+        let master = SecretKey::generate().to_bytes().to_vec();
+        let tunnel = Tunnel::new(master.clone(), Some(storage.clone())).unwrap();
+        tunnel.handle.block_on(tunnel.restored());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tunnel.set_apps_listener(Some(Arc::new(ListRecorder(Mutex::new(tx)))));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), vec![]);
+
+        // A bare id adds without dialling; adding again changes nothing.
+        let (id, backend) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let host = host_for(id);
+        let added = tunnel
+            .handle
+            .block_on(tunnel.add_app(id.to_string(), Some("  Notes ".into())))
+            .unwrap();
+        assert!(added.added && !added.staged);
+        assert_eq!(
+            (added.app.host.as_str(), added.app.label.as_str()),
+            (host.as_str(), "Notes")
+        );
+        assert!(added.app.named);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            vec![added.app.clone()]
+        );
+        let again = tunnel
+            .handle
+            .block_on(tunnel.add_app(host.clone(), None))
+            .unwrap();
+        assert!(!again.added);
+        assert_eq!(again.app, added.app);
+        assert!(matches!(
+            tunnel.handle.block_on(tunnel.add_app("nope".into(), None)),
+            Err(TunnelError::InvalidLink { .. })
+        ));
+
+        // Backends: only for apps on the list, saved with them.
+        let saved = tunnel
+            .handle
+            .block_on(tunnel.add_app_backend(host.clone(), backend.to_string(), None))
+            .unwrap();
+        assert_eq!(saved.host, TargetId::backend(id, backend).host());
+        assert_eq!(
+            saved.label,
+            format!("Server {}", fingerprint(backend.to_z32()))
+        );
+        let stranger = host_for(SecretKey::generate().public());
+        assert!(matches!(
+            tunnel
+                .handle
+                .block_on(tunnel.add_app_backend(stranger, backend.to_string(), None)),
+            Err(TunnelError::Other { .. })
+        ));
+        assert_eq!(tunnel.hosts().len(), 2);
+
+        let shown = tunnel
+            .set_show_bar(host.clone(), Some(true))
+            .unwrap()
+            .unwrap();
+        assert_eq!((shown.show_bar, shown.bar_shown), (Some(true), true));
+        let opened = tunnel.app_opened(host.clone()).unwrap().unwrap();
+        assert!(opened.last_opened_ms.is_some());
+        assert_eq!(tunnel.apps(), vec![opened.clone()]);
+        assert_eq!(load_apps(storage.clone()), vec![opened.clone()]);
+        tunnel.stop();
+
+        // A new tunnel restores the list into the tunnel.
+        let tunnel = Tunnel::new(master, Some(storage.clone())).unwrap();
+        tunnel.handle.block_on(tunnel.restored());
+        assert_eq!(tunnel.apps(), vec![opened]);
+        let mut hosts = tunnel.hosts();
+        hosts.sort();
+        let mut want = vec![host.clone(), saved.host.clone()];
+        want.sort();
+        assert_eq!(hosts, want);
+
+        assert!(
+            !tunnel
+                .remove_app_backend(host.clone(), host.clone())
+                .unwrap()
+        );
+        assert!(
+            tunnel
+                .remove_app_backend(host.clone(), saved.host.clone())
+                .unwrap()
+        );
+        assert_eq!(tunnel.hosts(), vec![host.clone()]);
+        assert!(tunnel.apps()[0].backends.is_empty());
+        let removed = tunnel.remove_app(host.clone()).unwrap().unwrap();
+        assert_eq!(removed.host, host);
+        assert!(tunnel.apps().is_empty() && tunnel.hosts().is_empty());
+        assert_eq!(tunnel.remove_app(host).unwrap(), None);
+        assert!(load_apps(storage).is_empty());
+        tunnel.stop();
+    }
+
+    /// A signed app's bundle with a manifest and an icon: the tunnel
+    /// serves it itself, so fetching its manifest and icon goes all the
+    /// way through without a network.
+    #[test]
+    fn fetches_manifests_and_icons_through_the_tunnel() {
+        use tunnel_core::kith_proto::{FileEntry, Manifest, SignedManifest};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(512, 512, [1, 2, 3, 255].into())
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let files: Vec<(&str, Vec<u8>)> = vec![
+            (
+                "/index.html",
+                br#"<link rel="manifest" href="app.webmanifest">"#.to_vec(),
+            ),
+            (
+                "/app.webmanifest",
+                br##"{"name": "Recipes", "display": "standalone", "theme_color": "#1b5e20",
+                     "icons": [{"src": "icon.png", "sizes": "512x512"}]}"##
+                    .to_vec(),
+            ),
+            ("/icon.png", png.into_inner()),
+        ];
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        for (path, bytes) in &files {
+            std::fs::write(app.join(&path[1..]), bytes).unwrap();
+        }
+        let key = SecretKey::generate();
+        let manifest = Manifest {
+            version: 1,
+            files: files
+                .iter()
+                .map(|(p, b)| ((*p).to_owned(), FileEntry::of(b)))
+                .collect(),
+            ..Default::default()
+        };
+        let signed = SignedManifest::sign(&key, manifest).unwrap();
+        std::fs::write(app.join("kith.manifest"), signed.as_bytes()).unwrap();
+        let bundle = dir.path().join("app.kith");
+        tunnel_core::bundle::write(&app, &bundle).unwrap();
+
+        let storage = dir.path().join("storage");
+        let tunnel = Tunnel::new(
+            SecretKey::generate().to_bytes().to_vec(),
+            Some(storage.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tunnel.set_apps_listener(Some(Arc::new(ListRecorder(Mutex::new(tx)))));
+        let added = tunnel
+            .handle
+            .block_on(tunnel.add_app_bundle(bundle.to_string_lossy().into_owned(), None))
+            .unwrap();
+        assert!(added.added && !added.app.named);
+        assert_eq!(added.app.label, default_name(key.public().to_z32()));
+        assert!(added.app.signed && added.app.local);
+
+        // The manifest, then its icon, arrive by the listener.
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let app = loop {
+            let list = rx
+                .recv_timeout(deadline - std::time::Instant::now())
+                .unwrap();
+            if let Some(app) = list.into_iter().find(|a| a.icon_path.is_some()) {
+                break app;
+            }
+        };
+        assert_eq!(app.label, "Recipes");
+        assert_eq!((app.display, app.bar_shown), (Display::Standalone, false));
+        let manifest = app.manifest.unwrap();
+        assert_eq!(manifest.theme_color, Some(0xff1b5e20));
+        let icon = image::open(app.icon_path.unwrap()).unwrap();
+        assert_eq!(icon.width(), icons::MAX_STORED);
+
+        // A page reporting the same manifest changes nothing; removing
+        // deletes the icons.
+        tunnel.manifest_seen(app.host.clone(), "{}".into());
+        let removed = tunnel.remove_app(app.host.clone()).unwrap().unwrap();
+        assert_eq!(removed.label, "Recipes");
+        assert!(!storage.join("icons").join(&app.host).exists());
+        tunnel.stop();
+    }
+
+    #[test]
+    fn page_views_follow_the_tunnel() {
+        use serde_json::{Value, json};
+
+        let tunnel = Tunnel::new(SecretKey::generate().to_bytes().to_vec(), None).unwrap();
+        tunnel.handle.block_on(tunnel.restored());
+        let (tx, rx) = std::sync::mpsc::channel();
+        tunnel.set_page_view_listener(Some(Arc::new(ViewRecorder(Mutex::new(tx)))));
+        // The views the listener hears until `pred` holds for them.
+        let until = |pred: &dyn Fn(&Value) -> bool| loop {
+            let views = rx.recv_timeout(Duration::from_secs(5)).expect("views");
+            let views: Value = serde_json::from_str(&views).unwrap();
+            if pred(&views) {
+                return views;
+            }
+        };
+        assert_eq!(until(&|_| true), json!({}));
+
+        let (id, saved, unsaved) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        let host = host_for(id);
+        tunnel
+            .handle
+            .block_on(tunnel.add_app(id.to_string(), None))
+            .unwrap();
+        let views = until(&|v| v.get(&host).is_some());
+        assert_eq!(views[&host]["backends"], json!([]));
+        assert_eq!(views[&host]["update"], Value::Null);
+
+        // Saved backends with their names, then unsaved ones.
+        let unsaved_host = tunnel
+            .handle
+            .block_on(tunnel.add_backend(host.clone(), unsaved.to_string()))
+            .unwrap();
+        until(&|v| {
+            v[&host]["backends"]
+                .as_array()
+                .is_some_and(|b| b.len() == 1)
+        });
+        let saved_host = tunnel
+            .handle
+            .block_on(tunnel.add_app_backend(
+                host.clone(),
+                saved.to_string(),
+                Some("Photos".into()),
+            ))
+            .unwrap()
+            .host;
+        let views = until(&|v| {
+            v[&host]["backends"]
+                .as_array()
+                .is_some_and(|b| b.len() == 2)
+        });
+        let backends: Vec<_> = views[&host]["backends"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| (b["host"].as_str().unwrap().to_owned(), b["name"].clone()))
+            .collect();
+        assert_eq!(
+            backends,
+            vec![
+                (saved_host.clone(), json!("Photos")),
+                (unsaved_host.clone(), Value::Null)
+            ]
+        );
+        assert_eq!(
+            views[&host]["backends"][0]["url"],
+            json!(format!("https://{saved_host}"))
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&tunnel.page_views()).unwrap(),
+            views
+        );
+
+        // What a page may ask to add.
+        let refusal = |app: &str, link: String| tunnel.backend_request_refusal(app.into(), link);
+        let stranger = host_for(SecretKey::generate().public());
+        assert_eq!(
+            refusal(&stranger, saved.to_string()).as_deref(),
+            Some("not an app on the list")
+        );
+        assert_eq!(
+            refusal(&host, "junk".into()).as_deref(),
+            Some("not a Kith link")
+        );
+        assert_eq!(
+            refusal(&host, id.to_string()).as_deref(),
+            Some("that is the app's own server")
+        );
+        assert_eq!(refusal(&host, saved.to_string()), None);
+
+        tunnel.remove_app(host.clone()).unwrap();
+        until(&|v| *v == json!({}));
+        tunnel.stop();
+    }
+
+    struct ViewRecorder(Mutex<std::sync::mpsc::Sender<String>>);
+
+    impl PageViewListener for ViewRecorder {
+        fn on_page_views(&self, views: String) {
+            lock(&self.0).send(views).ok();
+        }
+    }
+
+    struct ListRecorder(Mutex<std::sync::mpsc::Sender<Vec<SavedApp>>>);
+
+    impl AppListListener for ListRecorder {
+        fn on_apps(&self, apps: Vec<SavedApp>) {
+            lock(&self.0).send(apps).ok();
+        }
     }
 
     /// The durations [`ConnectionState`] and [`Tunnel`] document.

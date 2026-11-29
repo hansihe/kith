@@ -297,44 +297,37 @@ test("the app reconnects when its port goes away", async () => {
 test("window.kith: each app gets a registration with its view", async () => {
   const { native, scripts } = load();
   const connected = { state: "connected", path: "direct", rttMs: 20, generation: 1 };
-  native().receive({
-    type: "states",
-    states: { [APP]: connected, [BACKEND]: { ...connected, rttMs: 40 } },
-    backends: { [APP]: [{ host: BACKEND, name: "Notes" }], [BACKEND]: [{ host: OTHER }] },
-    updates: { [OTHER]: { version: 2 } },
-  });
+  const backend = {
+    id: BACKEND.split(".")[0], host: BACKEND, url: http(BACKEND).replace(/\/$/, ""), name: "Notes",
+    connection: { ...connected, rttMs: 40 },
+  };
+  const app = { host: APP, connection: connected, backends: [backend], update: null };
+  // A signed app: no connection of its own, its versions.
+  const signed = { host: OTHER, connection: null, backends: [], update: { version: 2, ready: null } };
+  // The tunnel builds the views (tunnel-ffi's page_view.rs); a backend
+  // host is never an app.
+  native().receive({ type: "views", views: { [APP]: app, [OTHER]: signed, [BACKEND]: signed } });
   await settle();
   assert.deepEqual([...scripts.keys()].sort(), [APP, OTHER].sort(), "backend hosts get none");
-  assert.deepEqual(initialView(scripts.get(APP)), {
-    host: APP,
-    connection: connected,
-    backends: [{
-      id: BACKEND.split(".")[0], host: BACKEND, url: http(BACKEND).replace(/\/$/, ""), name: "Notes",
-      connection: { ...connected, rttMs: 40 },
-    }],
-    update: null,
-  });
-  // A signed app: no connection of its own, its versions.
-  assert.deepEqual(initialView(scripts.get(OTHER)), {
-    host: OTHER, connection: null, backends: [], update: { version: 2, ready: null },
-  });
+  assert.deepEqual(initialView(scripts.get(APP)), app);
+  assert.deepEqual(initialView(scripts.get(OTHER)), signed);
   const registered = scripts.get(APP);
   assert.equal(registered.runAt, "document_start");
   assert.equal(registered.allFrames, true);
   assert.deepEqual(plain(registered.js[1]), { file: "page.js" });
 
   // Only round-trip times changed: no new registration.
-  native().receive({
-    type: "states",
-    states: { [APP]: { ...connected, rttMs: 25 }, [BACKEND]: connected },
-    backends: { [APP]: [{ host: BACKEND, name: "Notes" }] },
-    updates: { [OTHER]: { version: 2 } },
-  });
+  const faster = {
+    ...app,
+    connection: { ...connected, rttMs: 25 },
+    backends: [{ ...backend, connection: { ...connected, rttMs: 10 } }],
+  };
+  native().receive({ type: "views", views: { [APP]: faster, [OTHER]: signed } });
   await settle();
   assert.equal(scripts.get(APP), registered);
 
   // An app gone from the list loses its registration.
-  native().receive({ type: "states", states: { [APP]: connected }, backends: {}, updates: {} });
+  native().receive({ type: "views", views: { [APP]: { ...app, backends: [] } } });
   await settle();
   assert.deepEqual([...scripts.keys()], [APP]);
   assert.deepEqual(initialView(scripts.get(APP)).backends, []);
@@ -343,15 +336,20 @@ test("window.kith: each app gets a registration with its view", async () => {
 test("pages: open ones hear changes; backend hosts are turned away", async () => {
   const { listeners, native } = load();
   const connected = { state: "connected", path: "direct", rttMs: 20, generation: 1 };
-  native().receive({ type: "states", states: { [APP]: connected }, backends: {}, updates: {} });
+  const view = (connection) => ({ host: APP, connection, backends: [], update: null });
+  native().receive({ type: "views", views: { [APP]: view(connected) } });
   await settle();
 
   const page = fakePort("kith-connection", { url: http(APP, "/page") });
   listeners.connect(page);
   assert.equal(page.sent[0].type, "view");
   assert.equal(page.sent[0].view.connection.state, "connected");
-  native().receive({ type: "states", states: { [APP]: { ...connected, state: "unreachable" } }, backends: {}, updates: {} });
+  native().receive({ type: "views", views: { [APP]: view({ ...connected, state: "unreachable" }) } });
   assert.equal(page.sent.at(-1).view.connection.state, "unreachable");
+  // The same view again: nothing new for the page.
+  const heard = page.sent.length;
+  native().receive({ type: "views", views: { [APP]: view({ ...connected, state: "unreachable" }) } });
+  assert.equal(page.sent.length, heard);
 
   const backend = fakePort("kith-connection", { url: http(BACKEND) });
   listeners.connect(backend);

@@ -50,6 +50,9 @@ import org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebRequestError
 import uniffi.tunnel_ffi.ConnectionState
+import uniffi.tunnel_ffi.Navigation
+import uniffi.tunnel_ffi.frameAllowed
+import uniffi.tunnel_ffi.navigation
 
 /**
  * One app's window: a GeckoSession on the app's start URL (the cached
@@ -200,7 +203,7 @@ class AppActivity : ComponentActivity() {
 
                 override fun onCrash(session: GeckoSession) = contentGone("crashed")
             }
-            navigationDelegate = Navigation()
+            navigationDelegate = Navigator()
             promptDelegate = prompts
             open(Engine.runtime(this@AppActivity))
         }
@@ -400,14 +403,14 @@ class AppActivity : ComponentActivity() {
      * generated one) and theme colour. Only when one of them changed.
      */
     private fun updateTask(app: SavedApp) {
-        val color = app.manifest?.themeColor
-        val shown = listOf(app.label, app.manifest?.icon?.file, app.manifest?.maskable?.file, color)
+        val color = app.manifest?.themeColor?.toInt()
+        val shown = listOf(app.label, app.iconPath, app.maskablePath, color)
         if (shown == taskShown) return
         taskShown = shown
         taskJob?.cancel()
         taskJob = lifecycleScope.launch {
             val size = getSystemService(ActivityManager::class.java).launcherLargeIconSize
-            val icon = withContext(Dispatchers.IO) { AppIcons.manifestBitmap(this@AppActivity, app, size) }
+            val icon = withContext(Dispatchers.IO) { AppIcons.manifestBitmap(app, size) }
             val bitmap = icon ?: AppIcons.generated(app.label, app.endpointId, size, adaptive = false)
             setTaskDescription(taskDescription(app.label, bitmap, color))
             Log.i(TAG, "TASK_DESCRIPTION host=$host label=${app.label} icon=${if (icon != null) "manifest" else "generated"}")
@@ -450,17 +453,12 @@ class AppActivity : ComponentActivity() {
     }
 
     /**
-     * Gecko processed the manifest of a page in this window. Only this
-     * app's own manifest counts (its start_url on this origin).
+     * Gecko processed the manifest of a page in this window: the tunnel
+     * fetches the app's manifest itself when this changes.
      */
     private fun manifestSeen(json: JSONObject) {
         if (DebugHooks.VERBOSE_LOGS) Log.i(TAG, "GECKO_MANIFEST host=$host ${json.toString().take(1500)}")
-        val manifest = AppManifest.fromGecko(json, host)
-        if (manifest == null) {
-            Log.w(TAG, "MANIFEST_IGNORED host=$host start_url=${json.optString("start_url").take(200)}")
-            return
-        }
-        Kith.manifestSeen(host, manifest)
+        Kith.manifestSeen(host, json.toString())
     }
 
     /**
@@ -521,8 +519,7 @@ class AppActivity : ComponentActivity() {
         }
     }
 
-    private fun isSameOrigin(uri: Uri) =
-        uri.scheme == "https" && uri.host == host && (uri.port == -1 || uri.port == 443)
+    private fun isSameOrigin(uri: Uri) = navigation(host, uri.toString()) is Navigation.Same
 
     private fun back() {
         Log.i(TAG, "BAR_ACTION host=$host action=back")
@@ -559,7 +556,7 @@ class AppActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private inner class Navigation : GeckoSession.NavigationDelegate {
+    private inner class Navigator : GeckoSession.NavigationDelegate {
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
             this@AppActivity.canGoBack = canGoBack
         }
@@ -580,35 +577,34 @@ class AppActivity : ComponentActivity() {
         }
 
         /**
-         * Frames: never another app's pages. Its server would take this
-         * window's requests for this phone's own (and the extension refuses
-         * them anyway). Other sites' frames are the page's business.
+         * Frames: never another app's pages ([frameAllowed]). Its server
+         * would take this window's requests for this phone's own (and the
+         * tunnel refuses them anyway). Other sites' frames are the page's
+         * business.
          */
         override fun onSubframeLoadRequest(session: GeckoSession, request: LoadRequest): GeckoResult<AllowOrDeny> {
-            val other = Uri.parse(request.uri).host?.lowercase()?.removeSuffix(".")
-            if (other != null && other.endsWith(".alt") && other != host) {
-                Log.w(TAG, "SUBFRAME_BLOCKED host=$host frame=$other")
+            if (!frameAllowed(host, request.uri)) {
+                Log.w(TAG, "SUBFRAME_BLOCKED host=$host frame=${Uri.parse(request.uri).host}")
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
             }
             return GeckoResult.fromValue(AllowOrDeny.ALLOW)
         }
 
-        /** Top-level loads only (frames have their own callback). */
+        /** Top-level loads only (frames have their own callback); [navigation] has the rules. */
         override fun onLoadRequest(session: GeckoSession, request: LoadRequest): GeckoResult<AllowOrDeny> {
-            val uri = Uri.parse(request.uri)
-            val sameOrigin = isSameOrigin(uri)
+            val to = navigation(host, request.uri)
             return when {
-                sameOrigin && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW -> {
+                to is Navigation.Same && request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW -> {
                     // One window per app: open it here.
                     session.loadUri(request.uri)
                     AllowOrDeny.DENY
                 }
-                sameOrigin || uri.scheme in setOf("about", "data", "blob") -> {
-                    if (sameOrigin) leavesRefused = false
+                to is Navigation.Same || to is Navigation.Inline -> {
+                    if (to is Navigation.Same) leavesRefused = false
                     AllowOrDeny.ALLOW
                 }
                 else -> {
-                    leaveOrAsk(uri, request.hasUserGesture)
+                    leaveOrAsk(Uri.parse(request.uri), to, request.hasUserGesture)
                     AllowOrDeny.DENY
                 }
             }.let { GeckoResult.fromValue(it) }
@@ -621,11 +617,11 @@ class AppActivity : ComponentActivity() {
      * other apps' windows and Kith's own add and update sheets with no one
      * asking for it, so the user is asked first, one at a time.
      */
-    private fun leaveOrAsk(uri: Uri, tapped: Boolean) {
+    private fun leaveOrAsk(uri: Uri, to: Navigation, tapped: Boolean) {
         when {
             tapped -> leave(uri)
             leaveAsk != null || leavesRefused -> Log.w(TAG, "LEAVE_DROPPED no tap")
-            Leave.of(uri.scheme, uri.host) !is Leave.Drop -> {
+            to !is Navigation.Drop -> {
                 Log.i(TAG, "LEAVE_ASK no tap")
                 leaveAsk = uri
             }
@@ -633,13 +629,15 @@ class AppActivity : ComponentActivity() {
     }
 
     /** Where [uri] goes, for [LeaveDialog]. */
-    private fun leaveTarget(uri: Uri): String = Leave.of(uri.scheme, uri.host).target { Kith.find(it)?.label }
+    private fun leaveTarget(uri: Uri): String = navigation(host, uri.toString()).target { Kith.find(it)?.label }
 
-    /** A link off the app's origin ([Leave.of] has the rules). */
+    /** A link off the app's origin ([navigation] has the rules). */
     private fun leave(uri: Uri) {
-        when (val leave = Leave.of(uri.scheme, uri.host)) {
-            is Leave.Drop -> Log.w(TAG, "LEAVE_BLOCKED ${leave.why}: ${forLog(uri)}")
-            is Leave.App -> {
+        when (val leave = navigation(host, uri.toString())) {
+            // Not a leave after all: nothing to do here.
+            Navigation.Same, Navigation.Inline -> Log.w(TAG, "LEAVE_BLOCKED not a leave: ${forLog(uri)}")
+            is Navigation.Drop -> Log.w(TAG, "LEAVE_BLOCKED ${leave.why}: ${forLog(uri)}")
+            is Navigation.App -> {
                 val app = Kith.find(leave.host)
                 if (app != null) {
                     open(this, app)
@@ -653,7 +651,7 @@ class AppActivity : ComponentActivity() {
                     )
                 }
             }
-            is Leave.Out -> {
+            is Navigation.Out -> {
                 // Where people go is their business: the whole URL in debug builds only.
                 Log.i(TAG, "LEAVE_ORIGIN scheme=${leave.scheme} ${forLog(uri)}")
                 try {

@@ -54,13 +54,13 @@ object KithAddBackend : AddBackend {
         Kith.signed.value[host]?.source ?: Kith.find(host)?.let { saved ->
             runCatching { inspectLink(saved.link).source }.getOrNull()
         }
-    override fun defaultName(endpointId: String) = Kith.defaultName(endpointId)
+    override fun defaultName(endpointId: String) = uniffi.tunnel_ffi.defaultName(endpointId)
     override fun describe(e: Throwable) = Kith.describe(e)
     override suspend fun probe(link: String) = Kith.probe(link)
     override suspend fun installedVersion(host: String) = Kith.signedApp(host)?.version
     override suspend fun updateFrom(host: String, link: String) = Kith.updateFrom(host, link)
-    override suspend fun addBundle(path: String, info: LinkInfo, name: String?) = Kith.addBundle(path, info, name)
-    override suspend fun add(link: String, info: LinkInfo, name: String?) = Kith.add(link, info, name)
+    override suspend fun addBundle(path: String, info: LinkInfo, name: String?) = Kith.addBundle(path, name)
+    override suspend fun add(link: String, info: LinkInfo, name: String?) = Kith.add(link, name)
 }
 
 /**

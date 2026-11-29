@@ -113,11 +113,12 @@ class TestBrowserActivity : Activity() {
         return hosts
     }
 
-    /** Adds [link] as an unsaved backend of [appHost]; its host, or null if that failed. */
+    /**
+     * Adds [link] as an unsaved backend of [appHost] (its pages see it on
+     * `kith.backends` all the same); its host, or null if that failed.
+     */
     private suspend fun addUnsavedBackend(appHost: String, link: String): String? = try {
-        val host = Kith.tunnel().addBackend(appHost, link)
-        Kith.addUnsavedBackend(appHost, host)
-        host
+        Kith.tunnel().addBackend(appHost, link)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

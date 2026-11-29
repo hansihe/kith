@@ -211,7 +211,7 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 | [`crates/kith-proto`](crates/kith-proto) | Wire format of paired mode, invite tokens, `kith://add` links, phone-side pairing, signed manifests. |
 | [`crates/kith-server`](crates/kith-server) | Server SDK: allowed phones and invites, axum integration, `proxy_to_tcp`, QR codes. |
 | [`crates/tunnel-core`](crates/tunnel-core) | Phone side: the SOCKS5 proxy, the iroh connector with per-server connection state, and the signed apps' store, updates and file server. |
-| [`crates/tunnel-ffi`](crates/tunnel-ffi) | uniffi bindings of the tunnel for the app. |
+| [`crates/tunnel-ffi`](crates/tunnel-ffi) | The apps' native core, as uniffi bindings: the tunnel; the app list with its manifests and icons; what pages see as `window.kith`; where an app window may go. |
 | [`crates/tunnel-cli`](crates/tunnel-cli) | The `kith` binary: `kith serve`, `kith socks`, and `kith sign` and `kith bundle` for signed apps. |
 | [`crates/testapp`](crates/testapp) | The test app the e2e checks load. |
 | [`crates/uniffi-bindgen`](crates/uniffi-bindgen) | uniffi-bindgen built from the workspace, so versions match. |

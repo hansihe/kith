@@ -186,11 +186,14 @@ Rules, since the manifest comes from the server:
 - **Change an icon's URL when you change the icon.** Kith keeps the
   downloaded file as long as the URL stays the same.
 - Kith's own fetch sends no cookies, follows at most three redirects on your
-  origin, and reads at most 512 KB of HTML and 256 KB of manifest. A manifest
-  behind a login only arrives through Gecko (when a logged-in page loads);
-  its icons then can't be downloaded.
-- Gecko doesn't pass `display_override` on; Kith reads it with its own
-  fetch, so a change to it alone shows after Kith restarts.
+  origin, and reads at most 512 KB of HTML, 256 KB of manifest and 1 MB per
+  icon. A manifest behind a login only arrives through Gecko (when a
+  logged-in page loads), without `display_override`; its icons then can't be
+  downloaded.
+- Kith fetches the manifest again when a page's manifest (as Gecko
+  processed it) changes, and once per app each time Kith starts. Gecko
+  drops `display_override`, so a change to it alone shows after Kith
+  restarts.
 
 ## Other servers: backends
 

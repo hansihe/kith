@@ -54,7 +54,7 @@ class HomeModelTest {
     @Test
     fun aNewAppIsConfirmedUnderItsDefaultName() {
         model.submit(Sample.INVITE_LINK)
-        assertEquals(defaultName(Sample.IROH_ID), confirm.name)
+        assertEquals(Sample.defaultName(Sample.IROH_ID), confirm.name)
         assertFalse(confirm.saved)
         // An invite pairs when adding: nothing to ask the server first.
         assertTrue(kith.probed.isEmpty())

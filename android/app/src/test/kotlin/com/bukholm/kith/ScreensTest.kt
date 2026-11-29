@@ -92,9 +92,12 @@ class ScreensTest {
     @Test
     fun theListSaysHowEachAppIs() {
         val apps = listOf(
-            Sample.irohApp("Notes").copy(lastSeen = now - 5 * minute),
+            Sample.irohApp("Notes").copy(lastSeenMs = now - 5 * minute),
             Sample.signedApp("Recipes"),
-            Sample.irohApp("Photos").copy(host = "x${Sample.IROH_ID.drop(1)}.alt", lastSeen = now - 3 * 24 * 60 * minute),
+            Sample.app(
+                host = "x${Sample.IROH_ID.drop(1)}.alt", link = "kith://add?ticket=t", name = "Photos", added = 1,
+                lastSeen = now - 3 * 24 * 60 * minute,
+            ),
         )
         Kith.showForTests(
             apps,

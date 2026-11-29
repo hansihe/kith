@@ -29,7 +29,7 @@ import java.util.Date
 
 /**
  * [server]: what the tunnel reports (null before it runs); [saved]: the
- * list's last seen time ([SavedApp.lastSeen]).
+ * list's last seen time ([SavedApp.lastSeenMs]).
  */
 data class AppConnection(val server: ServerState?, val saved: Long?) {
     val state: ConnectionState? get() = server?.connection
@@ -99,7 +99,7 @@ data class AppConnection(val server: ServerState?, val saved: Long?) {
 @Composable
 fun rememberConnection(app: SavedApp): AppConnection {
     val states by Kith.states.collectAsStateWithLifecycle()
-    return AppConnection(states[app.host], app.lastSeen)
+    return AppConnection(states[app.host], app.lastSeenMs)
 }
 
 /**

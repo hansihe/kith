@@ -111,7 +111,7 @@ def make_flow(out, dev, ui, backend, step, timings):
     def ensure_added():
         """Both apps on the list, as connected_checks leaves them, when it
         didn't run."""
-        saved = {a["host"] for a in json.loads(dev.adb("shell", "run-as", PACKAGE, "cat", "files/apps.json",
+        saved = {a["host"] for a in json.loads(dev.adb("shell", "run-as", PACKAGE, "cat", "no_backup/apps.json",
                                                          check=False) or '{"apps": []}')["apps"]}
         for link, host in ((other_link, other_host), (app_link, app_host)):
             if host not in saved:
@@ -278,7 +278,7 @@ def make_flow(out, dev, ui, backend, step, timings):
         restore_network(dev)
         dev.adb("shell", "am", "force-stop", PACKAGE)
         addrs = dev.adb("shell", "run-as", PACKAGE, "cat", "no_backup/direct-addrs", check=False)
-        saved = json.loads(dev.adb("shell", "run-as", PACKAGE, "cat", "files/apps.json"))["apps"]
+        saved = json.loads(dev.adb("shell", "run-as", PACKAGE, "cat", "no_backup/apps.json"))["apps"]
         seen = {"app" if a["host"] == app_host else "other": a.get("lastSeen") for a in saved}
         open_from_list(app_host)
         m = dev.wait_for_log(rf"remote={short_id(app_host)}\S* connect_ms=(\d+) path=(\w+)", 30)
