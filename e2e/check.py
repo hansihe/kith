@@ -14,6 +14,8 @@ bare tickets.
   device --ui        test_ui.py: the app's own screens.
   device --network   test_network.py: connection status under network
                      trouble.
+  macos              test_macos.py: the check page in a Debug Kith.app's
+                     app windows (WebKit), the agent hosting the tunnel.
 
 Run through the flake so every tool is pinned (or e2e/run.sh in the dev
 shell, with kith from cargo's build):
@@ -35,12 +37,12 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).resolve().parent
-MODULES = {"desktop": "test_desktop.py", "device": "test_device.py",
+MODULES = {"desktop": "test_desktop.py", "device": "test_device.py", "macos": "test_macos.py",
            "--ui": "test_ui.py", "--network": "test_network.py"}
 
 
 def main(argv):
-    if not argv or argv[0] not in ("desktop", "device"):
+    if not argv or argv[0] not in ("desktop", "device", "macos"):
         print(__doc__, file=sys.stderr)
         return 2
     # Steps print as they happen, also into a log file.

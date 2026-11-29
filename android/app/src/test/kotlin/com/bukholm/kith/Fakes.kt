@@ -18,21 +18,38 @@ object Sample {
     const val INVITE_LINK = "kith://add?ticket=t&invite=i"
     const val SOURCE = "https://example.com/notes/"
 
-    fun irohInfo(invite: Boolean = true) =
-        LinkInfo(host = IROH, endpointId = IROH_ID, hasInvite = invite, savedLink = "kith://add?ticket=t", signed = false, source = null)
+    fun irohInfo(invite: Boolean = true) = LinkInfo(
+        host = IROH, endpointId = IROH_ID, fingerprint = fingerprint(IROH_ID), defaultName = defaultName(IROH_ID),
+        hasInvite = invite, savedLink = "kith://add?ticket=t", signed = false, source = null,
+    )
 
     fun signedInfo(source: String? = SOURCE) = LinkInfo(
-        host = SIGNED, endpointId = SIGNED_ID, hasInvite = false, savedLink = "kith://add?app=$SIGNED_ID",
-        signed = true, source = source,
+        host = SIGNED, endpointId = SIGNED_ID, fingerprint = fingerprint(SIGNED_ID), defaultName = defaultName(SIGNED_ID),
+        hasInvite = false, savedLink = "kith://add?app=$SIGNED_ID", signed = true, source = source,
     )
 
-    fun irohApp(name: String = "Notes") =
-        SavedApp(host = IROH, link = "kith://add?ticket=t", name = name, added = 1, named = true)
+    fun irohApp(name: String = "Notes") = app(host = IROH, link = "kith://add?ticket=t", name = name, added = 1)
 
-    fun signedApp(name: String = "Recipes") = SavedApp(
-        host = SIGNED, link = "kith://add?app=$SIGNED_ID&src=https%3A%2F%2Fexample.com%2Fnotes%2F",
-        name = name, added = 2, named = true,
+    fun signedApp(name: String = "Recipes") = app(
+        host = SIGNED, link = "kith://add?app=$SIGNED_ID&src=https%3A%2F%2Fexample.com%2Fnotes%2F", name = name, added = 2,
     )
+
+    /** As the tunnel's list has it (without a manifest), as far as tests look. */
+    fun app(host: String, link: String, name: String, added: Long, named: Boolean = true, lastSeen: Long? = null): SavedApp {
+        val endpointId = host.removeSuffix(".alt")
+        val signed = link.startsWith("kith://add?app=")
+        return SavedApp(
+            host = host, link = link, name = name, named = named, addedMs = added, lastSeenMs = lastSeen,
+            endpointId = endpointId, fingerprint = fingerprint(endpointId), signed = signed,
+            local = signed && "&src=" !in link, label = name, shortLabel = name, display = Display.BROWSER,
+            barShown = true, startUrl = "https://$host/",
+        )
+    }
+
+    /** The tunnel's (tests don't load it). */
+    fun fingerprint(endpointId: String) = endpointId.take(8).chunked(4).joinToString("-")
+
+    fun defaultName(endpointId: String) = "App ${fingerprint(endpointId)}"
 }
 
 /**
@@ -56,7 +73,7 @@ class FakeAddBackend(
     override fun copyBundle(context: Context, uri: Uri): File = error("no bundles here")
     override fun find(host: String) = apps.find { it.host == host }
     override fun signedSource(host: String) = sources[host]
-    override fun defaultName(endpointId: String) = com.bukholm.kith.defaultName(endpointId)
+    override fun defaultName(endpointId: String) = Sample.defaultName(endpointId)
     override fun describe(e: Throwable) = "Failed: ${e.message}"
 
     override suspend fun probe(link: String): ProbeResult {
@@ -77,7 +94,7 @@ class FakeAddBackend(
     override suspend fun add(link: String, info: LinkInfo, name: String?): SavedApp {
         added += Triple(link, info, name)
         addAnswer.await()
-        return SavedApp(host = info.host, link = info.savedLink, name = name ?: defaultName(info.endpointId), added = 3)
+        return Sample.app(host = info.host, link = info.savedLink, name = name ?: defaultName(info.endpointId), added = 3)
             .also { apps += it }
     }
 }

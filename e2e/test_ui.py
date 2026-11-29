@@ -75,7 +75,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
     state = {}
 
     def store():
-        text = dev.adb("shell", "run-as", PACKAGE, "cat", "files/apps.json", check=False)
+        text = dev.adb("shell", "run-as", PACKAGE, "cat", "no_backup/apps.json", check=False)
         try:
             return json.loads(text)["apps"]
         except (ValueError, KeyError):
@@ -527,7 +527,7 @@ def make_flow(args, out, dev, ui, backend, step, info):
 
     def icon_dir(host):
         """`ls` of the app's icon directory (an error once it's gone)."""
-        return dev.adb("shell", f"run-as {PACKAGE} ls files/icons/{host} 2>&1", check=False)
+        return dev.adb("shell", f"run-as {PACKAGE} ls no_backup/icons/{host} 2>&1", check=False)
 
     def open_from_list(host):
         """Opens `host` from the list: back to its window if it's alive."""

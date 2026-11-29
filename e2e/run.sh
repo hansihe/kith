@@ -7,12 +7,13 @@
 #
 #   nix develop -c e2e/run.sh desktop
 #   nix develop -c e2e/run.sh device --ui
+#   nix develop -c e2e/run.sh macos      # builds macos/ with Xcode first
 #
 # The arguments are check.py's: the mode, then its options.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-mode=${1:?usage: e2e/run.sh desktop|device [check.py options]}
+mode=${1:?usage: e2e/run.sh desktop|device|macos [check.py options]}
 shift
 
 cargo build --release --locked --manifest-path "$root/Cargo.toml" -p tunnel-cli -p testapp

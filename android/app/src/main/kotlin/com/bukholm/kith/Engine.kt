@@ -9,16 +9,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
-import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
-import uniffi.tunnel_ffi.ConnectionPath
-import uniffi.tunnel_ffi.ConnectionState
-import uniffi.tunnel_ffi.ServerState
-import uniffi.tunnel_ffi.SignedAppInfo
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -45,10 +40,10 @@ class ProxyConfig(val port: Int, val password: String, val caDer: ByteArray)
  * [configure] sets the config (the tunnel's proxy and CA) and sends it at
  * once if the extension is connected, else as soon as it says `ready`.
  * Every window shares this, so a change made from one (adding or removing
- * an app) reaches all of them through [setStates], which passes on
- * every host's connection state and every app's backends, which the
- * extension shows the app's pages as `window.kith` (web/kith.d.ts); a
- * page's `kith.addBackend` comes back to [Kith.backendRequested].
+ * an app) reaches all of them through [setViews]: each app's view, built
+ * by the tunnel, which the extension shows the app's pages as
+ * `window.kith` (web/kith.d.ts). A page's `kith.addBackend` comes back to
+ * [Kith.backendRequested].
  *
  * Main thread only (GeckoView calls the delegates there).
  */
@@ -56,7 +51,7 @@ object Engine {
     private var runtime: GeckoRuntime? = null
     private var port: WebExtension.Port? = null
     private var current: JSONObject? = null
-    private var states: JSONObject? = null
+    private var views: JSONObject? = null
     private var nextId = 1
 
     /** What the extension last confirmed it applied. */
@@ -120,51 +115,21 @@ object Engine {
     }
 
     /**
-     * Every host's connection state (apps' own servers and backends), and
-     * every app's backends (an empty list for none), by app host, for the
-     * pages' `window.kith`. The full maps each time: hosts that are
-     * missing are gone.
+     * Every app's view for its pages' `window.kith`, as the tunnel builds
+     * them ([uniffi.tunnel_ffi.Tunnel.pageViews]: JSON, by app host). All of
+     * them each time: apps that are missing are gone.
      */
-    fun setStates(
-        states: Map<String, ServerState>,
-        backends: Map<String, List<SavedBackend>>,
-        signed: Map<String, SignedAppInfo> = emptyMap(),
-    ) {
-        val json = JSONObject()
-        for ((host, state) in states) json.put(host, pageState(state))
-        val lists = JSONObject()
-        // Every app, also without backends: the extension gives the pages
-        // of each app listed here or in [states] their window.kith (a
-        // signed app has no state of its own).
-        for ((app, list) in backends) {
-            lists.put(
-                app,
-                JSONArray(
-                    list.map {
-                        JSONObject().put("host", it.host).put("name", it.name ?: JSONObject.NULL)
-                    },
-                ),
-            )
-        }
-        // Signed apps' versions, for window.kith.update.
-        val updates = JSONObject()
-        for ((app, info) in signed) {
-            updates.put(
-                app,
-                JSONObject()
-                    .put("version", info.version.toLong())
-                    .put("ready", info.stagedVersion?.toLong() ?: JSONObject.NULL),
-            )
-        }
-        this.states = JSONObject().put("type", "states").put("states", json).put("backends", lists)
-            .put("updates", updates)
-        port?.let { port -> this.states?.let { port.postMessage(it) } }
+    fun setViews(views: String) {
+        val message = JSONObject().put("type", "views").put("views", JSONObject(views))
+        if (message.toString() == this.views?.toString()) return
+        this.views = message
+        port?.postMessage(message)
     }
 
     /**
      * Answers a page's `kith.addBackend` ([Kith.backendRequested]):
      * [result] is "added" (with the backend's [host]), "cancelled" or
-     * "error" (with [error]). Call after [setStates] has the new backend.
+     * "error" (with [error]). Call after [setViews] has the new backend.
      */
     fun backendResult(requestId: Long, result: String, host: String? = null, error: String? = null) {
         val msg = JSONObject()
@@ -183,7 +148,7 @@ object Engine {
 
     private fun send(port: WebExtension.Port) {
         current?.let { port.postMessage(it) }
-        states?.let { port.postMessage(it) }
+        views?.let { port.postMessage(it) }
     }
 
     private object Messages : WebExtension.MessageDelegate {
@@ -251,31 +216,6 @@ object Engine {
         // The tunnel's local CA, which Gecko must trust before any .alt load.
         .put("ca", Base64.encodeToString(proxy.caDer, Base64.NO_WRAP))
         .put("prefs", JSONObject(prefs()))
-}
-
-/** What `window.kith.connection` says for [state] (see web/kith.d.ts). */
-private fun pageState(state: ServerState): JSONObject {
-    val connection = state.connection
-    val json = JSONObject()
-        .put(
-            "state",
-            when (connection) {
-                // No connection open, none failing: the next request dials.
-                ConnectionState.Idle -> "idle"
-                ConnectionState.Connecting -> "connecting"
-                is ConnectionState.Connected -> "connected"
-                is ConnectionState.Unreachable -> "unreachable"
-                is ConnectionState.NotPaired -> "not-paired"
-            },
-        )
-        .put("generation", state.generation.toLong())
-    if (connection is ConnectionState.Connected) {
-        json.put("path", if (connection.path == ConnectionPath.DIRECT) "direct" else "relay")
-        json.put("rttMs", connection.rttMs.toLong())
-    } else {
-        json.put("path", JSONObject.NULL).put("rttMs", JSONObject.NULL)
-    }
-    return json
 }
 
 /** Awaits a [GeckoResult] from a coroutine. */

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <title>add a backend</title>
+  <style>
+    html, body { margin: 0; height: 100%; font: 22px system-ui, sans-serif; }
+    body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.5em; }
+    button { font: inherit; padding: 0.4em 1.2em; }
+  </style>
+</head>
+<body>
+  <h1>Add a backend</h1>
+  <button id="ask">Ask</button>
+  <p id="status">asked 0</p>
+  <script>
+    // Each click asks Kith to add the server behind ?link= as a backend
+    // (kith.addBackend), twice at once: the second must be refused while
+    // the first waits for the user. What each click got goes to
+    // /reports/addbackend, and the page says "answered <n>".
+    const link = new URLSearchParams(location.search).get("link");
+    const status = document.getElementById("status");
+    let changes = 0;
+    window.kith?.addEventListener("backendschange", () => changes++);
+    let n = 0;
+    const describe = (b) => b && { id: b.id, url: b.url, name: b.name, state: b.connection.state,
+                                   listed: window.kith.backends.includes(b) };
+    async function settle(promise) {
+      try {
+        return { value: describe(await promise) };
+      } catch (e) {
+        return { error: String(e?.message ?? e) };
+      }
+    }
+    document.getElementById("ask").addEventListener("click", async () => {
+      const click = ++n;
+      status.textContent = `asked ${click}`;
+      if (!window.kith) {
+        status.textContent = `answered ${click}`;
+        return;
+      }
+      const first = window.kith.addBackend(link);
+      const second = settle(window.kith.addBackend(link));
+      const answer = { click, first: await settle(first), second: await second, backendschange: changes,
+                       backends: window.kith.backends.map((b) => b.id) };
+      await fetch("/reports/addbackend", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(answer),
+      }).catch(() => {});
+      status.textContent = `answered ${click}`;
+    });
+  </script>
+</body>
+</html>

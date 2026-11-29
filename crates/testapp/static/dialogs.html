@@ -88,14 +88,17 @@
       await report("confirm", confirm("Keep going?"));
       await report("prompt", prompt("What's your name?", "nobody"));
 
-      for (const id of ["select", "date", "month", "week", "time", "datetime"]) {
-        show(id);
-        await once(id, "change");
-        await report(id, el(id).value);
+      // The Mac app has WebKit's own pickers: ?pickers=0 skips them.
+      if (params.get("pickers") !== "0") {
+        for (const id of ["select", "date", "month", "week", "time", "datetime"]) {
+          show(id);
+          await once(id, "change");
+          await report(id, el(id).value);
+        }
+        show("multi");
+        await once("multi", "change");
+        await report("multi", Array.from(el("multi").selectedOptions, (o) => o.value));
       }
-      show("multi");
-      await once("multi", "change");
-      await report("multi", Array.from(el("multi").selectedOptions, (o) => o.value));
 
       show("file-cancel");
       await once("file-input-cancel", "cancel");

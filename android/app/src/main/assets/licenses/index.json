@@ -1277,11 +1277,31 @@
      ]
     },
     {
+     "name": "bytemuck",
+     "version": "1.25.2",
+     "license": "Zlib OR Apache-2.0 OR MIT",
+     "url": "https://github.com/Lokathor/bytemuck",
+     "source": "https://crates.io/crates/bytemuck/1.25.2",
+     "texts": [
+      "MIT-bytemuck"
+     ]
+    },
+    {
      "name": "byteorder",
      "version": "1.5.0",
      "license": "Unlicense OR MIT",
      "url": "https://github.com/BurntSushi/byteorder",
      "source": "https://crates.io/crates/byteorder/1.5.0",
+     "texts": [
+      "MIT-byteorder"
+     ]
+    },
+    {
+     "name": "byteorder-lite",
+     "version": "0.1.0",
+     "license": "Unlicense OR MIT",
+     "url": "https://github.com/image-rs/byteorder-lite",
+     "source": "https://crates.io/crates/byteorder-lite/0.1.0",
      "texts": [
       "MIT-byteorder"
      ]
@@ -1395,6 +1415,16 @@
      "source": "https://crates.io/crates/cobs/0.3.0",
      "texts": [
       "MIT-cobs"
+     ]
+    },
+    {
+     "name": "color_quant",
+     "version": "1.1.0",
+     "license": "MIT",
+     "url": "https://github.com/image-rs/color_quant.git",
+     "source": "https://crates.io/crates/color_quant/1.1.0",
+     "texts": [
+      "MIT-color_quant"
      ]
     },
     {
@@ -1658,6 +1688,16 @@
      ]
     },
     {
+     "name": "fdeflate",
+     "version": "0.3.7",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/fdeflate",
+     "source": "https://crates.io/crates/fdeflate/0.3.7",
+     "texts": [
+      "MIT-fdeflate"
+     ]
+    },
+    {
      "name": "flate2",
      "version": "1.1.11",
      "license": "MIT OR Apache-2.0",
@@ -1836,6 +1876,16 @@
      "source": "https://crates.io/crates/ghash/0.5.1",
      "texts": [
       "MIT-ghash"
+     ]
+    },
+    {
+     "name": "gif",
+     "version": "0.14.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/image-gif",
+     "source": "https://crates.io/crates/gif/0.14.2",
+     "texts": [
+      "MIT-gif"
      ]
     },
     {
@@ -2096,6 +2146,26 @@
      "source": "https://crates.io/crates/igd-next/0.17.1",
      "texts": [
       "MIT-igd-next"
+     ]
+    },
+    {
+     "name": "image",
+     "version": "0.25.10",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/image",
+     "source": "https://crates.io/crates/image/0.25.10",
+     "texts": [
+      "MIT-fdeflate"
+     ]
+    },
+    {
+     "name": "image-webp",
+     "version": "0.2.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/image-webp",
+     "source": "https://crates.io/crates/image-webp/0.2.4",
+     "texts": [
+      "MIT-fdeflate"
      ]
     },
     {
@@ -2363,6 +2433,16 @@
     },
     {
      "name": "miniz_oxide",
+     "version": "0.8.9",
+     "license": "MIT OR Zlib OR Apache-2.0",
+     "url": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
+     "source": "https://crates.io/crates/miniz_oxide/0.8.9",
+     "texts": [
+      "MIT-miniz_oxide"
+     ]
+    },
+    {
+     "name": "miniz_oxide",
      "version": "0.9.1",
      "license": "MIT OR Zlib OR Apache-2.0",
      "url": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
@@ -2379,6 +2459,16 @@
      "source": "https://crates.io/crates/mio/1.2.4",
      "texts": [
       "MIT-mio"
+     ]
+    },
+    {
+     "name": "moxcms",
+     "version": "0.8.1",
+     "license": "BSD-3-Clause OR Apache-2.0",
+     "url": "https://github.com/awxkee/moxcms.git",
+     "source": "https://crates.io/crates/moxcms/0.8.1",
+     "texts": [
+      "Apache-2.0-moxcms"
      ]
     },
     {
@@ -2572,6 +2662,16 @@
      ]
     },
     {
+     "name": "num-traits",
+     "version": "0.2.19",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/rust-num/num-traits",
+     "source": "https://crates.io/crates/num-traits/0.2.19",
+     "texts": [
+      "MIT-bitflags"
+     ]
+    },
+    {
      "name": "num_enum",
      "version": "0.7.6",
      "license": "BSD-3-Clause OR MIT OR Apache-2.0",
@@ -2683,6 +2783,16 @@
      ]
     },
     {
+     "name": "png",
+     "version": "0.18.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/image-png",
+     "source": "https://crates.io/crates/png/0.18.1",
+     "texts": [
+      "MIT-png"
+     ]
+    },
+    {
      "name": "polyval",
      "version": "0.6.2",
      "license": "Apache-2.0 OR MIT",
@@ -2740,6 +2850,26 @@
      "source": "https://crates.io/crates/powerfmt/0.2.1",
      "texts": [
       "MIT-powerfmt"
+     ]
+    },
+    {
+     "name": "pxfm",
+     "version": "0.1.30",
+     "license": "BSD-3-Clause OR Apache-2.0",
+     "url": "https://github.com/awxkee/pxfm",
+     "source": "https://crates.io/crates/pxfm/0.1.30",
+     "texts": [
+      "Apache-2.0-moxcms"
+     ]
+    },
+    {
+     "name": "quick-error",
+     "version": "2.0.1",
+     "license": "MIT OR Apache-2.0",
+     "url": "http://github.com/tailhook/quick-error",
+     "source": "https://crates.io/crates/quick-error/2.0.1",
+     "texts": [
+      "MIT-quick-error"
      ]
     },
     {
@@ -3064,6 +3194,16 @@
      "source": "https://crates.io/crates/signature/3.0.0",
      "texts": [
       "MIT-ed25519"
+     ]
+    },
+    {
+     "name": "simd-adler32",
+     "version": "0.3.10",
+     "license": "MIT",
+     "url": "https://github.com/mcountryman/simd-adler32",
+     "source": "https://crates.io/crates/simd-adler32/0.3.10",
+     "texts": [
+      "MIT-simd-adler32"
      ]
     },
     {
@@ -3560,6 +3700,16 @@
      ]
     },
     {
+     "name": "weezl",
+     "version": "0.1.12",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/image-rs/weezl",
+     "source": "https://crates.io/crates/weezl/0.1.12",
+     "texts": [
+      "MIT-weezl"
+     ]
+    },
+    {
      "name": "writeable",
      "version": "0.6.4",
      "license": "Unicode-3.0",
@@ -3687,6 +3837,26 @@
      "source": "https://crates.io/crates/zmij/1.0.23",
      "texts": [
       "MIT-adler2"
+     ]
+    },
+    {
+     "name": "zune-core",
+     "version": "0.5.3",
+     "license": "MIT OR Apache-2.0 OR Zlib",
+     "url": "https://github.com/etemesi254/zune-image",
+     "source": "https://crates.io/crates/zune-core/0.5.3",
+     "texts": [
+      "MIT-zune-core"
+     ]
+    },
+    {
+     "name": "zune-jpeg",
+     "version": "0.5.15",
+     "license": "MIT OR Apache-2.0 OR Zlib",
+     "url": "https://github.com/etemesi254/zune-image/tree/dev/crates/zune-jpeg",
+     "source": "https://crates.io/crates/zune-jpeg/0.5.15",
+     "texts": [
+      "MIT-zune-core"
      ]
     }
    ]
@@ -3912,6 +4082,7 @@
  "texts": {
   "Apache-2.0": "Apache-2.0",
   "Apache-2.0-backon": "Apache-2.0",
+  "Apache-2.0-moxcms": "Apache-2.0",
   "BSD-3-Clause": "BSD-3-Clause",
   "BSD-3-Clause-curve25519-dalek": "BSD-3-Clause",
   "BSD-3-Clause-ed25519-dalek": "BSD-3-Clause",
@@ -3935,6 +4106,7 @@
   "MIT-base64ct": "MIT",
   "MIT-bitflags": "MIT",
   "MIT-block-buffer": "MIT",
+  "MIT-bytemuck": "MIT",
   "MIT-byteorder": "MIT",
   "MIT-bytes": "MIT",
   "MIT-cfg-if": "MIT",
@@ -3942,6 +4114,7 @@
   "MIT-cipher": "MIT",
   "MIT-cmov": "MIT",
   "MIT-cobs": "MIT",
+  "MIT-color_quant": "MIT",
   "MIT-combine": "MIT",
   "MIT-const-oid": "MIT",
   "MIT-cordyceps": "MIT",
@@ -3959,6 +4132,7 @@
   "MIT-ed25519": "MIT",
   "MIT-equivalent": "MIT",
   "MIT-errno": "MIT",
+  "MIT-fdeflate": "MIT",
   "MIT-flate2": "MIT",
   "MIT-fnv": "MIT",
   "MIT-form_urlencoded": "MIT",
@@ -3968,6 +4142,7 @@
   "MIT-getrandom": "MIT",
   "MIT-getrandom-2": "MIT",
   "MIT-ghash": "MIT",
+  "MIT-gif": "MIT",
   "MIT-gimli": "MIT",
   "MIT-h2": "MIT",
   "MIT-hash32": "MIT",
@@ -4010,9 +4185,11 @@
   "MIT-opaque-debug": "MIT",
   "MIT-papaya": "MIT",
   "MIT-pem-rfc7468": "MIT",
+  "MIT-png": "MIT",
   "MIT-polyval": "MIT",
   "MIT-postcard": "MIT",
   "MIT-powerfmt": "MIT",
+  "MIT-quick-error": "MIT",
   "MIT-rand": "MIT",
   "MIT-rand_core": "MIT",
   "MIT-rand_pcg": "MIT",
@@ -4025,6 +4202,7 @@
   "MIT-sha2": "MIT",
   "MIT-sharded-slab": "MIT",
   "MIT-signal-hook-registry": "MIT",
+  "MIT-simd-adler32": "MIT",
   "MIT-simple-dns": "MIT",
   "MIT-slab": "MIT",
   "MIT-smallvec": "MIT",
@@ -4047,11 +4225,13 @@
   "MIT-universal-hash": "MIT",
   "MIT-utf8_iter": "MIT",
   "MIT-want": "MIT",
+  "MIT-weezl": "MIT",
   "MIT-xml-rs": "MIT",
   "MIT-xmltree": "MIT",
   "MIT-yasna": "MIT",
   "MIT-zerocopy": "MIT",
   "MIT-zeroize": "MIT",
+  "MIT-zune-core": "MIT",
   "MPL-2.0": "MPL-2.0",
   "MPL-2.0-attohttpc": "MPL-2.0",
   "Unicode-3.0-icu_collections": "Unicode-3.0",

@@ -11,6 +11,10 @@
 //! is a chain of pages for the app window's back, forward and reload.
 //! `/poll` requests `/tick` every 500 ms; the runner reads when each
 //! arrived from `/ticks` (GET, by Host; DELETE clears), to measure stalls.
+//! `/add-backend?link=` asks Kith to add a backend (`kith.addBackend`) on
+//! each click of its button, and reports the answers to
+//! `/reports/addbackend`. `/download?name=` answers bytes as an
+//! attachment (`?type=` instead: of that type, not as an attachment).
 //!
 //! Every page links a web app manifest (`/manifest.webmanifest`), which
 //! the runner can change per Host (`POST /manifest`).
@@ -51,6 +55,7 @@ const IMG_PNG: &[u8] = include_bytes!("../static/img.png");
 const DIALOGS_HTML: &str = include_str!("../static/dialogs.html");
 const STORAGE_HTML: &str = include_str!("../static/storage.html");
 const POLL_HTML: &str = include_str!("../static/poll.html");
+const ADD_BACKEND_HTML: &str = include_str!("../static/add-backend.html");
 const XAPP_JS: &str = include_str!("../static/xapp.js");
 const XAPP_PAGE_HTML: &str = include_str!("../static/xapp-page.html");
 // Plain discs on distinct colours, so a screenshot shows which one is in
@@ -107,6 +112,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/storage", get(|| async { Html(STORAGE_HTML) }))
         .route("/nav", get(nav))
         .route("/poll", get(|| async { Html(POLL_HTML) }))
+        .route("/add-backend", get(|| async { Html(ADD_BACKEND_HTML) }))
         .route("/tick", get(tick))
         .route("/ticks", get(get_ticks).delete(clear_ticks))
         .route("/xapp", get(xapp).post(xapp))
@@ -147,6 +153,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/echo", post(echo).put(echo))
         .route("/upload", post(upload))
+        .route("/download", get(download))
         .route("/ws", get(ws))
         .route("/sse", get(sse))
         .route("/set-cookie", get(set_cookie))
@@ -485,6 +492,46 @@ struct UploadQuery {
 
 /// Summarises a multipart body: text fields verbatim, files as size plus an
 /// FNV-1a hash the page can compute too, and a SHA-256 for the runner.
+#[derive(Deserialize)]
+struct DownloadQuery {
+    name: Option<String>,
+    #[serde(default = "default_download_size")]
+    size: usize,
+    /// The Content-Type, without Content-Disposition: what a browser
+    /// can't show it saves.
+    #[serde(rename = "type")]
+    content_type: Option<String>,
+}
+
+fn default_download_size() -> usize {
+    100_000
+}
+
+/// `size` bytes (`i % 251` each), as an attachment named `name`, or with
+/// the Content-Type `type` and no Content-Disposition.
+async fn download(Query(q): Query<DownloadQuery>) -> Response {
+    let body: Vec<u8> = (0..q.size.min(64 << 20)).map(|i| (i % 251) as u8).collect();
+    let mut headers = HeaderMap::new();
+    let content_type = q
+        .content_type
+        .as_deref()
+        .unwrap_or("application/octet-stream");
+    if let Ok(value) = HeaderValue::from_str(content_type) {
+        headers.insert(header::CONTENT_TYPE, value);
+    }
+    if q.content_type.is_none() {
+        let name = q
+            .name
+            .as_deref()
+            .unwrap_or("download.bin")
+            .replace(['"', '\\'], "_");
+        if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+            headers.insert(header::CONTENT_DISPOSITION, value);
+        }
+    }
+    (headers, body).into_response()
+}
+
 async fn upload(Query(q): Query<UploadQuery>, mut multipart: Multipart) -> Response {
     let mut fields = HashMap::new();
     let mut files = Vec::new();

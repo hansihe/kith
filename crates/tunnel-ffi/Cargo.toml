@@ -1,6 +1,6 @@
 [package]
 name = "tunnel-ffi"
-description = "uniffi bindings of the tunnel for the Android app"
+description = "The apps' native core: the tunnel and the app list, as uniffi bindings"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,12 +14,28 @@ crate-type = ["cdylib", "lib"]
 name = "tunnel_ffi"
 
 [dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.1"
+http-body-util = "0.1.5"
+# Fetching apps' manifests and icons through the tunnel (fetch.rs).
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+# Decoding app icons (untrusted) in memory-safe Rust, re-encoded as PNG.
+image = { version = "0.25.10", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
 thiserror = "2.0.21"
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "time", "macros"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 tunnel-core = { version = "0.1.0", path = "../tunnel-core" }
 uniffi = "0.32.2"
+url = "2.5.8"
+
+[dev-dependencies]
+hyper = { version = "1.12.0", features = ["client", "http1", "server"] }
+tempfile = "3.27.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Raw JNI, only to hand iroh's DNS resolver the JVM and app context.

@@ -344,7 +344,7 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                         if (app.showBar != null) " (your choice)" else " (the app's choice)",
                     tag = "info_bar",
                 )
-                if (app.named && manifest?.name != null) InfoRow("App's name", manifest.name)
+                manifest?.name?.takeIf { app.named }?.let { InfoRow("App's name", it) }
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },

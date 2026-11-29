@@ -2,7 +2,7 @@
 
 The Nix flake pins every tool (Rust 1.99.1, Android SDK platform 37.2 with
 build-tools 37.0.0, NDK r29, JDK 21, cargo-ndk, Firefox, geckodriver,
-dumbpipe). It supports `aarch64-darwin`, `x86_64-linux` and `aarch64-linux`.
+dumbpipe, rcodesign). It supports `aarch64-darwin`, `x86_64-linux` and `aarch64-linux`.
 Building without Nix works too; see
 [Without Nix](#without-nix).
 
@@ -18,6 +18,7 @@ nix develop            # or `direnv allow` (.envrc uses the flake)
 | `android` | what the app's build needs: Rust, cargo-ndk, Android SDK and NDK, JDK 21, git | CI, `scripts/check-reproducible.sh` |
 | `rust` | the Rust toolchain alone | CI's `cargo fmt` and `cargo clippy` |
 | `licenses` | `android` plus cargo-about, Python and the SPDX licence texts | `scripts/update-licenses.sh` |
+| `mac-release` | rcodesign | `macos/release.sh` |
 
 Run a command in a shell without entering it:
 `nix develop .#android -c ./gradlew assembleRelease`.
@@ -79,6 +80,34 @@ copy may work but is untested:
 ```
 
 Other Linux distributions (and CI, on Ubuntu with Nix) are fine.
+
+## The Mac app
+
+Needs Xcode (macOS 14 or later to run it) and rustup; not built in Nix.
+
+```sh
+macos/build.sh             # Debug: macos/build/Build/Products/Debug/Kith.app
+macos/build.sh Release     # Release, Apple Silicon only for now
+```
+
+Or open `macos/Kith.xcodeproj` and run the `Kith` scheme. Either way a build
+phase (`macos/TunnelFFI/build-rust.sh`) builds `crates/tunnel-ffi` as a
+static library with rustup's cargo, in `target/xcode/` (so it doesn't
+invalidate builds in the Nix shell), and generates its Swift bindings into
+`macos/TunnelFFI/Generated/`. `build.sh` clears what the Nix shell sets, so
+it can be run from there. Builds are signed ad-hoc ("Sign to Run Locally").
+
+`macos/release.sh` builds a signed release zip; see
+[releasing.md](releasing.md#the-mac-app).
+
+Debug builds are another app (`com.bukholm.kith.debug`, with their own
+agent, data and `~/Applications/Kith Debug Apps/`), and add what the e2e
+checks use: a `kith://debug-backend?app=<host>&link=<link>` link that adds
+a backend, `KITH_TEST_UNTHROTTLED=1` (WebKit doesn't throttle a window
+that isn't in front), and `kill -USR1 <window pid>`, which logs the page's
+text.
+
+Logs: `log stream --info --predicate 'subsystem == "com.bukholm.kith"'`.
 
 ## The CLI
 

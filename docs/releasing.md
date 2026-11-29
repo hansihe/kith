@@ -11,6 +11,10 @@ never meets Gradle), verifies the signature and makes a **draft** GitHub
 release with `kith-X.Y.Z.apk` and `SHA256SUMS`. Write the notes, then
 publish the draft.
 
+The same tag builds the Mac app at that version on a macOS runner, and
+signs it in a job of its own with the [Mac identity](#the-mac-app), so the
+key never meets Xcode either: `kith-X.Y.Z-mac.zip` joins the draft.
+
 ## Cutting a release
 
 1. In `android/app/build.gradle.kts`, set `versionName` to the new version and
@@ -126,6 +130,64 @@ workflow then fails if the APK was signed with any other certificate:
 gh variable set KITH_CERT_SHA256 --repo hansihe/kith --body "$(
   keytool -exportcert -keystore kith-release.jks -alias kith | shasum -a 256 | cut -d" " -f1)"
 ```
+
+## The Mac app
+
+Kith.app is signed with a **self-signed** certificate, not a Developer ID
+from Apple, and isn't notarized. That costs nothing, and keeps one identity
+from release to release: macOS (the Keychain, privacy settings) knows a new
+version as the same app, as long as the identity stays the same. What it
+doesn't do is satisfy Gatekeeper, so whoever downloads it has to allow it
+once per download (below). A Developer ID ($99 a year) and notarization
+would remove that step; the bundles Kith makes for each app are signed
+ad-hoc on the Mac either way ([design.md](design.md#app-bundles)).
+
+Signing is `rcodesign` (in the Nix shells), which reads the key from the
+file: nothing goes into a keychain, and macOS needn't trust the
+certificate, which `codesign` would insist on.
+
+**The identity**, once (keep the file and its password as safe as the
+Android key: a release signed with another identity is another app to
+macOS):
+
+```sh
+macos/new-signing-identity.sh ~/keys/kith-mac.p12    # asks for a password
+```
+
+It prints the certificate's SHA-1. **Secrets** for the Release workflow, as
+for Android:
+
+| Secret | Value |
+|---|---|
+| `KITH_MAC_P12_BASE64` | The `.p12` file, base64-encoded |
+| `KITH_MAC_P12_PASSWORD` | Its password |
+
+```sh
+base64 < ~/keys/kith-mac.p12 | tr -d '\n' | gh secret set KITH_MAC_P12_BASE64 --repo hansihe/kith
+gh secret set KITH_MAC_P12_PASSWORD --repo hansihe/kith
+gh variable set KITH_MAC_CERT_SHA1 --repo hansihe/kith --body <the SHA-1>   # optional check
+```
+
+**A release from this Mac**, without CI (needs Xcode and rustup, see
+[building.md](building.md#the-mac-app)):
+
+```sh
+KITH_MAC_P12=~/keys/kith-mac.p12 nix develop .#mac-release -c macos/release.sh 0.2.0
+# asks for the password; writes dist/kith-0.2.0-mac.zip
+```
+
+**Installing it** (to pass on with the link):
+
+1. Download the zip and open it: the Finder unpacks `Kith.app`.
+2. Drag `Kith.app` into Applications.
+3. Open it. macOS says it can't check it for malicious software; choose
+   Done (not Move to Trash).
+4. System Settings → Privacy & Security, near the bottom: "Kith was
+   blocked…", **Open Anyway**, and confirm with your password or Touch ID.
+
+Each newly downloaded version needs steps 3–4 again. Kith.app opened from
+the Downloads folder, not yet moved, runs from a temporary copy that macOS
+makes of it (App Translocation); it says so and asks to be moved.
 
 ## Signing locally
 

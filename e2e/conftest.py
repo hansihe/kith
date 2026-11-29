@@ -35,6 +35,8 @@ def pytest_addoption(parser):
                 help="desktop: extra Firefox pref, or one overriding the app's"
                      " (value parsed as JSON if possible)")
     # Device.
+    g.addoption("--mac-no-build", action="store_true",
+                help="macos: use the Kith.app macos/build.sh built last")
     g.addoption("--serial", help="device: adb serial, if several devices are connected")
     g.addoption("--install", type=Path, metavar="APK", help="device: install this APK first")
 

@@ -13,23 +13,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
+import uniffi.tunnel_ffi.AppListListener
 import uniffi.tunnel_ffi.BundleResult
 import uniffi.tunnel_ffi.ConnectionPath
 import uniffi.tunnel_ffi.ConnectionState
-import uniffi.tunnel_ffi.LinkInfo
+import uniffi.tunnel_ffi.PageViewListener
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.ServerState
@@ -40,58 +36,47 @@ import uniffi.tunnel_ffi.Tunnel
 import uniffi.tunnel_ffi.TunnelException
 import uniffi.tunnel_ffi.UpdateResult
 import uniffi.tunnel_ffi.inspectBundle
+import uniffi.tunnel_ffi.loadApps
 import uniffi.tunnel_ffi.inspectLink
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
-import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * The process-wide app controller: the saved app list, the in-app tunnel
- * and the extension's config. Started by whichever activity comes first.
+ * The process-wide app controller: the in-app tunnel, which keeps the app
+ * list, and the extension's config. Started by whichever activity comes
+ * first.
  *
- * On start it loads the list (at once: a window opened cold from a
- * shortcut needs its app and cached manifest for its first frame), then
- * re-adds every saved app to the tunnel (each on its own, so a bad entry
- * only loses that app) and sends the extension the proxy and every host.
- * Each add or remove sends the new full host list.
+ * The list is the tunnel's (tunnel-ffi's apps.rs): it saves it, adds its
+ * apps to the tunnel on start, fetches manifests and icons, and keeps
+ * when each connection last worked ([SavedApp.lastSeenMs]). On start this
+ * reads it at once ([loadApps]: a window opened cold from a shortcut
+ * needs its app and cached manifest for its first frame), then follows
+ * the tunnel's copy ([apps]), and does what is Android's: shortcuts
+ * follow labels and icons, the update job follows signed apps, removing
+ * an app clears its sites' data.
  *
- * Manifests: the window reports what Gecko found ([manifestSeen]); our own
- * fetch ([ManifestFetcher]) runs right after adding an app, when Gecko's
- * manifest changed, and once per process per app (for display_override,
- * which Gecko drops). Icons are downloaded when the chosen one changes or
- * its file is missing, and shortcuts follow the label and icon.
+ * Manifests: the window reports what Gecko found ([manifestSeen]); the
+ * tunnel fetches the app's manifest itself when that changes, right after
+ * adding an app, and once per process per app.
  *
  * Connections: the tunnel reports each app's state ([states]); the
- * windows, the list and the dialogs show it. When a connection last
- * worked is saved on the list ([SavedApp.lastSeen]): soon after it
- * changes, and every few minutes while connected, not on every change.
- * Retrying is the tunnel's job (it dials unreachable servers again in the
- * background); [retry] is for "try now".
+ * windows, the list and the dialogs show it. Retrying is the tunnel's job
+ * (it dials unreachable servers again in the background); [retry] is for
+ * "try now".
  *
- * Use from the main thread. Every write to the list goes through
- * [changes], in order.
+ * Use from the main thread.
  */
 object Kith {
     private val scope = MainScope()
     private var started = false
     private lateinit var context: Context
-    private lateinit var store: AppStore
-    /** Serializes changes to the list and the store file. */
-    private val changes = Mutex()
 
     private val tunnel = CompletableDeferred<Tunnel>()
-    private val fetcher by lazy { ManifestFetcher(Engine.runtime(context)) }
-    /**
-     * Apps whose manifest was fetched from the server in this process
-     * (successfully: a failed fetch at add time doesn't count).
-     */
-    private val refreshed = mutableSetOf<String>()
-    /** Running manifest fetches, by host. */
-    private val fetching = mutableMapOf<String, Job>()
-    /** One icon download at a time per app. */
-    private val iconLocks = mutableMapOf<String, Mutex>()
+
+    /** The tunnel, once running. */
+    private var running: Tunnel? = null
     private val _apps = MutableStateFlow<List<SavedApp>?>(null)
 
     /** The saved apps, in the order they were added; null until loaded. */
@@ -130,10 +115,6 @@ object Kith {
         _states.value = states
     }
 
-    /** Last-seen times newer than the list's, waiting to be saved, by host. */
-    private val unsavedSeen = mutableMapOf<String, Long>()
-    private var savingSeen: Job? = null
-
     /** For screens: the list, the tunnel and the GeckoRuntime. */
     @MainThread
     fun start(context: Context) {
@@ -150,9 +131,9 @@ object Kith {
         if (started) return
         started = true
         this.context = context.applicationContext
-        store = AppStore(this.context)
+        moveList(this.context)
         // Small, and windows need it before their first frame.
-        val saved = store.load()
+        val saved = loadApps(this.context.noBackupFilesDir.path)
         _apps.value = saved
         Updates.schedule(this.context, saved)
         scope.launch {
@@ -164,7 +145,14 @@ object Kith {
                 tunnel.completeExceptionally(e)
                 return@launch
             }
-            restore(started, saved)
+            started.restored()
+            started.setAppsListener(object : AppListListener {
+                // The list as it is when the main thread gets to it: never
+                // one older than a change it already followed.
+                override fun onApps(apps: List<SavedApp>) {
+                    main.post { appsChanged(started.apps()) }
+                }
+            })
             started.setStateListener(object : StateListener {
                 override fun onState(host: String, state: ServerState) {
                     main.post { stateChanged(host, state) }
@@ -175,13 +163,62 @@ object Kith {
                     main.post { signedChanged(host, info) }
                 }
             })
+            started.setPageViewListener(object : PageViewListener {
+                // As for the list: the views as they are when the main
+                // thread gets to them.
+                override fun onPageViews(views: String) {
+                    main.post { Engine.setViews(started.pageViews()) }
+                }
+            })
             _signed.value = saved.filter { it.signed }
                 .mapNotNull { app -> started.signedApp(app.host)?.let { app.host to it } }
                 .toMap()
+            running = started
             tunnel.complete(started)
             pushConfig()
-            refreshSeen()
         }
+    }
+
+    /**
+     * The list and its icons were in [Context.getFilesDir] while the app
+     * kept them; the tunnel keeps them with its other state.
+     */
+    private fun moveList(context: Context) {
+        for (name in listOf("apps.json", "icons")) {
+            val old = File(context.filesDir, name)
+            val new = File(context.noBackupFilesDir, name)
+            if (old.exists() && !new.exists() && !old.renameTo(new)) Log.e(TAG, "couldn't move $old to $new")
+        }
+    }
+
+    /**
+     * The list changed (or after a change made here, [syncApps]): follows
+     * it, and what Android keeps besides it. Idempotent.
+     */
+    private fun appsChanged(next: List<SavedApp>) {
+        val before = _apps.value.orEmpty()
+        if (next == before) return
+        _apps.value = next
+        val signedHosts = { apps: List<SavedApp> -> apps.filter { it.signed }.map { it.host }.toSet() }
+        if (signedHosts(before) != signedHosts(next)) Updates.schedule(context, next)
+        val icons = { app: SavedApp -> listOfNotNull(app.iconPath, app.maskablePath) }
+        val used = next.flatMap(icons).toSet()
+        before.flatMap(icons).filter { it !in used }.forEach(IconCache::evict)
+        // Shortcuts follow the label and icons.
+        for (app in next) {
+            val old = before.find { it.host == app.host } ?: continue
+            if (old.label != app.label || old.shortLabel != app.shortLabel || icons(old) != icons(app)) {
+                background("SHORTCUT_FAILED ${app.host}") { withContext(Dispatchers.IO) { Shortcuts.update(context, app) } }
+            }
+        }
+        // A backend added here is on its pages' kith.backends before they
+        // hear that it was.
+        running?.let { Engine.setViews(it.pageViews()) }
+    }
+
+    /** After changing the list: follows it at once, rather than when the listener's turn comes. */
+    private suspend fun syncApps() {
+        appsChanged(tunnel().apps())
     }
 
     /** The tunnel reported a change to the signed app at [host]. */
@@ -189,7 +226,6 @@ object Kith {
         // Unsaved ones too: the debug test browser's.
         val before = _signed.value[host]
         _signed.value += host to info
-        pushStates()
         if (before?.stagedVersion != info.stagedVersion || before?.version != info.version) {
             Log.i(TAG, "SIGNED host=$host version=${info.version} staged=${info.stagedVersion}")
         }
@@ -199,106 +235,9 @@ object Kith {
     private fun stateChanged(host: String, state: ServerState) {
         val before = _states.value[host]
         _states.value += host to state
-        pushStates()
         if (before == null || before.connection.label() != state.connection.label()) {
             Log.i(TAG, "STATE host=$host ${state.connection.label()}")
         }
-        state.lastConnectedMs?.let { seen(host, it) }
-    }
-
-    /**
-     * A connection to [host] worked at [ms]: saved with the list within
-     * [SEEN_SAVE_DELAY], together with any others by then.
-     */
-    private fun seen(host: String, ms: Long) {
-        val app = find(host) ?: return
-        if (ms <= (app.lastSeen ?: Long.MIN_VALUE) || ms <= (unsavedSeen[host] ?: Long.MIN_VALUE)) return
-        unsavedSeen[host] = ms
-        if (savingSeen?.isActive == true) return
-        savingSeen = background("LAST_SEEN_FAILED") {
-            delay(SEEN_SAVE_DELAY)
-            val pending = unsavedSeen.toMap()
-            unsavedSeen.clear()
-            changes.withLock {
-                val list = apps.value.orEmpty()
-                val next = list.map { app ->
-                    val ms = pending[app.host]
-                    if (ms != null && ms > (app.lastSeen ?: Long.MIN_VALUE)) app.copy(lastSeen = ms) else app
-                }
-                if (next != list) {
-                    withContext(Dispatchers.IO) { store.save(next) }
-                    _apps.value = next
-                }
-            }
-            Log.i(TAG, "LAST_SEEN_SAVED ${pending.keys.joinToString(",")}")
-        }
-    }
-
-    /**
-     * While connected, nothing is reported, so connected apps count as
-     * seen now every [SEEN_REFRESH]: a process that is killed loses at
-     * most that much.
-     */
-    private suspend fun refreshSeen() {
-        while (true) {
-            delay(SEEN_REFRESH)
-            val now = System.currentTimeMillis()
-            for ((host, state) in states.value) {
-                if (state.connection is ConnectionState.Connected) seen(host, now)
-            }
-        }
-    }
-
-    /** Re-adds saved apps and their backends (no invites, so nothing is dialled yet). */
-    private suspend fun restore(tunnel: Tunnel, saved: List<SavedApp>) {
-        // Host to how to add it.
-        val adds: List<Pair<String, suspend () -> Unit>> = saved.flatMap { app ->
-            listOf<Pair<String, suspend () -> Unit>>(app.host to { tunnel.addLink(app.link) }) +
-                app.backends.map { backend -> backend.host to { tunnel.addBackend(app.host, backend.link) } }
-        }
-        val failed = coroutineScope {
-            adds.map { (host, add) ->
-                async {
-                    try {
-                        add()
-                        null
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e(TAG, "RESTORE_FAILED $host: $e")
-                        host
-                    }
-                }
-            }.awaitAll().filterNotNull()
-        }
-        Log.i(TAG, "APPS_RESTORED ${adds.size - failed.size}/${adds.size}")
-    }
-
-    /**
-     * Sends the extension every host's state and every app's backends, for
-     * the pages' `window.kith`.
-     */
-    private fun pushStates() {
-        val saved = apps.value.orEmpty().associate { it.host to it.backends }
-        val backends = (saved.keys + unsavedBackends.keys).associateWith { host ->
-            saved[host].orEmpty() + unsavedBackends[host].orEmpty()
-        }
-        Engine.setStates(_states.value, backends, _signed.value)
-    }
-
-    /** Backends the debug test browser added without saving, by app host. */
-    private val unsavedBackends = mutableMapOf<String, List<SavedBackend>>()
-
-    /**
-     * For the debug test browser: lists [host], already added to the
-     * tunnel, as a backend of [appHost] on its pages' `kith.backends`,
-     * without saving it.
-     */
-    @MainThread
-    internal fun addUnsavedBackend(appHost: String, host: String) {
-        val backend = SavedBackend(host, link = "", name = null, added = System.currentTimeMillis())
-        unsavedBackends[appHost] = unsavedBackends[appHost].orEmpty().filter { it.host != host } + backend
-        pushStates()
     }
 
     /** Sends the extension the tunnel's proxy and CA. */
@@ -414,14 +353,10 @@ object Kith {
      * source doesn't have the app.
      */
     suspend fun updateFrom(host: String, link: String): UpdateResult {
+        // The tunnel saves the source that worked as the app's.
         val result = tunnel().updateFrom(host, link)
         Log.i(TAG, "UPDATE_FROM $host $result")
-        val source = tunnel().signedApp(host)?.source
-        if (source != null) {
-            update(host) { app ->
-                app.copy(link = inspectLink("kith://add?app=${app.endpointId}&src=${Uri.encode(source)}").savedLink)
-            }
-        }
+        syncApps()
         return result
     }
 
@@ -471,22 +406,16 @@ object Kith {
      *
      * @throws TunnelException with the reason adding failed.
      */
-    suspend fun add(link: String, info: LinkInfo, name: String?): SavedApp =
+    suspend fun add(link: String, name: String?): SavedApp =
         // In Kith's scope, so a pairing that went through is saved even if
         // the screen that asked is gone.
-        scope.async { addNow(link, info, name) }.await()
+        scope.async { addNow(link, name) }.await()
 
-    private suspend fun addNow(link: String, info: LinkInfo, name: String?): SavedApp {
-        apps.first { it != null }
-        find(info.host)?.let { saved ->
-            if (info.hasInvite) {
-                tunnel().addLink(link)
-                Log.i(TAG, "APP_PAIRED_AGAIN host=${saved.host}")
-            }
-            return saved
-        }
-        val host = tunnel().addLink(link)
-        return saveNew(host, info, name)
+    private suspend fun addNow(link: String, name: String?): SavedApp {
+        val added = tunnel().addApp(link, name)
+        syncApps()
+        if (added.added) addedNew(added.app)
+        return added.app
     }
 
     /**
@@ -498,44 +427,24 @@ object Kith {
      * waiting for its next page load.
      * @throws TunnelException with the reason installing failed.
      */
-    suspend fun addBundle(path: String, info: LinkInfo, name: String?): Pair<SavedApp, Boolean> =
-        scope.async { addBundleNow(path, info, name) }.await()
+    suspend fun addBundle(path: String, name: String?): Pair<SavedApp, Boolean> =
+        scope.async { addBundleNow(path, name) }.await()
 
-    private suspend fun addBundleNow(path: String, info: LinkInfo, name: String?): Pair<SavedApp, Boolean> {
-        apps.first { it != null }
-        val result = try {
-            tunnel().addBundle(path)
+    private suspend fun addBundleNow(path: String, name: String?): Pair<SavedApp, Boolean> {
+        val added = try {
+            tunnel().addAppBundle(path, name)
         } finally {
             File(path).delete()
         }
-        Log.i(TAG, "BUNDLE_ADDED host=${info.host} $result")
-        val staged = result is BundleResult.Staged
-        find(info.host)?.let { return it to staged }
-        return saveNew(info.host, info, name) to staged
+        syncApps()
+        if (added.added) addedNew(added.app)
+        return added.app to added.staged
     }
 
-    /** Saves the app the tunnel just added at [host], and tells everyone. */
-    private suspend fun saveNew(host: String, info: LinkInfo, name: String?): SavedApp {
-        val app = SavedApp(
-            host = host,
-            link = info.savedLink,
-            name = name?.trim()?.ifEmpty { null } ?: defaultName(info.endpointId),
-            added = System.currentTimeMillis(),
-            named = !name.isNullOrBlank(),
-        )
-        changes.withLock {
-            val list = (apps.value.orEmpty().filter { it.host != host }) + app
-            withContext(Dispatchers.IO) { store.save(list) }
-            _apps.value = list
-        }
-        Log.i(TAG, "APP_ADDED host=$host name=${app.name} named=${app.named}")
-        if (app.signed) {
-            tunnel().signedApp(host)?.let { _signed.value += host to it }
-            Updates.schedule(context, apps.value.orEmpty())
-        }
-        background("SHORTCUT_FAILED $host") { withContext(Dispatchers.IO) { Shortcuts.added(context, app) } }
-        refresh(host)
-        return app
+    /** The tunnel just added and saved [app]. */
+    private suspend fun addedNew(app: SavedApp) {
+        if (app.signed) tunnel().signedApp(app.host)?.let { _signed.value += app.host to it }
+        background("SHORTCUT_FAILED ${app.host}") { withContext(Dispatchers.IO) { Shortcuts.added(context, app) } }
     }
 
     /**
@@ -556,28 +465,19 @@ object Kith {
     }
 
     private suspend fun removeNow(host: String) {
-        val backends = find(host)?.backends.orEmpty().map { it.host }
-        changes.withLock {
-            val list = apps.value.orEmpty().filter { it.host != host }
-            withContext(Dispatchers.IO) { store.save(list) }
-            _apps.value = list
-        }
-        fetching.remove(host)?.cancel()
-        refreshed.remove(host)
+        // The tunnel unregisters every host of the app and deletes its icons
+        // (and writes the list: off the main thread).
+        val removed = withContext(Dispatchers.IO) { tunnel().removeApp(host) }
+        syncApps()
+        val backends = removed?.backends.orEmpty().map { it.host }
         _states.value -= (backends + host).toSet()
         _signed.value -= host
-        pushStates()
-        Updates.schedule(context, apps.value.orEmpty())
-        unsavedSeen.remove(host)
         try {
             withContext(Dispatchers.IO) { Shortcuts.removed(context, host) }
         } catch (e: Exception) {
             Log.e(TAG, "SHORTCUT_FAILED $host: $e")
         }
-        tunnel().removeApp(host)
         for (origin in backends + host) clearOrigin(origin)
-        // An icon download in progress deletes its file itself once it finds the app gone.
-        withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
         Log.i(TAG, "APP_REMOVED host=$host")
     }
 
@@ -607,29 +507,9 @@ object Kith {
         scope.async { addBackendNow(appHost, link, name) }.await()
 
     private suspend fun addBackendNow(appHost: String, link: String, name: String?): SavedBackend {
-        apps.first { it != null }
-        val app = find(appHost) ?: throw TunnelException.Other("$appHost isn't on the list")
-        val info = uniffi.tunnel_ffi.inspectLink(link)
-        // Registers it in the tunnel (and pairs) before anything is saved.
-        val host = tunnel().addBackend(appHost, link)
-        app.backends.find { it.host == host }?.let { saved ->
-            Log.i(TAG, "BACKEND_PAIRED_AGAIN host=$host")
-            return saved
-        }
-        val backend = SavedBackend(
-            host = host,
-            link = info.savedLink,
-            name = name?.trim()?.ifEmpty { null },
-            added = System.currentTimeMillis(),
-        )
-        val (_, after) = update(appHost) { it.copy(backends = it.backends.filter { b -> b.host != host } + backend) }
-            ?: run {
-                // The app was removed meanwhile.
-                tunnel().remove(host)
-                throw TunnelException.Other("$appHost isn't on the list")
-            }
-        Log.i(TAG, "BACKEND_ADDED app=$appHost host=$host backends=${after.backends.size}")
-        pushStates()
+        val backend = tunnel().addAppBackend(appHost, link, name)
+        // Its pages see it on kith.backends from now on.
+        syncApps()
         return backend
     }
 
@@ -639,12 +519,10 @@ object Kith {
      */
     fun removeBackend(appHost: String, host: String) {
         background("REMOVE_BACKEND_FAILED $host") {
-            update(appHost) { it.copy(backends = it.backends.filter { b -> b.host != host }) }
+            withContext(Dispatchers.IO) { tunnel().removeAppBackend(appHost, host) }
+            syncApps()
             _states.value -= host
-            pushStates()
-            tunnel().remove(host)
             clearOrigin(host)
-            Log.i(TAG, "BACKEND_REMOVED app=$appHost host=$host")
         }
     }
 
@@ -680,11 +558,11 @@ object Kith {
      * asks the user, if it is visible; otherwise the request fails.
      */
     fun backendRequested(id: Long, appHost: String, link: String) {
-        val server = runCatching { uniffi.tunnel_ffi.inspectLink(link) }.getOrNull()
+        val tunnel = running
         val refuse = when {
-            find(appHost) == null -> "not an app on the list"
-            server == null -> "not a Kith link"
-            server.host == appHost -> "that is the app's own server"
+            tunnel == null -> "Kith isn't ready"
+            else -> tunnel.backendRequestRefusal(appHost, link)
+        } ?: when {
             appHost !in visibleWindows -> "the app's window isn't in front"
             appHost in _backendRequests.value -> "another request is waiting for the user"
             else -> null
@@ -737,15 +615,14 @@ object Kith {
     suspend fun awaitReady(): Boolean =
         withTimeoutOrNull(READY_TIMEOUT) { Engine.awaitConfigured() } != null
 
-    fun defaultName(endpointId: String) = com.bukholm.kith.defaultName(endpointId)
-
     /**
      * The window of [host] was opened (created, or brought back): records
      * when, and makes it the first recent shortcut.
      */
     fun opened(host: String) {
         background("OPENED_FAILED $host") {
-            val (_, app) = update(host) { it.copy(lastOpened = System.currentTimeMillis()) } ?: return@background
+            val app = withContext(Dispatchers.IO) { tunnel().appOpened(host) } ?: return@background
+            syncApps()
             withContext(Dispatchers.IO) { Shortcuts.opened(context, app) }
         }
     }
@@ -764,7 +641,8 @@ object Kith {
     /** "Show navigation bar" for [host]: true or false, or null to follow the manifest. */
     fun setShowBar(host: String, show: Boolean?) {
         background("SHOW_BAR_FAILED $host") {
-            update(host) { it.copy(showBar = show) }
+            withContext(Dispatchers.IO) { tunnel().setShowBar(host, show) }
+            syncApps()
             Log.i(TAG, "SHOW_BAR host=$host value=$show")
         }
     }
@@ -785,127 +663,12 @@ object Kith {
 
     /**
      * The window of [host] loaded a page whose manifest Gecko processed
-     * ([AppManifest.fromGecko], already checked to be this app's). Saves
-     * it if it differs from the cache (keeping the cached
-     * display_override), then fetches icons and updates shortcuts as
-     * needed. Our own fetch follows when it changed, and on the first
-     * report in this process.
+     * ([manifest], as JSON): the tunnel fetches the app's manifest again
+     * when this changes, and the list follows, with the icons.
      */
-    fun manifestSeen(host: String, manifest: AppManifest) {
-        background("MANIFEST_FAILED $host") {
-            var changed = false
-            val (before, after) = update(host) { app ->
-                val cached = app.manifest
-                changed = cached == null || !cached.sameAs(manifest)
-                if (!changed && cached?.source == AppManifest.Source.GECKO) {
-                    app
-                } else {
-                    app.copy(
-                        manifest = manifest
-                            .copy(displayOverride = cached?.displayOverride.orEmpty())
-                            .keepingFilesOf(cached),
-                    )
-                }
-            } ?: return@background
-            Log.i(TAG, "MANIFEST host=$host source=gecko changed=$changed display=${after.display.value}")
-            manifestStored(before, after)
-            if (changed || host !in refreshed) refresh(host)
-        }
+    fun manifestSeen(host: String, manifest: String) {
+        background("MANIFEST_FAILED $host") { tunnel().manifestSeen(host, manifest) }
     }
-
-    /** Fetches [host]'s manifest ourselves, unless that's running already. */
-    private fun refresh(host: String) {
-        if (fetching[host]?.isActive == true) return
-        fetching[host] = background("MANIFEST_FETCH_FAILED $host") {
-            if (!awaitReady()) {
-                Log.w(TAG, "MANIFEST_FETCH host=$host result=not_ready")
-                return@background
-            }
-            val fetched = fetcher.manifest(host) ?: return@background
-            refreshed.add(host)
-            var changed = false
-            val (before, after) = update(host) { app ->
-                val cached = app.manifest
-                // With Gecko's manifest cached, only display_override is new.
-                val next = if (cached?.source == AppManifest.Source.GECKO) {
-                    cached.copy(displayOverride = fetched.displayOverride)
-                } else {
-                    fetched.keepingFilesOf(cached)
-                }
-                changed = cached == null || !cached.sameAs(next) || cached.displayOverride != next.displayOverride
-                if (changed) app.copy(manifest = next) else app
-            } ?: return@background
-            Log.i(TAG, "MANIFEST host=$host source=fetch changed=$changed display=${after.display.value}")
-            manifestStored(before, after)
-        }
-    }
-
-    /**
-     * After a manifest was stored: downloads icons that are missing, and
-     * updates shortcuts if the label or an icon changed.
-     */
-    private suspend fun manifestStored(before: SavedApp, after: SavedApp) {
-        // Null: removed meanwhile (its shortcuts are disabled; leave them).
-        val app = downloadIcons(after.host) ?: return
-        val iconsOf = { a: SavedApp -> a.manifest?.icon?.file to a.manifest?.maskable?.file }
-        if (app.label != before.label || app.shortLabel != before.shortLabel || iconsOf(app) != iconsOf(before)) {
-            withContext(Dispatchers.IO) { Shortcuts.update(context, app) }
-        }
-    }
-
-    /**
-     * Downloads [host]'s chosen icons that have no file yet (or lost it),
-     * and deletes files no longer used. Returns the app as it is after.
-     */
-    private suspend fun downloadIcons(host: String): SavedApp? = iconLock(host).withLock {
-        for (kind in IconKind.entries) {
-            val app = find(host) ?: return@withLock null
-            val icon = app.manifest?.icon(kind) ?: continue
-            val present = withContext(Dispatchers.IO) { AppIcons.file(context, host, icon) != null }
-            if (present) continue
-            val bytes = fetcher.icon(host, icon.src) ?: continue
-            val file = withContext(Dispatchers.IO) { AppIcons.store(context, host, kind, icon.src, bytes) }
-            if (file == null) {
-                Log.w(TAG, "ICON_REJECTED host=$host kind=${kind.purpose} src=${icon.src}")
-                continue
-            }
-            if (find(host) == null) {
-                // Removed meanwhile.
-                withContext(Dispatchers.IO) { AppIcons.delete(context, host) }
-                return@withLock null
-            }
-            update(host) { a ->
-                val manifest = a.manifest
-                val current = manifest?.icon(kind)
-                if (current?.src == icon.src) a.copy(manifest = manifest.withIcon(kind, current.copy(file = file))) else a
-            }
-            Log.i(TAG, "ICON_SAVED host=$host kind=${kind.purpose} file=$file src=${icon.src}")
-        }
-        val app = find(host) ?: return@withLock null
-        val keep = setOfNotNull(app.manifest?.icon?.file, app.manifest?.maskable?.file)
-        withContext(Dispatchers.IO) { AppIcons.prune(context, host, keep) }
-        app
-    }
-
-    private fun iconLock(host: String) = iconLocks.getOrPut(host) { Mutex() }
-
-    /**
-     * Changes [host]'s entry with [change] and saves the list, if the app
-     * is still on it and something changed. Returns the entry before and
-     * after (the same when unchanged), or null if it isn't on the list.
-     */
-    private suspend fun update(host: String, change: (SavedApp) -> SavedApp): Pair<SavedApp, SavedApp>? =
-        changes.withLock {
-            val list = apps.value.orEmpty()
-            val before = list.find { it.host == host } ?: return@withLock null
-            val after = change(before)
-            if (after != before) {
-                val next = list.map { if (it.host == host) after else it }
-                withContext(Dispatchers.IO) { store.save(next) }
-                _apps.value = next
-            }
-            before to after
-        }
 
     /** Runs [block] in Kith's scope, logging (not throwing) a failure as [what]. */
     private fun background(what: String, block: suspend () -> Unit): Job = scope.launch {
@@ -946,8 +709,6 @@ object Kith {
     }
 
     private val READY_TIMEOUT = 30.seconds
-    private val SEEN_SAVE_DELAY = 15.seconds
-    private val SEEN_REFRESH = 5.minutes
 }
 
 /**
