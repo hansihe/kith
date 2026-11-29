@@ -3,10 +3,11 @@ package com.bukholm.kith
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
-import uniffi.tunnel_ffi.BundleInfo
+import uniffi.tunnel_ffi.AddOutcome
+import uniffi.tunnel_ffi.AddPlan
 import uniffi.tunnel_ffi.LinkInfo
+import uniffi.tunnel_ffi.PlannedAdd
 import uniffi.tunnel_ffi.ProbeResult
-import uniffi.tunnel_ffi.UpdateResult
 import java.io.File
 
 /** Apps and links for tests: an iroh app and a signed one. */
@@ -46,6 +47,17 @@ object Sample {
         )
     }
 
+    /**
+     * The tunnel's plan for [link]: confirm adding [info], probing a
+     * server's link without an invite, as the tunnel does.
+     */
+    fun confirm(link: String, info: LinkInfo, saved: SavedApp? = null, newSource: Boolean = false): AddPlan = AddPlan.Confirm(
+        PlannedAdd(
+            link = link, info = info, saved = saved, newSource = newSource, bundle = null,
+            probe = !info.hasInvite && !info.signed, name = saved?.label ?: info.defaultName,
+        ),
+    )
+
     /** The tunnel's (tests don't load it). */
     fun fingerprint(endpointId: String) = endpointId.take(8).chunked(4).joinToString("-")
 
@@ -53,48 +65,31 @@ object Sample {
 }
 
 /**
- * An [AddBackend] that knows the links in [links], has [apps] on its
- * list, and records what it was asked to do. Calls that reach a server
+ * An [AddBackend] whose tunnel plans the links in [plans] (others aren't
+ * links), and records what it was asked to do. Calls that reach a server
  * wait for [probeAnswer] and [addAnswer].
  */
-class FakeAddBackend(
-    var links: Map<String, LinkInfo> = emptyMap(),
-    val apps: MutableList<SavedApp> = mutableListOf(),
-    var sources: Map<String, String> = emptyMap(),
-) : AddBackend {
+class FakeAddBackend(var plans: Map<String, AddPlan> = emptyMap()) : AddBackend {
     val probeAnswer = CompletableDeferred<ProbeResult>()
     val addAnswer = CompletableDeferred<Unit>()
-    val added = mutableListOf<Triple<String, LinkInfo, String?>>()
-    val updated = mutableListOf<Pair<String, String>>()
+    val added = mutableListOf<Pair<PlannedAdd, String?>>()
     val probed = mutableListOf<String>()
 
-    override fun inspectLink(link: String) = links[link] ?: throw IllegalArgumentException("not a link: $link")
-    override fun inspectBundle(path: String): BundleInfo = error("no bundles here")
+    override suspend fun plan(link: String): AddPlan = plans[link] ?: throw IllegalArgumentException("not a link: $link")
     override fun copyBundle(context: Context, uri: Uri): File = error("no bundles here")
-    override fun find(host: String) = apps.find { it.host == host }
-    override fun signedSource(host: String) = sources[host]
-    override fun defaultName(endpointId: String) = Sample.defaultName(endpointId)
-    override fun describe(e: Throwable) = "Failed: ${e.message}"
+    override fun describe(e: Throwable): String = "Failed: ${e.message}"
 
     override suspend fun probe(link: String): ProbeResult {
         probed += link
         return probeAnswer.await()
     }
 
-    override suspend fun installedVersion(host: String): ULong? = null
-
-    override suspend fun updateFrom(host: String, link: String): UpdateResult {
-        updated += host to link
+    override suspend fun add(plan: PlannedAdd, name: String?): AddOutcome {
+        added += plan to name
         addAnswer.await()
-        return UpdateResult.Staged(2u)
-    }
-
-    override suspend fun addBundle(path: String, info: LinkInfo, name: String?) = error("no bundles here")
-
-    override suspend fun add(link: String, info: LinkInfo, name: String?): SavedApp {
-        added += Triple(link, info, name)
-        addAnswer.await()
-        return Sample.app(host = info.host, link = info.savedLink, name = name ?: defaultName(info.endpointId), added = 3)
-            .also { apps += it }
+        val app = plan.saved ?: Sample.app(
+            host = plan.info.host, link = plan.info.savedLink, name = name?.trim() ?: plan.info.defaultName, added = 3,
+        )
+        return AddOutcome(app, added = plan.saved == null, staged = plan.newSource || plan.bundle != null)
     }
 }

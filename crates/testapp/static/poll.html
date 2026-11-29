@@ -36,7 +36,11 @@
     function note(event) {
       const c = window.kith?.connection;
       log.push({ event, t: Date.now(), kith: !!c, state: c?.state, path: c?.path,
-                 rttMs: c?.rttMs, generation: c?.generation });
+                 rttMs: c?.rttMs, generation: c?.generation,
+                 // What docs/web-apps.md ("Phone or desktop") tells apps to
+                 // go by: no hover on the phone, a mouse on the Mac.
+                 pointer: matchMedia("(pointer: coarse)").matches ? "coarse" : "fine",
+                 hover: matchMedia("(hover: hover)").matches });
       unsent = true;
       send();
     }

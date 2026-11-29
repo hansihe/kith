@@ -1,9 +1,13 @@
-//! Routes `tracing` to logcat (tag `KithTunnel`) on Android, and to stderr
-//! elsewhere (tests). Panics are logged too: on Android stderr goes nowhere.
+//! Routes `tracing` to logcat (tag `KithTunnel`) on Android, to the app's
+//! [`LogSink`] where it gives one (the Mac's unified log), and to stderr
+//! otherwise (tests). Panics are logged too: in an app stderr goes nowhere.
 
-use std::sync::Once;
+use std::io;
+use std::sync::{Arc, Once};
 
+use tracing::{Level, Metadata};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::MakeWriter;
 
 /// Used unless [`init_logging`] is called first. tunnel-core's lines per
 /// browser connection (`tunnel open`, `connect_ms=`, `dialling`) are at
@@ -21,6 +25,101 @@ static INIT: Once = Once::new();
 pub fn init_logging(filter: String) {
     let filter = property().unwrap_or(filter);
     INIT.call_once(|| install(&filter));
+}
+
+/// How bad a [`LogSink`] line is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+/// Implemented by an app whose stderr goes nowhere (the Mac's agent) to
+/// get the library's log lines, for its platform's log; see
+/// [`init_logging_to`].
+#[uniffi::export(foreign)]
+pub trait LogSink: Send + Sync {
+    /// One line, without time or level (the platform's log has them),
+    /// starting with its module (`tunnel_core::iroh_connector: ...`). Called
+    /// from any thread; return quickly.
+    fn log(&self, level: LogLevel, line: String);
+}
+
+/// [`init_logging`] to `sink` instead of stderr.
+#[uniffi::export]
+pub fn init_logging_to(filter: String, sink: Arc<dyn LogSink>) {
+    INIT.call_once(|| {
+        let filter = EnvFilter::try_new(&filter).unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+        let result = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .without_time()
+            .with_level(false)
+            .with_writer(Sink(sink))
+            .try_init();
+        if result.is_ok() {
+            log_panics();
+        }
+    });
+}
+
+struct Sink(Arc<dyn LogSink>);
+
+/// One event: `tracing_subscriber::fmt` formats it into the buffer and
+/// writes it in one go, so each writer is one line for the sink.
+struct SinkLine {
+    sink: Arc<dyn LogSink>,
+    level: LogLevel,
+    buf: Vec<u8>,
+}
+
+impl io::Write for SinkLine {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for SinkLine {
+    fn drop(&mut self) {
+        let line = String::from_utf8_lossy(&self.buf);
+        let line = line.trim_end();
+        if !line.is_empty() {
+            self.sink.log(self.level, line.to_owned());
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for Sink {
+    type Writer = SinkLine;
+
+    fn make_writer(&'a self) -> SinkLine {
+        SinkLine {
+            sink: self.0.clone(),
+            level: LogLevel::Info,
+            buf: Vec::new(),
+        }
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> SinkLine {
+        let level = match *meta.level() {
+            Level::ERROR => LogLevel::Error,
+            Level::WARN => LogLevel::Warn,
+            Level::INFO => LogLevel::Info,
+            Level::DEBUG | Level::TRACE => LogLevel::Debug,
+        };
+        SinkLine {
+            sink: self.0.clone(),
+            level,
+            buf: Vec::new(),
+        }
+    }
 }
 
 /// The default filter, or on Android the `debug.kith.log` system property
@@ -52,11 +151,13 @@ fn install(filter: &str) {
         .try_init();
     #[cfg(not(target_os = "android"))]
     let result = builder.with_writer(std::io::stderr).try_init();
-    if result.is_err() {
-        // Someone else installed a subscriber; use theirs.
-        return;
+    // Unless someone else installed a subscriber: then theirs is used.
+    if result.is_ok() {
+        log_panics();
     }
+}
 
+fn log_panics() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         tracing::error!("panic: {info}");

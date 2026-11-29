@@ -15,24 +15,26 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import uniffi.tunnel_ffi.AddPlan
 import uniffi.tunnel_ffi.ProbeResult
 import java.io.IOException
 
-/** The add flow, against a fake tunnel ([FakeAddBackend]). */
+/**
+ * The add flow, against a fake tunnel ([FakeAddBackend]): what a link
+ * means is the tunnel's plan (tested in tunnel-ffi's `adding.rs`); this is
+ * how the sheet follows it.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeModelTest {
     private val probeLink = "kith://add?ticket=t"
-    private val signedLink = "kith://add?app=${Sample.SIGNED_ID}&src=https%3A%2F%2Fexample.com%2Fnotes%2F"
     private val movedLink = "kith://add?app=${Sample.SIGNED_ID}&src=https%3A%2F%2Fmirror.example%2F"
-    private val kith = FakeAddBackend(
-        links = mapOf(
-            Sample.INVITE_LINK to Sample.irohInfo(invite = true),
-            probeLink to Sample.irohInfo(invite = false),
-            signedLink to Sample.signedInfo(),
-            movedLink to Sample.signedInfo(source = "https://mirror.example/"),
+    private val kith: FakeAddBackend = FakeAddBackend(
+        plans = mapOf(
+            Sample.INVITE_LINK to Sample.confirm(Sample.INVITE_LINK, Sample.irohInfo(invite = true)),
+            probeLink to Sample.confirm(probeLink, Sample.irohInfo(invite = false)),
         ),
     )
-    private val model = HomeModel(kith)
+    private val model: HomeModel = HomeModel(kith)
 
     @Before
     fun mainIsATestDispatcher() = Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -80,7 +82,7 @@ class HomeModelTest {
 
     @Test
     fun aSavedAppsLinkJustOpensIt() = runTest {
-        kith.apps += Sample.irohApp()
+        kith.plans += probeLink to AddPlan.Open(Sample.irohApp())
         model.submit(probeLink)
         assertNull(model.step)
         assertEquals(Sample.IROH, model.open.first().app.host)
@@ -88,7 +90,8 @@ class HomeModelTest {
 
     @Test
     fun aSavedAppsInviteOffersToPairAgain() {
-        kith.apps += Sample.irohApp("Notes")
+        kith.plans += Sample.INVITE_LINK to
+            Sample.confirm(Sample.INVITE_LINK, Sample.irohInfo(invite = true), saved = Sample.irohApp("Notes"))
         model.submit(Sample.INVITE_LINK)
         assertTrue(confirm.saved)
         assertEquals("Notes", confirm.name)
@@ -96,21 +99,16 @@ class HomeModelTest {
 
     @Test
     fun aSignedAppsLinkWithAnotherSourceUpdatesFromThere() = runTest {
-        kith.apps += Sample.signedApp()
-        kith.sources = mapOf(Sample.SIGNED to Sample.SOURCE)
-        // Its own source: just open it.
-        model.submit(signedLink)
-        assertNull(model.step)
-        model.open.first()
-
+        kith.plans += movedLink to Sample.confirm(
+            movedLink, Sample.signedInfo(source = "https://mirror.example/"), saved = Sample.signedApp(), newSource = true,
+        )
         model.submit(movedLink)
-        assertTrue(confirm.newSource)
+        assertTrue(confirm.newSource && confirm.saved)
         model.confirm()
         kith.addAnswer.complete(Unit)
         val open = model.open.first()
-        assertEquals(listOf(Sample.SIGNED to movedLink), kith.updated)
+        assertTrue(kith.added.single().first.newSource)
         assertTrue("a staged version reloads the window", open.reload)
-        assertTrue(kith.added.isEmpty())
     }
 
     @Test
@@ -126,14 +124,18 @@ class HomeModelTest {
         kith.addAnswer.complete(Unit)
         assertNull(model.step)
         assertEquals(Sample.IROH, model.open.first().app.host)
-        assertEquals("Notes", kith.added.single().third)
+        // As typed: the tunnel trims it, and keeps the default name from
+        // counting as the user's.
+        assertEquals("  Notes ", kith.added.single().second)
     }
 
     @Test
-    fun theDefaultNameIsntTheUsersChoice() {
+    fun aLinkThatComesWhileAddingDoesntReplaceIt() {
         model.submit(Sample.INVITE_LINK)
         model.confirm()
-        assertNull("the manifest's name shows once known", kith.added.single().third)
+        model.submit(probeLink)
+        assertTrue(confirm.adding)
+        assertEquals(Sample.INVITE_LINK, confirm.link)
     }
 
     @Test

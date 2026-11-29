@@ -93,13 +93,11 @@ in no particular order within each group.
 The agent, the per-app bundles and the windows' engine work
 ([design.md](design.md#the-mac-app)); missing for a first version:
 
-- **In app windows:** the update bar, the leave confirmation
-  for leaves no tap started, a list of downloads,
-  `window.open` into new windows, `theme_color`, several windows per app.
-- **Kith.app's UI:** the add sheet (probe, pair, name), connection states,
-  app details (backends, signed-app updates), `.kith` files, adding an
-  unknown `.alt` app from a link.
-- **The agent:** the daily update check, the master secret in the Keychain.
+- **In app windows:** the leave confirmation for leaves no tap started,
+  a list of downloads, `window-controls-overlay` (WebKit has no
+  `titlebar-area-*`).
+- **Kith.app's UI:** removing a backend, updating a signed app from a link
+  or file in Get Info, adding an unknown `.alt` app from a link.
 - **Distribution:** releases are self-signed, not notarized (Gatekeeper
   asks on each download; see [releasing.md](releasing.md#the-mac-app)): a
   Developer ID and notarization would end that. An updater, Intel Macs

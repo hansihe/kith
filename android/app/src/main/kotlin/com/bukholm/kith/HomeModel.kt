@@ -15,52 +15,37 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.tunnel_ffi.BundleInfo
+import uniffi.tunnel_ffi.AddOutcome
+import uniffi.tunnel_ffi.AddPlan
+import uniffi.tunnel_ffi.AddRefusal
 import uniffi.tunnel_ffi.LinkInfo
+import uniffi.tunnel_ffi.PlannedAdd
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.TunnelException
-import uniffi.tunnel_ffi.UpdateResult
 import java.io.File
 import java.io.IOException
 
 /**
  * What the add flow ([HomeModel]) needs from the tunnel and the app list:
- * [Kith] and the tunnel's functions, or a fake in tests.
+ * [Kith] and the tunnel's functions, or a fake in tests. What a link or
+ * file means is the tunnel's decision ([plan]); this shows it.
  */
 interface AddBackend {
-    fun inspectLink(link: String): LinkInfo
-    fun inspectBundle(path: String): BundleInfo
+    /** The tunnel's `plan_add`; reads a file. */
+    suspend fun plan(link: String): AddPlan
     fun copyBundle(context: Context, uri: Uri): File
-    fun find(host: String): SavedApp?
-
-    /** The source a saved signed app updates from, as far as known now. */
-    fun signedSource(host: String): String?
-    fun defaultName(endpointId: String): String
     fun describe(e: Throwable): String
     suspend fun probe(link: String): ProbeResult
-    suspend fun installedVersion(host: String): ULong?
-    suspend fun updateFrom(host: String, link: String): UpdateResult
-    suspend fun addBundle(path: String, info: LinkInfo, name: String?): Pair<SavedApp, Boolean>
-    suspend fun add(link: String, info: LinkInfo, name: String?): SavedApp
+    suspend fun add(plan: PlannedAdd, name: String?): AddOutcome
 }
 
 /** The real [AddBackend]. */
 object KithAddBackend : AddBackend {
-    override fun inspectLink(link: String) = uniffi.tunnel_ffi.inspectLink(link)
-    override fun inspectBundle(path: String) = uniffi.tunnel_ffi.inspectBundle(path)
-    override fun copyBundle(context: Context, uri: Uri) = Bundles.copy(context, uri)
-    override fun find(host: String) = Kith.find(host)
-    override fun signedSource(host: String) =
-        Kith.signed.value[host]?.source ?: Kith.find(host)?.let { saved ->
-            runCatching { inspectLink(saved.link).source }.getOrNull()
-        }
-    override fun defaultName(endpointId: String) = uniffi.tunnel_ffi.defaultName(endpointId)
-    override fun describe(e: Throwable) = Kith.describe(e)
-    override suspend fun probe(link: String) = Kith.probe(link)
-    override suspend fun installedVersion(host: String) = Kith.signedApp(host)?.version
-    override suspend fun updateFrom(host: String, link: String) = Kith.updateFrom(host, link)
-    override suspend fun addBundle(path: String, info: LinkInfo, name: String?) = Kith.addBundle(path, name)
-    override suspend fun add(link: String, info: LinkInfo, name: String?) = Kith.add(link, name)
+    override suspend fun plan(link: String): AddPlan = Kith.planAdd(link)
+    override fun copyBundle(context: Context, uri: Uri): File = Bundles.copy(context, uri)
+    override fun describe(e: Throwable): String = Kith.describe(e)
+    override suspend fun probe(link: String): ProbeResult = Kith.probe(link)
+    override suspend fun add(plan: PlannedAdd, name: String?): AddOutcome = Kith.addPlanned(plan, name)
 }
 
 /**
@@ -81,25 +66,31 @@ class HomeModel(private val kith: AddBackend = KithAddBackend) : ViewModel() {
         data class Failed(val message: String) : Step
 
         /**
-         * What's about to be added; [name] is editable. Without an invite
-         * the server is probed first: [probe] is its answer, null while
-         * waiting (adding is allowed either way: the server may just be
-         * offline). [saved]: the app is on the list already and the link
-         * has an invite, so adding pairs it again, or [bundle] has a
-         * newer version of it, or ([newSource]) the link is the signed
-         * app's with another source, to update it from.
+         * What's about to be added ([plan], the tunnel's); [name] is
+         * editable. Without an invite the server is probed first: [probe]
+         * is its answer, null while waiting (adding is allowed either way:
+         * the server may just be offline).
          */
         data class Confirm(
-            val link: String,
-            val info: LinkInfo,
-            val name: String,
-            val saved: Boolean = false,
+            val plan: PlannedAdd,
+            val name: String = plan.name,
             val probe: ProbeResult? = null,
             val adding: Boolean = false,
             val error: String? = null,
-            val bundle: BundleFile? = null,
-            val newSource: Boolean = false,
-        ) : Step
+        ) : Step {
+            val link: String get() = plan.link
+            val info: LinkInfo get() = plan.info
+
+            /**
+             * The app is on the list already: the link has an invite, so
+             * adding pairs it again, or [bundle] has a newer version of it,
+             * or ([newSource]) it's the signed app's link with another
+             * source, to update it from.
+             */
+            val saved: Boolean get() = plan.saved != null
+            val newSource: Boolean get() = plan.newSource
+            val bundle: BundleFile? get() = plan.bundle?.let { BundleFile(plan.link, it.version, it.files, it.installed) }
+        }
     }
 
     /**
@@ -152,33 +143,21 @@ class HomeModel(private val kith: AddBackend = KithAddBackend) : ViewModel() {
      */
     fun submit(text: String) {
         val link = text.trim()
-        val info = try {
-            kith.inspectLink(link)
-        } catch (e: Exception) {
-            Log.w(TAG, "ADD_INVALID $e")
-            step = Step.Paste(link, kith.describe(e))
-            return
-        }
-        val saved = kith.find(info.host)
-        // A signed app's link with another source than the app has: the
-        // escape hatch for a source that stopped working.
-        if (saved != null && saved.signed && info.source != null) {
-            if (info.source != kith.signedSource(saved.host)) {
-                Log.i(TAG, "ADD_NEW_SOURCE host=${info.host}")
-                step = Step.Confirm(link, info, saved.label, saved = true, newSource = true)
-                return
-            }
-        }
-        if (saved != null && !info.hasInvite) {
-            step = null
-            openRequests.trySend(Open(saved))
-            return
-        }
-        Log.i(TAG, "ADD_CONFIRM host=${info.host} invite=${info.hasInvite} saved=${saved != null}")
-        step = Step.Confirm(link, info, saved?.label ?: kith.defaultName(info.endpointId), saved = saved != null)
+        if ((step as? Step.Confirm)?.adding == true) return
         probing?.cancel()
-        // A signed app has no server to ask: adding fetches and checks it.
-        if (!info.hasInvite && !info.signed) probe(link)
+        reading?.cancel()
+        reading = viewModelScope.launch {
+            val plan = try {
+                kith.plan(link)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "ADD_INVALID $e")
+                step = Step.Paste(link, kith.describe(e))
+                return@launch
+            }
+            show(plan)
+        }
     }
 
     /**
@@ -193,55 +172,66 @@ class HomeModel(private val kith: AddBackend = KithAddBackend) : ViewModel() {
         (step as? Step.Confirm)?.bundle?.let { File(it.path).delete() }
         step = Step.Reading
         reading = viewModelScope.launch {
-            val next = try {
-                readBundle(context, uri)
+            val copy = try {
+                withContext(Dispatchers.IO) { kith.copyBundle(context, uri) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "BUNDLE_INVALID ${e::class.simpleName}: ${e.message}")
-                Step.Failed(
+                step = Step.Failed("Couldn't read the file.")
+                return@launch
+            }
+            val plan = try {
+                kith.plan(copy.path)
+            } catch (e: CancellationException) {
+                copy.delete()
+                throw e
+            } catch (e: Exception) {
+                copy.delete()
+                Log.w(TAG, "BUNDLE_INVALID ${e::class.simpleName}: ${e.message}")
+                step = Step.Failed(
                     when (e) {
                         is IOException -> "Couldn't read the file."
                         is TunnelException.InvalidApp -> "This file isn't a Kith app, or it is damaged."
                         else -> kith.describe(e)
                     },
                 )
+                return@launch
             }
-            if (step == Step.Reading) step = next else (next as? Step.Confirm)?.bundle?.let { File(it.path).delete() }
+            if (plan !is AddPlan.Confirm) copy.delete()
+            show(plan)
         }
     }
 
-    private suspend fun readBundle(context: Context, uri: Uri): Step? {
-        val copy = withContext(Dispatchers.IO) { kith.copyBundle(context, uri) }
-        try {
-            val bundle = withContext(Dispatchers.IO) { kith.inspectBundle(copy.path) }
-            val info = bundle.app
-            val saved = kith.find(info.host)
-            if (saved != null && !saved.signed) {
-                copy.delete()
-                Log.i(TAG, "BUNDLE_REFUSED host=${info.host}: an iroh app")
-                return Step.Failed(
-                    "This file has ${saved.label}, which is on your list as an app its server serves. " +
-                        "Kith can't switch an app from its server to a file yet.",
+    private fun show(plan: AddPlan) {
+        when (plan) {
+            is AddPlan.Open -> {
+                Log.i(TAG, "ADD_OPEN host=${plan.app.host}")
+                step = null
+                openRequests.trySend(Open(plan.app))
+            }
+            is AddPlan.Refused -> {
+                val reason = plan.reason
+                Log.i(TAG, "ADD_REFUSED $reason")
+                step = Step.Failed(
+                    when (reason) {
+                        is AddRefusal.ServerAppAsFile ->
+                            "This file has ${reason.label}, which is on your list as an app its server serves. " +
+                                "Kith can't switch an app from its server to a file yet."
+                    },
                 )
             }
-            val installed = saved?.let { kith.installedVersion(it.host) }
-            Log.i(TAG, "BUNDLE_CONFIRM host=${info.host} version=${bundle.version} installed=$installed")
-            if (saved != null && installed != null && bundle.version <= installed) {
-                copy.delete()
-                openRequests.send(Open(saved))
-                return null
+            is AddPlan.Confirm -> {
+                val planned = plan.plan
+                Log.i(
+                    TAG,
+                    "ADD_CONFIRM host=${planned.info.host} invite=${planned.info.hasInvite} " +
+                        "saved=${planned.saved != null} newSource=${planned.newSource} " +
+                        "bundle=${planned.bundle?.version} installed=${planned.bundle?.installed}",
+                )
+                step = Step.Confirm(planned)
+                if (planned.probe) probe(planned.link)
             }
-            return Step.Confirm(
-                link = info.savedLink,
-                info = info,
-                name = saved?.label ?: kith.defaultName(info.endpointId),
-                saved = saved != null,
-                bundle = BundleFile(copy.path, bundle.version, bundle.files, installed),
-            )
-        } catch (e: Throwable) {
-            copy.delete()
-            throw e
         }
     }
 
@@ -263,24 +253,11 @@ class HomeModel(private val kith: AddBackend = KithAddBackend) : ViewModel() {
         val confirm = step as? Step.Confirm ?: return
         if (confirm.adding) return
         step = confirm.copy(adding = true, error = null)
-        // Named only if the user typed a name of their own: otherwise the
-        // manifest's name shows once known.
-        val typed = confirm.name.trim().takeIf { it.isNotEmpty() && it != kith.defaultName(confirm.info.endpointId) }
         viewModelScope.launch {
             try {
-                val bundle = confirm.bundle
-                val open = when {
-                    confirm.newSource -> {
-                        val result = kith.updateFrom(confirm.info.host, confirm.link)
-                        val app = kith.find(confirm.info.host) ?: error("${confirm.info.host} was removed")
-                        Open(app, reload = result is UpdateResult.Staged)
-                    }
-                    bundle != null ->
-                        kith.addBundle(bundle.path, confirm.info, typed).let { (app, staged) -> Open(app, staged) }
-                    else -> Open(kith.add(confirm.link, confirm.info, typed))
-                }
+                val outcome = kith.add(confirm.plan, confirm.name)
                 step = null
-                openRequests.send(open)
+                openRequests.send(Open(outcome.app, reload = outcome.staged))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -300,5 +277,4 @@ class HomeModel(private val kith: AddBackend = KithAddBackend) : ViewModel() {
             }
         }
     }
-
 }

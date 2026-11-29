@@ -1,6 +1,7 @@
 """Kith's logo: a "k" whose arm and leg end in rings (nodes).
 
-Writes the SVG sources here and the Android launcher icon layers:
+Writes the SVG sources here, the Android launcher icon layers and the Mac
+app's icon (macos/Kith/AppIcon.icon):
 
     python3 design/logo.py
 
@@ -9,6 +10,7 @@ the middle 72 (masked to their shape) and the middle circle of radius 33 is
 always visible. The mark stays well inside that circle.
 """
 
+import json
 import math
 from pathlib import Path
 
@@ -108,8 +110,33 @@ def vector(colour):
             + "\n".join(paths) + "\n</vector>\n")
 
 
+def mac_icon():
+    """Kith.app's icon, an Icon Composer icon: the mark on Ember. Its
+    canvas is the whole tile, so the mark layer shows the part of the
+    adaptive canvas Android launchers show (the middle 72), at the same
+    size in its tile."""
+    mark = svg(WHITE).replace('viewBox="0 0 108 108"',
+                              'width="1024" height="1024" viewBox="18 18 72 72"')
+    r, g, b = (int(EMBER[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    icon = {
+        "fill": {"solid": f"srgb:{r:.5f},{g:.5f},{b:.5f},1.00000"},
+        "groups": [{
+            "layers": [{"image-name": "mark.svg", "name": "mark"}],
+            "shadow": {"kind": "neutral", "opacity": 0.5},
+            "translucency": {"enabled": False, "value": 0.5},
+        }],
+        "supported-platforms": {"squares": ["macOS"]},
+    }
+    return mark, json.dumps(icon, indent=2) + "\n"
+
+
 def main():
     design = ROOT / "design"
+    mark, icon = mac_icon()
+    bundle = ROOT / "macos/Kith/AppIcon.icon"
+    (bundle / "Assets").mkdir(parents=True, exist_ok=True)
+    (bundle / "Assets/mark.svg").write_text(mark)
+    (bundle / "icon.json").write_text(icon)
     (design / "kith-icon.svg").write_text(svg(WHITE, EMBER))
     (design / "kith-mark.svg").write_text(svg(EMBER))
     drawable = ROOT / "android/app/src/main/res/drawable"

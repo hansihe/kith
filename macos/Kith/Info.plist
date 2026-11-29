@@ -13,6 +13,46 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Kith App</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.bukholm.kith.bundle</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.bukholm.kith.bundle</string>
+			<key>UTTypeDescription</key>
+			<string>Kith App</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.zip-archive</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>kith</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.kith.bundle</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 	<key>KithAgentLabel</key>
 	<string>$(KITH_AGENT_LABEL)</string>
 	<key>KithAppsFolder</key>

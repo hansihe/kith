@@ -183,6 +183,19 @@
 
   Object.defineProperty(window, "kith", { value: kith, enumerable: true, configurable: true });
 
+  // window.close() closes the page's window, whichever it is: WebKit lets
+  // a script close only a window a script opened, and the app's windows
+  // are all its own (AppProcess.swift). Frames can't, as in browsers.
+  if (top === window) {
+    Object.defineProperty(window, "close", {
+      value: function close() {
+        post({ type: "close" }).catch(() => {});
+      },
+      configurable: true,
+      writable: true,
+    });
+  }
+
   // Changes, from the window to the top page, and from it to the frames.
   const frames = new Set();
   if (top === window) {

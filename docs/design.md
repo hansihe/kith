@@ -494,7 +494,7 @@ see as `window.kith.connection`:
 | `Idle` | No connection and nothing failing: not used yet, or closed after five minutes without open streams. The next request dials. |
 | `Connecting` | A dial is in flight, or a lost connection is being dialled again. Requests wait for it. |
 | `Connected { path, rtt }` | `path` is `Direct` or `Relay` (the selected path), published again when it changes. |
-| `Unreachable { since, error }` | The last dial failed: no answer within 15 s, no path, or a connection that kept closing right after it opened. |
+| `Unreachable { since, error }` | The last dial failed: no answer within 15 s (5 s when dialling again after a lost connection), no path, or a connection that kept closing right after it opened. |
 | `NotPaired { since }` | The server answered and refused this phone, at connect or by closing a live connection. |
 
 - **Fail fast.** While a server is `Unreachable`, new requests fail at once
@@ -511,6 +511,17 @@ see as `window.kith.connection`:
   iroh's own limits are 15 s for a direct path and 30 s for the connection,
   which kept a crashed server looking alive and left streams on a lost path
   stuck. The cost: a stream survives a gap of at most 8 s.
+- **Lost connections.** Dialling again after a connection was lost (its
+  watcher's verdict, or the server closing it) counts the server as
+  unreachable after 5 s without an answer, and CONNECTs fail at once from
+  then on, those already waiting for the dial too (a browser has six
+  connections per host, and a page polling its server fills them), while
+  the dial itself goes on to the 15 s timeout. The endpoint
+  is warm then (relay connected, addresses known): a server that is up or
+  just restarted answers in well under a second, while a cold first dial,
+  which may have to set up the relay, keeps the whole 15 s. So a crashed
+  server shows as offline within about 3 to 13 s (the watcher, then 5 s)
+  rather than 18 to 23 s.
 - **Short-lived connections.** A connection that ends within 10 s of being
   established is dialled again at once the first time (a server restart
   looks like this); from the second in a row the server counts as
@@ -529,9 +540,10 @@ see as `window.kith.connection`:
   state stops being `Connected` or the generation changes, the connection
   before has been closed already, so every stream on it has failed by the
   time anyone hears about the change.
-- **Network changes.** The app passes Android's default-network changes to
-  every open endpoint (`Endpoint::network_change`) and to the background
-  dialler.
+- **Network changes.** The app passes Android's default-network changes
+  (the Mac's agent: `NWPathMonitor`'s, when interfaces or gateways
+  change) to every open endpoint (`Endpoint::network_change`) and to the
+  background dialler.
 - **Timeouts.** Dials give up after 15 s (iroh alone keeps trying for about
   a minute); the SOCKS `CONNECT` as a whole after 30 s.
 
@@ -693,6 +705,14 @@ its recent one.
   navigation. The user can override it per app ("Show navigation bar"). In
   `standalone` and `fullscreen`, the app's menu is in the connection sheet,
   reached from the status pill or the list's menu.
+
+  No part of the window is Kith's alone, as a browser's URL bar is: the
+  app is the window, and what it could fake there (its name, a status)
+  gets it nothing. What it may do beyond its pages (another server,
+  another app, a file) is granted only in Kith's sheets, which the page
+  can't answer itself. So the chrome is the app's to shape as far as web
+  standards let it: `standalone` shows nothing of Kith's, and drawing into
+  the title bar (`window-controls-overlay`) would be fine.
 - `theme_color` colours the status bar area and the bar; `background_color`
   is behind the connecting and offline screens and the navigation bar
   area. `orientation` is honoured. The window is edge to edge and pads the
@@ -780,7 +800,11 @@ is the normal case.
   `Connected` again. While the offline screen is in the foreground it keeps
   the server in use so the dialler doesn't stop. If the server answers but
   the page still fails (e.g. the upstream app is down), the window reloads
-  after 5 s, doubling to 60 s.
+  after 5 s, doubling to 60 s. When to show what and when to reload is
+  tunnel-ffi's `Recovery` (`recovery.rs`), for every shell: without I/O,
+  it takes the window's loads, the server's state and the time, and says
+  what to show, whether to dial or load, and when to wake it. The shells
+  draw the screens and word them.
 - **App already open:** a pill ("Reconnecting…", "Offline · last seen …",
   "Not paired") shows after a problem has lasted 1.5 s; the bar shows a dot.
   Relayed but working is not a problem and shows nothing. Tapping the pill
@@ -807,7 +831,7 @@ the engine. Each Kith app is a Mac app of its own: its own name, icon, Dock
 tile, Cmd-Tab entry, notifications and storage.
 
 ```
-Kith.app                     the app list, adding apps, kith:// links
+Kith.app                     the app grid, adding apps, kith:// links, .kith files
  ├ Contents/MacOS/KithAgent  the tunnel and the app list (launchd agent)
  ├ Contents/MacOS/KithStub   copied into each app's bundle
  └ Contents/Frameworks/      KithWindow (an app's window), TunnelFFI
@@ -816,9 +840,9 @@ Kith.app                     the app list, adding apps, kith:// links
    Photos.app                from Kith.app, a window on https://<id>.alt
 ```
 
-Status: the agent, the bundles and the windows' engine work, with
-`window.kith`, the update bar, the app list's UI and Developer ID signing
-still to come; see [roadmap.md](roadmap.md).
+Status: the agent, the bundles, the windows and Kith.app's app grid
+work, with Developer ID signing and an updater still to come; see
+[roadmap.md](roadmap.md).
 
 ### The agent
 
@@ -831,10 +855,27 @@ Kith.app and the app windows talk to it over XPC
 extension messages have, so the interface stays narrow.
 
 Its data, the tunnel's storage as on the phone, is in `~/Library/
-Application Support/com.bukholm.kith/`. The master secret is a file there
-for now, readable by the user only; it moves to the Keychain once builds
-are signed with a stable identity (an ad-hoc signed agent is a new app to
-the Keychain after every build).
+Application Support/com.bukholm.kith/`. The master secret is in the login
+Keychain, a generic password whose access list names the agent's
+designated requirement: for a release, its identifier and the signing
+certificate ([releasing.md](releasing.md#the-mac-app)), the same from
+version to version, so updates read it without asking. Ad-hoc signed
+builds (Debug) keep it in a file there instead, readable by the user only:
+their requirement is their code's hash, so the Keychain would ask after
+every build. A signed build moves that file into the Keychain; a new
+secret is made only when neither has one.
+
+The tunnel logs into the unified log with the agent (subsystem
+`com.bukholm.kith`, category `tunnel`; Rust's info as notice, its debug as
+info): launchd sends the agent's stderr nowhere. `log show --info
+--predicate 'subsystem == "com.bukholm.kith"'` has both.
+
+Signed apps are checked for updates about once a day, when the system
+finds it a good time (`NSBackgroundActivityScheduler`), as the phone's
+WorkManager job does, and from Kith.app (Get Info's Check for Updates, or
+all from the File menu). The grid says "Update ready" and "Updates
+failing" as the phone's list does: the tunnel decides when updates count
+as failing (`SignedAppInfo::failing_from_ms`), so both say it alike.
 
 Kith.app sets the agent up on start: a plist in `~/Library/LaunchAgents/`
 naming the `KithAgent` inside it, loaded with `launchctl bootstrap`, and
@@ -892,7 +933,7 @@ and the CA and opens a `WKWebView`:
   refuses the CA, so the delegate stays the only way in.
 - **Tracking prevention off** (private API): WebKit takes every `.alt`
   host for its own site (`alt` isn't on its public suffix list), so it
-  would block a backend's cookies as third-party ones. Each window has its
+  would block a backend's cookies as third-party ones. Each app has its
   own data store, so there's nothing for it to protect. Backends also see
   `Sec-Fetch-Site: cross-site` from WebKit where Gecko says `same-site`;
   they should rely on `Origin`.
@@ -921,11 +962,45 @@ and the CA and opens a `WKWebView`:
   limited to the input's `accept` when every type in it is known here
   (private API again: `WKOpenPanelParameters` has no accept types in
   public). WebKit draws `<select>` and the date and time inputs itself.
-  Popups are allowed, as on the phone, and go where links go.
+- **Windows** (`KithWindow/AppProcess.swift`, one `AppWindow` each): the
+  app's to open and close, with no New Window for the user. The first
+  opens at launch (where it was last time); `window.open` and
+  `target=_blank` to the app's own pages (or a blank page a script fills)
+  open another, in front of the opener and the size the page asked for,
+  sharing the process, data store and user script; to anywhere else they
+  go where links go, and a window a page opened whose first load goes
+  elsewhere closes again. Popups not answering a click are allowed, as on
+  the phone, up to 20 windows. `window.close()` closes the page's window:
+  page.js makes it a message to the window, since WebKit lets a script
+  close only a window a script opened, and here they're all the app's.
+  Closing a window ends its page (`pagehide`, `unload`), so an app that
+  wants a main window closes the others in its `pagehide`; the app quits
+  with its last window. A link to the app from elsewhere loads in the
+  window in front. On the phone there is one window, and both load there.
 - **Downloads** (`KithWindow/Downloads.swift`): attachments, `<a
   download>` and types WebKit can't show go to `~/Downloads`, numbered
   past the names there, with their progress on the file in the Finder
   and the Dock, quarantined. The phone has no downloads yet.
+- **Connecting and offline** (`KithWindow/Offline.swift`): as on the
+  phone ([Connecting and offline](#connecting-and-offline)), with the
+  same `Recovery`, drawn over the page on its background colour. The
+  agent sends each window its server's state (`stateChanged`) and dials it
+  for Try Again (`retry`); Reload is Try Again while the screen is up, and
+  so is coming back to the app.
+- **Chrome** (`KithWindow/Chrome.swift`): what the tunnel decides for
+  every shell (the agent sends it as `WindowChrome`, again when the list
+  changes), drawn as a Mac window does, with web standards as the only
+  API, as installed web apps in Safari and Chromium have it. The display
+  mode's navigation bar (or the user's "Show Navigation Bar", in the View
+  menu, kept with the app as on the phone) is back, forward and reload in
+  the title bar; `fullscreen` starts in full screen. The theme colour
+  tints the title bar: the page's `theme-color` meta tag (WebKit follows
+  it live), else the manifest's, with light or dark text to match, while
+  the page keeps the system's light or dark mode; `background_color` is
+  under the page. The window's subtitle says what's wrong (offline, not
+  paired, reconnecting), after two seconds so blips don't flash, and when
+  a signed app's new version is ready: the Mac's update bar. What the
+  phone puts in a menu (reload, back, forward, zoom) is in the menu bar.
 
 What differs from Gecko:
 

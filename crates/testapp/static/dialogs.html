@@ -124,7 +124,8 @@
       document.title = "dialogs:popup";
       await sleep(6000);
       await report("popup-open", "requested");
-      // Opens in this window (one window per app), so nothing runs after.
+      // Opens in this window on the phone (one window per app), so nothing
+      // runs after; in another window on the Mac, where the steps go on.
       window.open("/dialogs?phase=popup", "_blank");
     }
 

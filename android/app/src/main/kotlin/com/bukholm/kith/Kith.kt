@@ -16,16 +16,18 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.StorageController
+import uniffi.tunnel_ffi.AddOutcome
+import uniffi.tunnel_ffi.AddPlan
 import uniffi.tunnel_ffi.AppListListener
 import uniffi.tunnel_ffi.BundleResult
 import uniffi.tunnel_ffi.ConnectionPath
 import uniffi.tunnel_ffi.ConnectionState
 import uniffi.tunnel_ffi.PageViewListener
+import uniffi.tunnel_ffi.PlannedAdd
 import uniffi.tunnel_ffi.PairRefusal
 import uniffi.tunnel_ffi.ProbeResult
 import uniffi.tunnel_ffi.ServerState
@@ -37,7 +39,6 @@ import uniffi.tunnel_ffi.TunnelException
 import uniffi.tunnel_ffi.UpdateResult
 import uniffi.tunnel_ffi.inspectBundle
 import uniffi.tunnel_ffi.loadApps
-import uniffi.tunnel_ffi.inspectLink
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.cancellation.CancellationException
@@ -309,11 +310,6 @@ object Kith {
     }
 
     /**
-     * Checks every saved signed app that has a source, one after the
-     * other; failures are kept as each app's last check. Returns how many
-     * were checked.
-     */
-    /**
      * [checkAllUpdates] for the list's menu: in Kith's scope, so leaving
      * the screen doesn't cancel it, then says how it went in a toast.
      */
@@ -326,22 +322,12 @@ object Kith {
         }
     }
 
-    suspend fun checkAllUpdates(): Int {
-        apps.first { it != null }
-        val tunnel = tunnel()
-        val hosts = apps.value.orEmpty().filter { it.signed }.map { it.host }
-            .filter { tunnel.signedApp(it)?.source != null }
-        for (host in hosts) {
-            try {
-                checkUpdate(host)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Kept as its last check.
-            }
-        }
-        return hosts.size
-    }
+    /**
+     * Checks every saved signed app that has a source, one after the
+     * other; failures are kept as each app's last check. Returns how many
+     * were checked.
+     */
+    suspend fun checkAllUpdates(): Int = tunnel().checkAllUpdates().toInt()
 
     /**
      * The escape hatch: updates the signed app at [host] from [link] (its
@@ -395,51 +381,38 @@ object Kith {
     }
 
     /**
-     * Adds an app from [link] (pairing if it carries an invite) and saves
-     * it, as [name] if the user named it (null: the manifest's name, once
-     * known). An app that is saved already is returned as is, after
-     * pairing again if the link has an invite (e.g. after the server
-     * removed this phone).
+     * What adding [link] (a link, or the path of a `.kith` file's copy in
+     * the cache) would do: see the tunnel's `plan_add`. Reads the file.
      *
-     * Then fetches its manifest in the background (best effort: the
-     * window's first load fills the cache otherwise).
-     *
-     * @throws TunnelException with the reason adding failed.
+     * @throws TunnelException if it isn't a link, or the file isn't an app.
      */
-    suspend fun add(link: String, name: String?): SavedApp =
-        // In Kith's scope, so a pairing that went through is saved even if
-        // the screen that asked is gone.
-        scope.async { addNow(link, name) }.await()
-
-    private suspend fun addNow(link: String, name: String?): SavedApp {
-        val added = tunnel().addApp(link, name)
-        syncApps()
-        if (added.added) addedNew(added.app)
-        return added.app
-    }
+    suspend fun planAdd(link: String): AddPlan = tunnel().let { withContext(Dispatchers.IO) { it.planAdd(link) } }
 
     /**
-     * Installs the signed app in the `.kith` file at [path] (a copy in the
-     * cache, deleted afterwards), or updates the saved one from it, and
-     * saves a new one as [name] if the user named it.
+     * Does what [plan] says, once the user confirmed it: adds the app
+     * (pairing if the link has an invite) or pairs it again, installs or
+     * updates it from a file (the copy is deleted afterwards), or updates
+     * it from another source. A new app is named [name] if the user typed
+     * one of their own (the tunnel tells), else it gets the manifest's
+     * name once known.
      *
-     * @return the app, and whether a newer version than the phone had is
-     * waiting for its next page load.
-     * @throws TunnelException with the reason installing failed.
+     * In Kith's scope, so a pairing that went through is saved even if the
+     * screen that asked is gone.
+     *
+     * @throws TunnelException with the reason it failed.
      */
-    suspend fun addBundle(path: String, name: String?): Pair<SavedApp, Boolean> =
-        scope.async { addBundleNow(path, name) }.await()
-
-    private suspend fun addBundleNow(path: String, name: String?): Pair<SavedApp, Boolean> {
-        val added = try {
-            tunnel().addAppBundle(path, name)
-        } finally {
-            File(path).delete()
-        }
-        syncApps()
-        if (added.added) addedNew(added.app)
-        return added.app to added.staged
-    }
+    suspend fun addPlanned(plan: PlannedAdd, name: String?): AddOutcome =
+        scope.async {
+            val outcome = try {
+                tunnel().addPlanned(plan, name)
+            } finally {
+                if (plan.bundle != null) File(plan.link).delete()
+            }
+            Log.i(TAG, "ADDED ${outcome.app.host} new=${outcome.added} staged=${outcome.staged}")
+            syncApps()
+            if (outcome.added) addedNew(outcome.app)
+            outcome
+        }.await()
 
     /** The tunnel just added and saved [app]. */
     private suspend fun addedNew(app: SavedApp) {

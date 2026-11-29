@@ -39,6 +39,7 @@
 //! On Android, call `KithNative.installContext` (see [`android`]) before
 //! creating a [`Tunnel`], so iroh reads the system's DNS servers.
 
+mod adding;
 #[cfg(target_os = "android")]
 mod android;
 mod apps;
@@ -47,6 +48,7 @@ mod icons;
 mod logging;
 mod navigation;
 mod page_view;
+mod recovery;
 mod web_manifest;
 
 use std::str::FromStr;
@@ -67,10 +69,14 @@ use tunnel_core::{
 };
 
 pub use apps::{AddedApp, SavedApp, SavedBackend, default_name, fingerprint, load_apps};
-pub use logging::init_logging;
+pub use logging::{LogLevel, LogSink, init_logging, init_logging_to};
 pub use navigation::{Navigation, frame_allowed, navigation};
+pub use recovery::{OfflineStatus, OfflineView, Recovery, RecoveryAction, RecoveryUpdate};
 pub use web_manifest::{AppManifest, Display, ManifestIcon};
 
+pub use crate::adding::{
+    AddOutcome, AddPlan, AddRefusal, FAILING_GRACE, PlannedAdd, PlannedBundle,
+};
 use crate::apps::Apps;
 
 uniffi::setup_scaffolding!();
@@ -109,7 +115,7 @@ pub struct ProxyConfig {
 }
 
 /// What a link says, for the confirmation screen and the app list.
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LinkInfo {
     /// The app's host, `<endpoint id>.alt`: its origin, so the key the app
     /// list uses.
@@ -213,6 +219,12 @@ pub struct SignedAppInfo {
     /// When a check last worked, or the app was installed (ms since the
     /// Unix epoch).
     pub last_ok_ms: Option<i64>,
+    /// From when updates count as failing (ms since the Unix epoch), for
+    /// the list and app info to say so: a failed last check, at once or,
+    /// for no answer or a release still uploading, after a grace period
+    /// (see `adding::failing_from`). `None` while checks work.
+    #[uniffi(default)]
+    pub failing_from_ms: Option<i64>,
 }
 
 /// An update check's result, see [`SignedAppInfo::last_check`].
@@ -1447,29 +1459,32 @@ async fn forward_signed(
 
 fn signed_info(signed: &SignedApps, id: EndpointId) -> Option<SignedAppInfo> {
     let info = signed.info(id)?;
+    let last_check = info.last_check.map(|c| LastCheckInfo {
+        at_ms: c.at_ms as i64,
+        result: match c.outcome {
+            CheckOutcome::UpToDate { version } => CheckResult::UpToDate { version },
+            CheckOutcome::Staged { version } => CheckResult::Staged { version },
+            CheckOutcome::Failed { kind, detail } => CheckResult::Failed {
+                reason: match kind {
+                    FailureKind::Unreachable => UpdateFailure::Unreachable,
+                    FailureKind::Incomplete => UpdateFailure::Incomplete,
+                    FailureKind::Invalid => UpdateFailure::Invalid,
+                    FailureKind::NoSource => UpdateFailure::NoSource,
+                    FailureKind::Other => UpdateFailure::Other,
+                },
+                detail,
+            },
+        },
+        warning: c.warning,
+    });
+    let last_ok_ms = info.last_ok_ms.map(|t| t as i64);
     Some(SignedAppInfo {
         version: info.version,
         staged_version: info.staged,
         source: info.src.map(|s| s.to_string()),
-        last_check: info.last_check.map(|c| LastCheckInfo {
-            at_ms: c.at_ms as i64,
-            result: match c.outcome {
-                CheckOutcome::UpToDate { version } => CheckResult::UpToDate { version },
-                CheckOutcome::Staged { version } => CheckResult::Staged { version },
-                CheckOutcome::Failed { kind, detail } => CheckResult::Failed {
-                    reason: match kind {
-                        FailureKind::Unreachable => UpdateFailure::Unreachable,
-                        FailureKind::Incomplete => UpdateFailure::Incomplete,
-                        FailureKind::Invalid => UpdateFailure::Invalid,
-                        FailureKind::NoSource => UpdateFailure::NoSource,
-                        FailureKind::Other => UpdateFailure::Other,
-                    },
-                    detail,
-                },
-            },
-            warning: c.warning,
-        }),
-        last_ok_ms: info.last_ok_ms.map(|t| t as i64),
+        failing_from_ms: adding::failing_from(last_check.as_ref(), last_ok_ms),
+        last_check,
+        last_ok_ms,
     })
 }
 
