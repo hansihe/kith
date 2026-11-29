@@ -194,6 +194,64 @@ CI, used with each user's own servers.
 - **Pages** see the backends as `kith.backends`, each with its URL and a
   connection like the app's own ([web-apps.md](web-apps.md#other-servers-backends)).
 
+### The default backend (planned)
+
+Not built yet; see the [roadmap](roadmap.md). An app has at most one
+server at its own origin. An iroh app's is its server. A signed app can
+have one too: its **default backend**. Its pages then use it as an iroh
+app's pages use their server (`fetch("/api/todos")`: same origin, no CORS,
+no Kith API), and most apps need nothing else. Other backends stay on their
+own hosts, for the apps that really use several servers.
+
+| An app with | Default backend | Other backends |
+|---|---|---|
+| no backend | none | none |
+| one server | yes | none |
+| one server, and others the user adds | yes | `kith.addBackend` |
+| only servers the user adds | none | `kith.addBackend` |
+
+- **The app declares it**, in `kith.manifest`: `"backend": "optional"` or
+  `"required"`. Without it the app has none, and Kith offers none. For a
+  required one, Kith asks for a server's link when the app is added
+  ("*App* needs a server"), and the window asks the same while there is
+  none.
+- **The user chooses it**, not the app. The add link can carry it
+  (`&backend=<ticket>[&invite=<token>]`, [Links](#links)), app info has
+  Server, then Change server (a link), and a link with a backend for an
+  app the phone has asks "Switch *App* to *server*?". The decisions are
+  `tunnel-ffi`'s, so Android and the Mac do the same.
+- **At the app's origin, for data only.** For a request to a signed app's
+  origin: listed files (`GET`, `HEAD`) come from the store and unlisted
+  navigations get the `fallback`, as now; everything else goes to the
+  default backend when its `Sec-Fetch-Dest` can't run code: `empty`
+  (fetch, XHR, EventSource, beacons), `websocket`, `image`, `audio`,
+  `video`, `track`, `font`. Documents, frames, scripts, workers,
+  stylesheets, `object` and `embed`, and requests without Fetch Metadata,
+  are refused (`404`). So everything that runs at the app's origin is
+  still the publisher's signed code. The browser sets these headers, never
+  the page. Kith adds `Vary: Sec-Fetch-Dest`, so the HTTP cache never
+  gives a response fetched as data to a script, and `X-Content-Type-Options:
+  nosniff`. A form post that navigates doesn't reach the backend; pages use
+  fetch.
+- **What it sees**: `Host: <app id>.alt` and same-origin requests, with
+  `from` as any backend gets. The phone's identity for it is its identity
+  for a backend ([Phone identity](#phone-identity)), and its cookies are
+  the app origin's.
+- **Switching** clears the app origin's cookies (the old server's would
+  otherwise go to the new one), keeps local storage and IndexedDB (they're
+  the signed code's), pairs with the new server through the link's invite
+  and reloads the app's windows. Removing an optional one is the same
+  without a new server.
+- **Pages** see it as `kith.connection`, as an iroh app's pages see their
+  server, and as `kith.server` (`id`, `name`, `connection`, or null), so a
+  page can keep its caches per server. `kith.server` is an iroh app's own
+  server too. Neither is on `kith.backends`.
+- **Offline**: the pages load from the store, so no offline screen covers
+  them. The window shows the connection as for an iroh app (the status
+  pill on Android, the subtitle on the Mac), and pages get `offline` and
+  `online`.
+- **An iroh app** can't switch: its pages come from its server.
+
 ## Signed apps
 
 A signed app is a directory of static files (a build output) with a
@@ -232,6 +290,8 @@ The format and its limits are in
   is served for navigations to unlisted paths, for client-side routing.
 - **`source` and `bundle`** (optional) say where updates come from
   ([Sources](#sources)).
+- **`backend`** (planned; optional): `"optional"` or `"required"`, whether
+  the app takes a [default backend](#the-default-backend-planned).
 - Name, icons, display mode and colours stay in the standard web app
   manifest, which Kith already reads. `kith.manifest` is only about
   identity and integrity.
@@ -252,7 +312,9 @@ already.
   `If-None-Match` gets a `304`. No range requests yet.
 - Navigations (`Sec-Fetch-Mode: navigate`, or without Fetch Metadata an
   `Accept` with `text/html`) to unlisted paths get the `fallback`; other
-  unlisted paths are 404. `/kith.manifest` is the manifest, so a page can
+  unlisted paths are 404 (planned: data requests go to the app's
+  [default backend](#the-default-backend-planned), when it has one).
+  `/kith.manifest` is the manifest, so a page can
   read its own version. The tunnel's own manifest fetch asks for the page
   as a navigation that isn't a document (`Sec-Fetch-Dest: empty`), so it
   gets the fallback but doesn't apply an update.
@@ -305,6 +367,32 @@ the key is the app: a file signed by another key is another app. An app
 from a file is saved as `kith://add?app=<key>`, which adds it on each start
 from the store but can't install it: if the store is lost, only opening the
 file again does.
+
+### Links
+
+Planned: one link names everything an app is made of, each part chosen
+independently:
+
+```
+kith://add?app=<id>&src=<https base URL>                pages published on a static host
+kith://add?app=<id>&share=<install secret>              pages shared from a computer
+          …&backend=<ticket>[&invite=<token>]           and its default backend
+```
+
+- **Pages**: `src=`, `share=` ([Sharing from your own
+  machine](#sharing-from-your-own-machine-planned)), or none for an app
+  from a file. An iroh app's link (`ticket=`) stays as it is: its server
+  is its pages and its default backend at once.
+- **The default backend** (`backend=`, an endpoint ticket, with an invite
+  as in an iroh app's link): only for an app whose manifest takes one
+  ([The default backend](#the-default-backend-planned)).
+- **Adding is all or nothing**: an add whose invite is refused installs
+  nothing. For an app the phone has, a link updates the pages from there
+  ([Sources](#sources)) and offers to switch servers only if its backend
+  is another server; a backend the phone is paired with already skips the
+  invite, so a used one changes nothing.
+- **Other backends** have no place in the link: the pages ask for them
+  (`kith.addBackend`).
 
 ### Sources
 
@@ -471,9 +559,11 @@ know their host sees this; users see the host in app info.
 
 ## Sharing from your own machine (planned)
 
-Not built yet; see the [roadmap](roadmap.md). For an app without a backend
-that you just want on your phone: build it, run one command, scan the code.
-To update it, run the same command again.
+Not built yet; see the [roadmap](roadmap.md). For an app you just want on
+your phone: build it, run one command, scan the code. To update it, run
+the same command again. With `--upstream`, the same command also serves
+its [default backend](#the-default-backend-planned)
+([With a backend](#with-a-backend)).
 
 ```
 $ kith share ./dist
@@ -560,10 +650,11 @@ install-secret = "<install secret>"
   directory. When no file changed since the last run (its manifest is kept
   next to the key), the version stays, so running it again doesn't make
   phones update for nothing.
-- **Devices have no identity here.** After installing or staging a
-  version, the phone sends `POST /done` with the version, so `kith share`
-  can say a device has it; it doesn't learn which one. Anyone with the
-  secret (or the link) can install, and revoking is changing the secret.
+- **Devices have no identity for the pages.** After installing or staging
+  a version, the phone sends `POST /done` with the version, so `kith
+  share` can say a device has it; it doesn't learn which one. Anyone with
+  the secret (or the link) can install, and revoking is changing the
+  secret. Only a backend pairs devices.
 - **One machine at a time**: two runs with the same key compete for the
   same endpoint id.
 
@@ -601,6 +692,49 @@ The same on Android and the Mac: adding, checks and their state are
 installs need the new link, and devices that have the app stop getting
 updates ("The install secret changed") until they scan the new code. That's
 the only way to revoke: there's no list of devices.
+
+### With a backend
+
+```toml
+upstream = "127.0.0.1:3000"   # in kith.toml, or --upstream
+```
+
+`kith share` then also runs the app's default backend: `kith serve`'s
+server (`kith-server` with `proxy_to_tcp`) in the same process, in front
+of the upstream. The app's manifest says it takes a backend
+(`"backend": "optional"`, or `"required"`).
+
+Pairing needs state somewhere, and the backend keeps it. Getting the code
+never does: the pages still come with the install secret alone, so
+`kith.toml` never changes when a device is added.
+
+- **Its own key and state**, not the signing key: a `kith serve` state
+  directory (the server's key, allowed phones, invites), by default in the
+  user's config directory (`backends/<app id>/`), or `--state`. So the
+  backend can later move to another machine (`kith serve --state` there)
+  while the signing key stays offline, and losing its state only means
+  pairing the devices again: the phone's data is the app origin's, not the
+  backend's.
+- **One invite per run**, for any number of devices: revoked when the run
+  stops, and expiring after a day at most. The code on screen works while
+  it's on screen, so the QR stays the same for the run and changes on the
+  next.
+
+  ```
+  kith://add?app=<app id>&share=<install secret>&backend=<ticket>&invite=<token>
+  ✓ A device installed version 1764444000 and paired.
+    Safe to stop (Ctrl+C), or scan the code on more devices.
+  ```
+
+  `kith serve --invite` keeps its single-use invite: it runs for months.
+- **Updates and pairing are independent.** A device gets new pages with the
+  install secret, paired or not. Removing a phone from the backend
+  (`kith serve remove`) cuts off its data, not its code, which it has
+  anyway.
+- **An old code**: on a new device, an expired invite fails the add ("This
+  code has expired: run `kith share` again") and installs nothing. On a
+  device that has the app and is paired, scanning it only updates the
+  pages.
 
 ## The tunnel (phone side)
 
@@ -896,7 +1030,8 @@ looks for them.
   installed again from its source when the list loads, and a window's Try
   again does the same if that failed.
 - Signed apps have no status pill, connection sheet or Connection menu
-  item.
+  item (planned: one with a [default backend](#the-default-backend-planned)
+  has them, for that server).
 
 ### Manifests
 
