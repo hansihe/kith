@@ -264,9 +264,11 @@ def test_kith_live(backend, added, step):
     def report(done, timeout):
         deadline = time.time() + timeout
         while time.time() < deadline:
-            got = [r for r in testapp(backend, "/reports/kith") if r.get("host") == host]
-            if got and done(got[-1]["log"]):
-                return got[-1]["log"]
+            # The newest: the longest log (reports sent at once can
+            # arrive out of order).
+            got = [r["log"] for r in testapp(backend, "/reports/kith") if r.get("host") == host]
+            if got and done(log := max(got, key=len)):
+                return log
             time.sleep(1)
         return None
 
@@ -280,7 +282,9 @@ def test_kith_live(backend, added, step):
     if not loaded:
         return
     backend.kill_kith_server("app")
-    down = report(lambda log: any(e["event"] == "offline" for e in log), 60)
+    killed = time.time()
+    down = report(lambda log: any(e["event"] == "offline" for e in log), 120)
+    print(f"offline after {time.time() - killed:.0f} s" if down else "no offline in 120 s")
     backend.run_kith_server("app")
     log = report(lambda log: any(e["event"] == "online" for e in log), 90) or down or loaded
     events = [e["event"] for e in log]

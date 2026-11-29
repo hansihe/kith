@@ -100,8 +100,10 @@ The agent, the per-app bundles and the windows' engine work
   app details (backends, signed-app updates), `.kith` files, adding an
   unknown `.alt` app from a link.
 - **The agent:** the daily update check, the master secret in the Keychain.
-- **Distribution:** Developer ID signing, notarization, a release build in
-  CI, Intel Macs (x86_64).
+- **Distribution:** releases are self-signed, not notarized (Gatekeeper
+  asks on each download; see [releasing.md](releasing.md#the-mac-app)): a
+  Developer ID and notarization would end that. An updater, Intel Macs
+  (x86_64).
 - **WebKit gaps:** six connections per host; no `setAppBadge` or Push API.
 
 ## Distribution

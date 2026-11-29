@@ -290,6 +290,7 @@
                 pkgs.nodejs
                 pkgs.websocat
                 pkgs.nixfmt
+                pkgs.rcodesign
               ];
 
               FIREFOX = firefoxBin;
@@ -306,6 +307,9 @@
           # The toolchain alone, for host cargo (CI's fmt and clippy): a far
           # smaller closure to cache than the Android SDK's.
           rust = pkgs.mkShell { packages = [ rustToolchain ]; };
+
+          # Signing the Mac app (macos/release.sh).
+          mac-release = pkgs.mkShell { packages = [ pkgs.rcodesign ]; };
 
           # The app's build plus what scripts/update-licenses.sh needs (CI).
           licenses = pkgs.mkShell (

@@ -18,6 +18,12 @@ enum AgentRegistration {
 
     /// What to tell the user, if anything.
     static func ensure() async -> String? {
+        // A downloaded Kith.app not yet moved runs from a read-only copy
+        // at a random path (App Translocation), which the agent's plist
+        // and every app bundle would then name.
+        if Bundle.main.bundlePath.contains("/AppTranslocation/") {
+            return "Move Kith to your Applications folder with the Finder, then open it from there."
+        }
         guard let label = Bundle.main.object(forInfoDictionaryKey: AgentXPC.Key.label) as? String,
             let binary = AgentXPC.agentBinary
         else { return "Kith.app names no agent." }
