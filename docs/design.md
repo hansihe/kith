@@ -913,6 +913,19 @@ and the CA and opens a `WKWebView`:
   agent's `backendRequestRefusal` says nothing. The agent sends the view
   with the saved backend before its answer, so the page finds it, named,
   on `kith.backends`.
+- **Dialogs** (`KithWindow/WebDialogs.swift`): alert, confirm, prompt,
+  leaving a page that asks, and sending a form again (back or forward to
+  its page; WebKit reloads such a page with a GET) are sheets on the
+  window. Leaving needs a private UI delegate method; without it WebKit
+  leaves without asking. File inputs get the open panel, as a sheet,
+  limited to the input's `accept` when every type in it is known here
+  (private API again: `WKOpenPanelParameters` has no accept types in
+  public). WebKit draws `<select>` and the date and time inputs itself.
+  Popups are allowed, as on the phone, and go where links go.
+- **Downloads** (`KithWindow/Downloads.swift`): attachments, `<a
+  download>` and types WebKit can't show go to `~/Downloads`, numbered
+  past the names there, with their progress on the file in the Finder
+  and the Dock, quarantined. The phone has no downloads yet.
 
 What differs from Gecko:
 

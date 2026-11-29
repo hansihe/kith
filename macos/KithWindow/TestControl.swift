@@ -12,9 +12,14 @@
 //   action as a click does); refused while it's disabled.
 // - {"op": "set", "id": ..., "value": ...}: a text field's text.
 // - {"op": "js", "script": ...}: runs the script in the page (as an async
-//   function body, in the page's world) and answers its value.
+//   function body, in the page's world) and answers its value; an error
+//   after 10 s (while the page waits in alert(), it runs nothing).
 // - {"op": "front"}: the window in front of the others, without taking
 //   focus from the app that has it.
+// - {"op": "pick", "paths": [...]}: the next file input gets these files
+//   (none: as if cancelled) without the open panel.
+// - {"op": "panel"}: whether the open panel is up; {"op": "cancel-panel"}
+//   cancels it.
 //
 // Answers are {"ok": true, ...} or {"ok": false, "error": ...}.
 
@@ -23,6 +28,14 @@
     import WebKit
 
     enum TestControl {
+        /// The answer for the next file input, from `pick`.
+        private static var pick: [URL]?
+
+        static func takePick() -> [URL]? {
+            defer { pick = nil }
+            return pick
+        }
+
         static func start(_ app: AppWindow) {
             guard let dir = ProcessInfo.processInfo.environment["KITH_TEST_CONTROL"] else { return }
             let path = "\(dir)/\(app.host.prefix(16)).sock"
@@ -100,9 +113,19 @@
                 reply(["ok": true])
             case "js":
                 guard let webView = app.webView else { return fail("no page") }
+                var answered = false
+                let once = { (answer: [String: Any]) in
+                    if !answered { reply(answer) }
+                    answered = true
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+                    once(["ok": false, "error": "timed out"])
+                }
                 webView.callAsyncJavaScript(
                     request["script"] as? String ?? "", arguments: [:], in: nil, in: .page
                 ) { result in
+                    let reply = once
+                    let fail = { once(["ok": false, "error": $0]) }
                     switch result {
                     case .success(let value):
                         let json = JSONSerialization.isValidJSONObject([value]) ? value : String(describing: value)
@@ -111,6 +134,15 @@
                         fail(String(describing: error))
                     }
                 }
+            case "pick":
+                pick = (request["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
+                reply(["ok": true])
+            case "panel":
+                reply(["ok": true, "open": app.dialogs.openPanel != nil])
+            case "cancel-panel":
+                guard let panel = app.dialogs.openPanel else { return fail("no open panel") }
+                panel.cancel(nil)
+                reply(["ok": true])
             case "front":
                 guard let window = app.window else { return fail("no window") }
                 window.orderFrontRegardless()
@@ -120,8 +152,8 @@
             }
         }
 
-        /// The view with accessibility identifier `id`, in any window
-        /// (sheets are windows too).
+        /// The view with accessibility identifier `id`, in any window on
+        /// screen (sheets are windows too).
         private static func find(_ id: String) -> NSView? {
             func search(_ view: NSView) -> NSView? {
                 if view.accessibilityIdentifier() == id { return view }
@@ -130,7 +162,7 @@
                 }
                 return nil
             }
-            for window in NSApp.windows {
+            for window in NSApp.windows where window.isVisible {
                 if let root = window.contentView?.superview ?? window.contentView, let found = search(root) {
                     return found
                 }

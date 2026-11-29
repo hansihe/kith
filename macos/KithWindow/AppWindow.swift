@@ -15,6 +15,7 @@
 //   agent keeps current (`ClientProtocol.viewChanged`). Its `kith` message
 //   handler answers the app's own origin only: for the view, and for
 //   kith.addBackend, which asks the user here.
+// - The page's dialogs and file inputs: WebDialogs. Downloads: Downloads.
 
 import AppKit
 import Network
@@ -24,7 +25,7 @@ import os
 
 let log = Logger(subsystem: "com.bukholm.kith", category: "window")
 
-final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,
+final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate,
     WKScriptMessageHandlerWithReply, ClientProtocol
 {
     let host: String
@@ -44,6 +45,10 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     private var scriptKey = ""
     /// A page's kith.addBackend waiting for the user: one at a time.
     private var backendRequest: ((Any?, String?) -> Void)?
+    private(set) lazy var dialogs = WebDialogs(
+        appHost: host, label: { [unowned self] in config?.label ?? host },
+        openRequest: { [unowned self] in openNewWindow($0) })
+    private let downloads = Downloads()
 
     init(host: String) {
         self.host = host
@@ -114,6 +119,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "kith")
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         #if DEBUG
             // The end-to-end checks' windows open behind whatever the user
             // has in front (a launch from a terminal doesn't take focus),
@@ -124,7 +130,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         #endif
         let webView = WKWebView(frame: .init(x: 0, y: 0, width: 1000, height: 720), configuration: configuration)
         webView.navigationDelegate = self
-        webView.uiDelegate = self
+        webView.uiDelegate = dialogs
         webView.allowsBackForwardNavigationGestures = true
         let window = NSWindow(
             contentRect: webView.frame,
@@ -139,6 +145,8 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         }
         self.webView = webView
         self.window = window
+        dialogs.window = window
+        downloads.window = window
         installScript()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
@@ -347,17 +355,25 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         guard let url = action.request.url?.absoluteString else { return decisionHandler(.cancel) }
+        // `<a download>` (same origin, or blob: and data:) saves the file.
+        let allow: WKNavigationActionPolicy = action.shouldPerformDownload ? .download : .allow
         if let frame = action.targetFrame, !frame.isMainFrame {
-            return decisionHandler(frameAllowed(appHost: host, url: url) ? .allow : .cancel)
+            return decisionHandler(frameAllowed(appHost: host, url: url) ? allow : .cancel)
+        }
+        guard action.targetFrame != nil else {
+            // window.open / target=_blank: here, for now.
+            decisionHandler(.cancel)
+            return openNewWindow(action.request)
         }
         switch navigation(appHost: host, url: url) {
         case .same, .inline:
-            if action.targetFrame == nil {
-                // window.open / target=_blank: here, for now.
-                webView.load(action.request)
-                return decisionHandler(.cancel)
+            // Sending a form again (back or forward to its page). A reload
+            // of such a page is a GET in WebKit: nothing is sent again.
+            let again: Set<WKNavigationType> = [.formResubmitted, .reload, .backForward]
+            if again.contains(action.navigationType), action.request.httpMethod == "POST" {
+                return dialogs.confirmResend { decisionHandler($0 ? allow : .cancel) }
             }
-            decisionHandler(.allow)
+            decisionHandler(allow)
         case .drop(let why):
             log.info("dropped \(url, privacy: .public): \(why, privacy: .public)")
             decisionHandler(.cancel)
@@ -370,6 +386,37 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         }
     }
 
+    /// A load meant for a new window: this window has the app's own pages,
+    /// and the others go where links to them go.
+    private func openNewWindow(_ request: URLRequest) {
+        guard let url = request.url else { return }
+        switch navigation(appHost: host, url: url.absoluteString) {
+        case .same, .inline: webView?.load(request)
+        case .drop(let why): log.info("dropped \(url, privacy: .public): \(why, privacy: .public)")
+        case .app(let other): openApp(other, url: url)
+        case .out: NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Responses to save rather than show: attachments, and what WebKit
+    /// can't show.
+    func webView(
+        _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        let disposition = (response.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")
+        let attachment = disposition?.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment")
+        decisionHandler(attachment == true || !response.canShowMIMEType ? .download : .allow)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        download.delegate = downloads
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        download.delegate = downloads
+    }
+
     /// Another app's page: in that app's bundle.
     private func openApp(_ other: String, url: URL) {
         let id = bundleIdPrefix + other.dropLast(".alt".count)
@@ -379,14 +426,6 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
             return
         }
         NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-    }
-
-    func webView(
-        _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-        for action: WKNavigationAction, windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        // Decided in decidePolicyFor (targetFrame nil).
-        nil
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -474,9 +513,16 @@ public func kithWindowMain() -> Int32 {
     app.delegate = delegate
     app.setActivationPolicy(.regular)
     // Quit properly on SIGTERM too, so WebKit keeps what the page stored.
+    // AppKit doesn't quit with a sheet up: those end first (answered as
+    // cancelled, or "stay").
     signal(SIGTERM, SIG_IGN)
     sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-    sigterm?.setEventHandler { NSApp.terminate(nil) }
+    sigterm?.setEventHandler {
+        for window in NSApp.windows {
+            if let sheet = window.attachedSheet { window.endSheet(sheet) }
+        }
+        DispatchQueue.main.async { NSApp.terminate(nil) }
+    }
     sigterm?.resume()
     #if DEBUG
         // `kill -USR1 <pid>`: the page's text into the log, to see where a

@@ -39,7 +39,7 @@ in no particular order within each group.
   on Google's barcode library, so phones without Google services keep
   working.
 - **Browser features:** permission prompts (camera, microphone, location,
-  notifications), downloads, Web Share, the colour picker, HTTP
+  notifications), downloads (the Mac app has them), Web Share, the colour picker, HTTP
   authentication, the long-press menu on links and images, element
   fullscreen.
 - **32-bit ARM** (`armeabi-v7a`) isn't built; only `arm64-v8a` and
@@ -94,7 +94,7 @@ The agent, the per-app bundles and the windows' engine work
 ([design.md](design.md#the-mac-app)); missing for a first version:
 
 - **In app windows:** the update bar, the leave confirmation
-  for leaves no tap started, JS dialogs, file uploads and downloads,
+  for leaves no tap started, a list of downloads,
   `window.open` into new windows, `theme_color`, several windows per app.
 - **Kith.app's UI:** the add sheet (probe, pair, name), connection states,
   app details (backends, signed-app updates), `.kith` files, adding an

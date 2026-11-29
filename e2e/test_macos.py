@@ -10,7 +10,9 @@ backends by the debug build's `kith://debug-backend` link. Each app opens
 in its generated bundle, given the page's URL; the page posts its checks
 to the test app."""
 
+import hashlib
 import json
+import os
 import plistlib
 import shutil
 import socket
@@ -40,7 +42,16 @@ def sh(*args, check=True):
 
 
 def kill(pattern):
+    """Quits what runs from `pattern` (so WebKit keeps what pages stored),
+    and kills what's left after 10 s: a window still up would get the
+    next run's URLs."""
     sh("/usr/bin/pkill", "-f", pattern, check=False)
+    deadline = time.time() + 10
+    while sh("/usr/bin/pgrep", "-f", pattern, check=False).returncode == 0:
+        if time.time() > deadline:
+            sh("/usr/bin/pkill", "-9", "-f", pattern, check=False)
+            break
+        time.sleep(0.2)
 
 
 def reset():
@@ -344,3 +355,143 @@ def test_backend_request(args, backend, added, step):
          and added_backend.get("name") == "Extra" and added_backend.get("listed") is True
          and yes.get("backendschange", 0) >= 1 and yes.get("backends") == [app_id],
          json.dumps(yes))
+
+
+def test_dialogs(backend, added, step, out):
+    """The page's dialogs (the test app's /dialogs, without the pickers,
+    which WebKit draws itself), answered through the window's test
+    control: alert, confirm, prompt; the open panel, cancelled, then a
+    file given to the input without it; a popup with no click before it,
+    allowed; leaving a page that asks (stay, then leave). A reload of a
+    page a form gave is a GET in WebKit, with nothing to ask."""
+    host = backend.app_host
+    if host not in added:
+        pytest.skip("no bundle")
+    testapp(backend, "/reports/dialogs", method="DELETE")
+    open_in(added[host], f"https://{host}/dialogs?pickers=0")
+
+    def at(name, timeout=30):
+        wait_control(host, f"page at {name}", lambda a: a.get("value") == f"dialogs:{name}", "js",
+                     script="return document.title", timeout=timeout)
+
+    def tap(element):
+        # Later, so the click's alert doesn't hold up the answer; WebKit
+        # passes the click's user action on to a timer that soon.
+        control(host, "js", script=f"setTimeout(() => document.getElementById('{element}').click())")
+
+    def reported(name, timeout=30):
+        return wait_for(f"report {name}", lambda: next(
+            (r for r in testapp(backend, "/reports/dialogs") if r["step"] == name), None), timeout)
+
+    def sheet(control_id):
+        wait_control(host, f"sheet with {control_id}", lambda a: a.get("found"), "find", id=control_id, timeout=20)
+
+    def answer(button):
+        sheet(button)
+        clicked = control(host, "click", id=button)
+        if not clicked.get("ok"):
+            raise TimeoutError(f"{button}: {clicked}")
+
+    upload = CONTROL / "upload.txt"
+    upload.write_bytes(os.urandom(3000).hex().encode())
+    failed = None
+    panel = {}
+    try:
+        at("start", 60)
+        control(host, "front")
+        tap("start")
+        answer("prompt_ok")
+        reported("alert")
+        answer("prompt_ok")
+        reported("confirm")
+        sheet("prompt_field")
+        control(host, "set", id="prompt_field", value="Kith tester")
+        answer("prompt_ok")
+        reported("prompt")
+
+        at("file-cancel")
+        tap("file-input-cancel")
+        panel = wait_control(host, "the open panel", lambda a: a.get("open"), "panel", timeout=20)
+        control(host, "cancel-panel")
+        reported("file-cancel")
+        at("file")
+        control(host, "pick", paths=[str(upload)])
+        tap("file-input")
+        reported("file")
+
+        reported("popup", 40)
+        at("unload")
+        tap("unload")
+        answer("prompt_stay")
+        reported("unload-stay")
+        at("unload-again")
+        tap("unload-again")
+        answer("prompt_leave")
+        reported("unload-leave")
+        reported("done")
+    except TimeoutError as e:
+        failed = f"timed out waiting for {e}"
+    got = {r["step"]: r["value"] for r in testapp(backend, "/reports/dialogs")}
+    step("dialogs: all answered", failed is None, failed or "")
+    for key, want in {"alert": "returned", "confirm": True, "prompt": "Kith tester"}.items():
+        step(f"dialog: {key}", got.get(key) == want, f"got {got.get(key)!r}, expected {want!r}")
+    step("dialog: open panel up, cancel reported", panel.get("open") and got.get("file-cancel") == "cancelled",
+         json.dumps(panel))
+    sent = got.get("file") or {}
+    digest = hashlib.sha256(upload.read_bytes()).hexdigest()
+    step("dialog: file upload, hash verified",
+         sent.get("name") == "upload.txt" and sent.get("sha256") == digest
+         and (sent.get("upload", {}).get("files") or [{}])[0].get("sha256") == digest, json.dumps(sent))
+    step("dialog: popup allowed, opened in the window", got.get("popup") == "loaded")
+    step("dialog: before-unload (stay, then leave)",
+         got.get("unload-stay") == "stayed" and got.get("unload-leave") == "left")
+    sent_again = [line.split(" /")[0].split()[-1] for line in (out / "testapp.log").read_text().splitlines()
+                  if "/dialogs?phase=repost" in line]
+    step("dialog: a form's page reloaded by GET, not sent again",
+         got.get("repost") == "resent" and sent_again == ["POST", "GET"], f"{got.get('repost')!r}, {sent_again}")
+
+
+def test_downloads(backend, added, step):
+    """Downloads into the test control's downloads/: an attachment, `<a
+    download>`, a type WebKit can't show, a blob, and the same name again
+    (numbered). Each is quarantined."""
+    host = backend.app_host
+    if host not in added:
+        pytest.skip("no bundle")
+    downloads = CONTROL / "downloads"
+    shutil.rmtree(downloads, ignore_errors=True)
+    open_in(added[host], f"https://{host}/poll")
+    pattern = bytes(i % 251 for i in range(100_000))
+    cases = [
+        ("attachment", "attached.bin", "'/download?name=attached.bin'", None, pattern),
+        ("<a download>", "chosen.txt", "'/download?type=text/plain&size=3000'", "chosen.txt", pattern[:3000]),
+        ("can't show", None, "'/download?type=application/x-kith-test&size=2000'", None, pattern[:2000]),
+        ("blob", "blob.txt", "URL.createObjectURL(new Blob(['hello blob']))", "blob.txt", b"hello blob"),
+        ("same name again", "attached 2.bin", "'/download?name=attached.bin'", None, pattern),
+    ]
+    try:
+        wait_control(host, "the page", lambda a: a.get("value") == "/poll", "js",
+                     script="return document.readyState === 'complete' ? location.pathname : null", timeout=60)
+    except TimeoutError as e:
+        step("downloads: the page", False, str(e))
+        return
+    for what, name, href, attr, body in cases:
+        before = set(downloads.glob("*")) if downloads.exists() else set()
+        control(host, "js", script=(
+            f"const a = document.createElement('a'); a.href = {href};"
+            + (f" a.download = {json.dumps(attr)};" if attr else "")
+            + " document.body.append(a); a.click(); a.remove();"))
+
+        def arrived():
+            new = [p for p in downloads.glob("*") if p not in before] if downloads.exists() else []
+            return next((p for p in new if p.stat().st_size == len(body)), None)
+
+        try:
+            path = wait_for(what, arrived, 30)
+        except TimeoutError:
+            step(f"download: {what}", False, f"nothing in {downloads}: {sorted(p.name for p in downloads.glob('*'))}")
+            continue
+        time.sleep(0.5)  # the quarantine comes once WebKit is done
+        quarantine = sh("/usr/bin/xattr", "-p", "com.apple.quarantine", str(path), check=False)
+        step(f"download: {what}", (name is None or path.name == name) and path.read_bytes() == body
+             and quarantine.returncode == 0, f"{path.name}, quarantine: {quarantine.stdout.strip()!r}")
