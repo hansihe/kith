@@ -1,9 +1,9 @@
 # Kith
 
-Kith makes it simple to get a self hosted web app on your phone or desktop without
-needing to expose it publicly.
+Kith an app onto your phone or mac with a single command.
 
-Pair your device to your host by generating an invite link or QR code.
+Make a web app, host it on any machine or laptop, get it on your device immediately
+and privately with an invite link or QR code.
 
 It uses [iroh](https://iroh.computer) to make a direct tunnel from your phone
 or computer to the host.
