@@ -179,11 +179,16 @@ once, `KITH_TEST_AUTO_ADD`: the sheet's buttons aren't clicked) and the debug bu
 `kith://debug-backend` links, waits for each app's bundle, and opens the
 check pages in them. Check 12 (more than six connections per host) is a
 known WebKit gap: reported, and failing only if it starts to pass. Then
-`window.kith` live, as `--network` does on the phone (the app's server
+`window.kith` live, as `--network` does on the phone (the page's media
+queries at load: `(hover: hover)`, where the phone has none; the app's
+server
 killed and started again: unreachable within 20 s by the tunnel's log,
 since the page can't report while its server is down, then `offline` and
 `online` on a new connection in the page's log),
-and `kith.addBackend`: a page of the other app asks for the app's server
+the offline screen (a page loaded while the app's server is down shows
+it, and loads by itself once the server is back: the window's
+`OFFLINE_SHOWN` and `OFFLINE_RECOVERED` in the tunnel's log), and
+`kith.addBackend`: a page of the other app asks for the app's server
 (a fresh invite), and the sheet is answered no and then yes with a name.
 Then the dialogs page, as `--ui` does on the phone but without the
 pickers WebKit draws itself (alert, confirm, prompt, the open panel
@@ -246,7 +251,8 @@ test app's port is reversed over adb, for check 9. Output goes to
   navigation bar override); Recents labels; pinned and recent shortcuts;
   and removal.
 - **`--network`** checks the status pill, sheet, bar dot, offline screen,
-  list and `window.kith` while it breaks things: a `kith serve` killed and
+  list and `window.kith` (and the page's media queries: no
+  `(hover: hover)`) while it breaks things: a `kith serve` killed and
   restarted, airplane mode, Wi-Fi off with mobile data on, Kith
   force-stopped (the next connection must be direct, from remembered
   addresses), and the phone removed from a server. It changes the device's

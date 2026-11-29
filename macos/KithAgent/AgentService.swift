@@ -107,7 +107,14 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
     func onState(host: String, state: ServerState) {
         queue.async {
             self.states[host] = state
-            self.sendApps(self.tunnel.apps())
+            let apps = self.tunnel.apps()
+            self.sendApps(apps)
+            guard let app = apps.first(where: { $0.host == host }),
+                let data = try? JSONEncoder().encode(self.windowState(app))
+            else { return }
+            for (connection, window) in self.windows where window == host {
+                (connection.remoteObjectProxy as? ClientProtocol)?.stateChanged(data)
+            }
         }
     }
 
@@ -180,12 +187,22 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             failingFromMs: info.failingFromMs, lastCheckMs: info.lastCheck?.atMs, lastCheck: found)
     }
 
+    /// What `app`'s windows know of its server. A signed app has none: it
+    /// is always there. On the queue.
+    private func windowState(_ app: SavedApp, _ state: ServerState? = nil) -> WindowState {
+        if app.signed { return WindowState(connection: .connected(relayed: false, rttMs: 0), lastSeenMs: nil) }
+        let state = state ?? states[app.host] ?? tunnel.state(host: app.host)
+        return WindowState(
+            connection: Self.connection(state?.connection),
+            lastSeenMs: [app.lastSeenMs, state?.lastConnectedMs].compactMap { $0 }.max())
+    }
+
     private static func connection(_ state: ConnectionState?) -> Connection {
         switch state {
         case nil, .idle: .idle
         case .connecting: .connecting
         case .connected(let path, let rtt): .connected(relayed: path == .relay, rttMs: rtt)
-        case .unreachable(let since, _): .unreachable(sinceMs: since)
+        case .unreachable(let since, let error): .unreachable(sinceMs: since, error: error)
         case .notPaired: .notPaired
         }
     }
@@ -235,9 +252,10 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             }
             return views[host] ?? "null"
         }
+        let state = queue.sync { windowState(app) }
         let config = WindowConfig(
             port: proxy.port, password: proxy.password, ca: proxy.caDer, startUrl: app.startUrl,
-            chrome: Self.chrome(app), view: view)
+            chrome: Self.chrome(app), view: view, state: state)
         reply(try? JSONEncoder().encode(config), nil)
     }
 
@@ -389,6 +407,27 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
                 log.error("adding a backend failed: \(String(describing: error), privacy: .public)")
                 reply(nil, String(describing: error))
             }
+        }
+    }
+
+    func retry(host: String, reply: @escaping (Data) -> Void) {
+        let tunnel = tunnel
+        Task.detached {
+            guard let app = tunnel.apps().first(where: { $0.host == host }) else {
+                let gone = WindowState(connection: .unreachable(sinceMs: 0, error: "not on the list"), lastSeenMs: nil)
+                return reply((try? JSONEncoder().encode(gone)) ?? Data())
+            }
+            var state: ServerState?
+            var failure: String?
+            if !app.signed {
+                do { state = try await tunnel.retry(host: host) } catch { failure = String(describing: error) }
+            }
+            let answer = self.queue.sync {
+                var answer = self.windowState(app, state)
+                if let failure { answer.connection = .unreachable(sinceMs: 0, error: failure) }
+                return answer
+            }
+            reply((try? JSONEncoder().encode(answer)) ?? Data())
         }
     }
 

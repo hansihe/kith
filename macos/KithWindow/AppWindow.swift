@@ -1,247 +1,161 @@
-// An app's window, in its generated bundle's process (KithStub loads this
-// framework and calls `kith_window_main`). The bundle's Info.plist names
-// the app (`KithAppHost`) and the agent; the agent hands over the proxy
-// and the CA.
+// One of an app's windows (AppProcess has the process and the rest): a
+// WKWebView of the app's pages.
 //
-// - WebKit's default data store, which is per bundle id: per app.
-// - A SOCKS5 proxy for `.alt` only, the app's host as the username, so the
-//   tunnel lets this window reach this app and its backends only.
-// - The tunnel's CA as the only anchor for `.alt`, in this window only
-//   (with the bundle's ATS exception, see KithAgent/Bundles.swift).
-// - Tracking prevention off (private API): WebKit takes every `.alt` host
-//   for its own site, and would block a backend's cookies.
-// - Where loads go: tunnel-ffi's `navigation` and `frameAllowed`.
-// - window.kith: page.js, a user script given the app's view, which the
-//   agent keeps current (`ClientProtocol.viewChanged`). Its `kith` message
-//   handler answers the app's own origin only: for the view, and for
-//   kith.addBackend, which asks the user here.
+// - Where loads go: tunnel-ffi's `navigation` and `frameAllowed`. A
+//   window.open or target=_blank to the app's own pages opens another
+//   window, in front of this one and the size the page asked for; one
+//   elsewhere goes where a link there goes.
 // - The page's dialogs and file inputs: WebDialogs. Downloads: Downloads.
 // - Around the pages: Chrome (the navigation bar, the theme colour, the
 //   subtitle); the rest is in the menu bar.
+// - Instead of the page while it can't load: Offline (connecting and
+//   offline screens, tunnel-ffi's `Recovery`).
+// - kith.addBackend asks the user in a sheet on the page's window.
+//
+// Closing the window (the user, or the page's window.close()) ends its
+// page: `pagehide` and `unload` run, so a page can close the windows it
+// opened with it.
 
 import AppKit
-import Network
 import TunnelFFI
 import WebKit
-import os
 
-let log = Logger(subsystem: "com.bukholm.kith", category: "window")
-
-final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate,
-    WKScriptMessageHandlerWithReply, ClientProtocol, NSMenuItemValidation
-{
-    let host: String
-    let bundleIdPrefix: String
-    var agent: NSXPCConnection?
-    var config: WindowConfig?
-    var ca: SecCertificate?
-    var window: NSWindow?
-    var webView: WKWebView?
-    /// A URL given before the window was up (opened by a link elsewhere).
-    var pending: URL?
-    private var titleObservation: NSKeyValueObservation?
+final class AppWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, NSMenuItemValidation {
+    private unowned let app: AppProcess
+    let window: NSWindow
+    let webView: WKWebView
+    /// The connecting and offline screens.
+    let offline: Offline
     /// Around the pages: the navigation bar, the tint, the subtitle.
-    private var chrome: Chrome?
-    /// The app's page view (JSON), as the agent last said.
-    private var view = "null"
-    /// What the user script was last made with: the view without its
-    /// round-trip times, which pages read only with other changes.
-    private var scriptKey = ""
-    /// A page's kith.addBackend waiting for the user: one at a time.
-    private var backendRequest: ((Any?, String?) -> Void)?
+    private let chrome: Chrome
     private(set) lazy var dialogs = WebDialogs(
-        appHost: host, label: { [unowned self] in chrome?.chrome.label ?? host },
-        openRequest: { [unowned self] in openNewWindow($0) })
+        appHost: app.host, label: { [unowned self] in app.label },
+        openWindow: { [unowned self] in openWindow($0, $1, $2) },
+        closed: { [unowned self] in window.close() })
     private let downloads = Downloads()
+    private var titleObservation: NSKeyValueObservation?
+    /// Opened by a page, and nothing of the app shown in it yet: a window
+    /// whose first load goes elsewhere closes again.
+    private var blank: Bool
+    /// A page's kith.addBackend waiting for the user.
+    private var backendRequest: ((Any?, String?) -> Void)?
 
-    init(host: String) {
-        self.host = host
-        let id = Bundle.main.bundleIdentifier ?? ""
-        bundleIdPrefix = String(id.dropLast(host.count - ".alt".count))
-    }
+    private var host: String { app.host }
 
-    func applicationWillFinishLaunching(_ note: Notification) {
-        NSApp.mainMenu = mainMenu()
-    }
+    /// A window for `configuration`'s pages: the first (`after` nil, where
+    /// it was last time), or one a page of `after` opened, `size` big.
+    init(app: AppProcess, configuration: WKWebViewConfiguration, size: NSSize?, after opener: AppWindow?) {
+        self.app = app
+        let config = app.config!
+        let frame = NSRect(origin: .zero, size: size ?? NSSize(width: 1000, height: 720))
+        let webView = WKWebView(frame: frame, configuration: configuration)
+        let window = NSWindow(
+            contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered,
+            defer: false)
+        self.webView = webView
+        self.window = window
+        offline = Offline(
+            host: app.host, state: app.state ?? config.state, chrome: config.chrome,
+            load: { [weak webView] in webView?.load(URLRequest(url: $0)) },
+            retry: { [weak app] answer in app?.retryServer(answer) },
+            openKith: { [weak app] in app?.openKith() })
+        chrome = Chrome(window: window, webView: webView, chrome: config.chrome)
+        blank = opener != nil
+        super.init()
 
-    func applicationDidFinishLaunching(_ note: Notification) {
-        #if DEBUG
-            TestControl.start(self)
-        #endif
-        agent = AgentXPC.connect(exporting: self)
-        guard let proxy = agentProxy({ error in self.fail("Kith isn't running: \(error)") }) else {
-            return fail("This app's bundle names no Kith agent.")
-        }
-        proxy.windowConfig(host: host) { data, error in
-            DispatchQueue.main.async {
-                guard let data, let config = try? JSONDecoder().decode(WindowConfig.self, from: data) else {
-                    return self.fail(error ?? "Kith sent nothing.")
-                }
-                self.open(config)
-            }
-        }
-    }
-
-    func application(_ app: NSApplication, open urls: [URL]) {
-        for url in urls where navigation(appHost: host, url: url.absoluteString) == .same {
-            if let webView { webView.load(URLRequest(url: url)) } else { pending = url }
-        }
-    }
-
-    /// The agent, calling `failed` on the main queue if a call can't be
-    /// made or answered.
-    private func agentProxy(_ failed: @escaping (String) -> Void) -> AgentProtocol? {
-        agent?.remoteObjectProxyWithErrorHandler { error in
-            DispatchQueue.main.async { failed(error.localizedDescription) }
-        } as? AgentProtocol
-    }
-
-    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
-
-    private func fail(_ message: String) {
-        log.error("\(self.host, privacy: .public): \(message, privacy: .public)")
-        let alert = NSAlert()
-        alert.messageText = "Can't open this app"
-        alert.informativeText = message
-        alert.runModal()
-        NSApp.terminate(nil)
-    }
-
-    private func open(_ config: WindowConfig) {
-        self.config = config
-        view = config.view
-        ca = SecCertificateCreateWithData(nil, config.ca as CFData)
-
-        let store = WKWebsiteDataStore.default()
-        var proxy = ProxyConfiguration(
-            socksv5Proxy: .hostPort(host: "127.0.0.1", port: .init(rawValue: config.port)!))
-        proxy.applyCredential(username: host, password: config.password)
-        proxy.matchDomains = ["alt"]
-        store.proxyConfigurations = [proxy]
-        trackingPreventionOff(store)
-
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = store
-        configuration.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "kith")
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
-        #if DEBUG
-            // The end-to-end checks' windows open behind whatever the user
-            // has in front (a launch from a terminal doesn't take focus),
-            // where WebKit would throttle and then suspend the page.
-            if ProcessInfo.processInfo.environment["KITH_TEST_UNTHROTTLED"] == "1" {
-                configuration.preferences.inactiveSchedulingPolicy = .none
-            }
-        #endif
-        let webView = WKWebView(frame: .init(x: 0, y: 0, width: 1000, height: 720), configuration: configuration)
         webView.navigationDelegate = self
         webView.uiDelegate = dialogs
         webView.allowsBackForwardNavigationGestures = true
-        let window = NSWindow(
-            contentRect: webView.frame,
-            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let content = NSView(frame: frame)
+        for view in [webView, offline.overlay] {
+            view.frame = content.bounds
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+        }
+        window.isReleasedWhenClosed = false
         window.title = config.chrome.label
-        window.contentView = webView
+        window.contentView = content
         window.delegate = self
-        window.setFrameAutosaveName("main")
         window.tabbingMode = .disallowed
+        if let opener {
+            let top = NSPoint(x: opener.window.frame.minX, y: opener.window.frame.maxY)
+            window.cascadeTopLeft(from: NSPoint(x: top.x + 24, y: top.y - 24))
+        } else {
+            window.setFrameAutosaveName("main")
+        }
         titleObservation = webView.observe(\.title) { [weak window] view, _ in
             if let title = view.title, !title.isEmpty { window?.title = title }
         }
-        self.webView = webView
-        self.window = window
-        chrome = Chrome(window: window, webView: webView, chrome: config.chrome)
-        chrome?.viewChanged(view)
+        chrome.viewChanged(app.view)
         dialogs.window = window
         downloads.window = window
-        installScript()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-
-        let start = pending ?? URL(string: config.startUrl) ?? URL(string: "https://\(host)/")!
-        pending = nil
-        webView.load(URLRequest(url: start))
     }
 
-    // MARK: window.kith
-
-    private static let pageScript: String = {
-        guard let url = Bundle(for: AppWindow.self).url(forResource: "page", withExtension: "js"),
-            let script = try? String(contentsOf: url, encoding: .utf8)
-        else {
-            log.fault("page.js is missing: no window.kith")
-            return "() => {}"
-        }
-        return script
-    }()
-
-    /// page.js with the view now, for the pages from here on.
-    private func installScript() {
-        guard let controller = webView?.configuration.userContentController else { return }
-        scriptKey = Self.withoutRtt(view)
-        let host = String(decoding: (try? JSONEncoder().encode(self.host)) ?? Data("\"\"".utf8), as: UTF8.self)
-        controller.removeAllUserScripts()
-        controller.addUserScript(
-            WKUserScript(
-                source: "(\(Self.pageScript))(\(view), \(host));", injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: .page))
+    func load(_ url: URL) {
+        webView.load(URLRequest(url: url))
     }
 
-    private static func withoutRtt(_ view: String) -> String {
-        view.replacingOccurrences(of: #""rttMs":[^,}]*"#, with: "", options: .regularExpression)
+    // MARK: from the agent, through AppProcess
+
+    func chromeChanged(_ next: WindowChrome) {
+        chrome.apply(next)
+        offline.chromeChanged(next)
     }
 
-    nonisolated func appsChanged(_ apps: Data) {}
-
-    nonisolated func chromeChanged(_ data: Data) {
-        DispatchQueue.main.async {
-            guard let next = try? JSONDecoder().decode(WindowChrome.self, from: data), next != self.chrome?.chrome
-            else { return }
-            self.chrome?.apply(next)
-        }
-    }
-
-    nonisolated func viewChanged(_ view: String) {
-        DispatchQueue.main.async { self.show(view) }
-    }
-
-    private func show(_ next: String) {
-        view = next
-        chrome?.viewChanged(next)
-        if Self.withoutRtt(next) != scriptKey { installScript() }
+    func viewChanged(_ next: String) {
+        chrome.viewChanged(next)
         // The page there now, and through it its frames of the app.
-        webView?.evaluateJavaScript("window.__kithView?.(\(next)); undefined")
+        webView.evaluateJavaScript("window.__kithView?.(\(next)); undefined")
     }
 
-    func userContentController(
-        _ controller: WKUserContentController, didReceive message: WKScriptMessage,
-        replyHandler: @escaping (Any?, String?) -> Void
-    ) {
-        let origin = message.frameInfo.securityOrigin
-        guard origin.protocol == "https", origin.host == host, origin.port == 0 || origin.port == 443,
-            let body = message.body as? [String: Any]
-        else {
-            log.error("kith message from \(origin.host, privacy: .public) refused")
-            return replyHandler(nil, "not allowed")
-        }
-        switch body["type"] as? String {
-        case "view": replyHandler(view, nil)
-        case "addBackend": requestBackend(body["link"] as? String, reply: replyHandler)
-        default: replyHandler(nil, "unknown message")
+    // MARK: the window
+
+    /// Only a window one can see keeps its server in use.
+    func windowDidChangeOcclusionState(_ note: Notification) {
+        offline.setForeground(window.occlusionState.contains(.visible))
+    }
+
+    /// The page goes with the window: once nothing holds the web view,
+    /// WebKit ends the page (`pagehide`, `unload`).
+    func windowWillClose(_ note: Notification) {
+        titleObservation = nil
+        answerBackendRequest(["result": "cancelled"])
+        webView.stopLoading()
+        webView.removeFromSuperview()
+        app.windowClosed(self)
+    }
+
+    /// window.open and target=_blank: another window for the app's own
+    /// pages (and blank ones a script fills); the rest goes where a link
+    /// there goes.
+    private func openWindow(
+        _ configuration: WKWebViewConfiguration, _ action: WKNavigationAction, _ features: WKWindowFeatures
+    ) -> WKWebView? {
+        let url = action.request.url
+        let target = url.map { navigation(appHost: host, url: $0.absoluteString) } ?? .inline
+        switch target {
+        case .same, .inline:
+            return app.openWindow(configuration: configuration, features: features, opener: self)
+        default:
+            if let url { goElsewhere(target, url) }
+            return nil
         }
     }
 
     // MARK: kith.addBackend
 
+    var backendRequestWaiting: Bool { backendRequest != nil }
+
     /// A page asked to add `link` as a backend: the user says whether, in
     /// a sheet on the window, if nothing refuses it first.
-    private func requestBackend(_ link: String?, reply: @escaping (Any?, String?) -> Void) {
+    func requestBackend(_ link: String?, reply: @escaping (Any?, String?) -> Void) {
         func refuse(_ why: String) {
             log.info("BACKEND_REQUEST_REFUSED \(why, privacy: .public)")
             reply(["result": "error", "error": why], nil)
         }
         guard let link, link.count <= 4096 else { return refuse("not a link") }
-        guard backendRequest == nil else { return refuse("another request is waiting for the user") }
-        guard let window, window.occlusionState.contains(.visible), !window.isMiniaturized else {
+        guard !app.backendRequestWaiting else { return refuse("another request is waiting for the user") }
+        guard window.occlusionState.contains(.visible), !window.isMiniaturized else {
             return refuse("the app's window isn't in front")
         }
         backendRequest = reply
@@ -250,17 +164,17 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
             self.backendRequest = nil
             refuse(why)
         }
-        agentProxy({ _ in done("Kith isn't running") })?
+        app.agentProxy({ _ in done("Kith isn't running") })?
             .backendRequestRefusal(appHost: host, link: link) { why in
                 DispatchQueue.main.async { done(why) }
             }
     }
 
     private func askForBackend(_ link: String) {
-        guard let window else { return answerBackendRequest(["result": "cancelled"]) }
-        let label = chrome?.chrome.label ?? host
+        guard window.isVisible else { return answerBackendRequest(["result": "cancelled"]) }
+        let label = app.label
         let info = try? inspectLink(link: link)
-        let existing = (try? JSONSerialization.jsonObject(with: Data(view.utf8)) as? [String: Any])
+        let existing = (try? JSONSerialization.jsonObject(with: Data(app.view.utf8)) as? [String: Any])
             .flatMap { $0["backends"] as? [[String: Any]] }?
             .first { $0["id"] as? String == info?.endpointId }
 
@@ -317,7 +231,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
                 self.answerBackendRequest(["result": "error", "error": error])
                 self.showError("Couldn't add the server", error)
             }
-            self.agentProxy({ failed("Kith isn't running: \($0)") })?
+            self.app.agentProxy({ failed("Kith isn't running: \($0)") })?
                 .addBackend(appHost: self.host, link: link, name: name.stringValue) { backend, error in
                     DispatchQueue.main.async {
                         guard let backend else { return failed(error ?? "failed") }
@@ -334,11 +248,36 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     }
 
     private func showError(_ title: String, _ message: String) {
-        guard let window else { return }
+        guard window.isVisible else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
         alert.beginSheetModal(for: window)
+    }
+
+    // MARK: loads, for the offline screen
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        blank = false
+        offline.committed()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        offline.loaded()
+    }
+
+    /// The main document didn't load: the server didn't answer, or it
+    /// failed. Not a load stopped on purpose (a download, a link elsewhere,
+    /// another load).
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let error = error as NSError
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled { return }
+        if error.domain == "WebKitErrorDomain", error.code == 102 { return }  // frame load interrupted
+        let failing = (error.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url
+        guard let url = failing, url.host?.lowercased() == host else { return }
+        log.info("load failed: \(error.domain, privacy: .public) \(error.code)")
+        blank = false
+        offline.failed(url, error)
     }
 
     // MARK: the tunnel's certificates
@@ -349,7 +288,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     ) {
         let space = challenge.protectionSpace
         guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-            space.host.lowercased().hasSuffix(".alt"), let trust = space.serverTrust, let ca
+            space.host.lowercased().hasSuffix(".alt"), let trust = space.serverTrust, let ca = app.ca
         else {
             return completionHandler(.performDefaultHandling, nil)
         }
@@ -375,13 +314,11 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         if let frame = action.targetFrame, !frame.isMainFrame {
             return decisionHandler(frameAllowed(appHost: host, url: url) ? allow : .cancel)
         }
-        guard action.targetFrame != nil else {
-            // window.open / target=_blank: here, for now.
-            decisionHandler(.cancel)
-            return openNewWindow(action.request)
-        }
-        switch navigation(appHost: host, url: url) {
+        let target = navigation(appHost: host, url: url)
+        switch target {
         case .same, .inline:
+            // target=_blank: allowed, WebKit asks WebDialogs for the window.
+            if action.targetFrame == nil { return decisionHandler(allow) }
             // Sending a form again (back or forward to its page). A reload
             // of such a page is a GET in WebKit: nothing is sent again.
             let again: Set<WKNavigationType> = [.formResubmitted, .reload, .backForward]
@@ -389,26 +326,20 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
                 return dialogs.confirmResend { decisionHandler($0 ? allow : .cancel) }
             }
             decisionHandler(allow)
-        case .drop(let why):
-            log.info("dropped \(url, privacy: .public): \(why, privacy: .public)")
+        default:
             decisionHandler(.cancel)
-        case .app(let other):
-            decisionHandler(.cancel)
-            openApp(other, url: action.request.url!)
-        case .out:
-            decisionHandler(.cancel)
-            NSWorkspace.shared.open(action.request.url!)
+            goElsewhere(target, action.request.url!)
+            // A window a page opened for somewhere else has nothing to show.
+            if blank, action.targetFrame != nil { window.close() }
         }
     }
 
-    /// A load meant for a new window: this window has the app's own pages,
-    /// and the others go where links to them go.
-    private func openNewWindow(_ request: URLRequest) {
-        guard let url = request.url else { return }
-        switch navigation(appHost: host, url: url.absoluteString) {
-        case .same, .inline: webView?.load(request)
+    /// A load that doesn't stay in the app's windows.
+    private func goElsewhere(_ target: Navigation, _ url: URL) {
+        switch target {
+        case .same, .inline: break
         case .drop(let why): log.info("dropped \(url, privacy: .public): \(why, privacy: .public)")
-        case .app(let other): openApp(other, url: url)
+        case .app(let other): app.openApp(other, url: url)
         case .out: NSWorkspace.shared.open(url)
         }
     }
@@ -432,167 +363,43 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         download.delegate = downloads
     }
 
-    /// Another app's page: in that app's bundle.
-    private func openApp(_ other: String, url: URL) {
-        let id = bundleIdPrefix + other.dropLast(".alt".count)
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
-            log.info("\(other, privacy: .public) isn't on the list")
-            NSSound.beep()
-            return
-        }
-        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-    }
-
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        switch item.action {
-        case #selector(toggleNavigationBar(_:)):
-            item.title = chrome?.chrome.barShown == true ? "Hide Navigation Bar" : "Show Navigation Bar"
-            return chrome != nil
-        case #selector(actualSize(_:)): return webView.map { $0.pageZoom != 1 } ?? false
-        default: return webView != nil
-        }
-    }
-
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
 
-    // MARK: menus
+    // MARK: menus (through the key window: its delegate)
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleNavigationBar(_:)):
+            item.title = chrome.chrome.barShown ? "Hide Navigation Bar" : "Show Navigation Bar"
+            return true
+        case #selector(actualSize(_:)): return webView.pageZoom != 1
+        default: return true
+        }
+    }
+
+    /// Reload: while the offline screen is up, try again (dial, and load
+    /// the page if the server answers); otherwise reload the page.
+    @objc func reloadPage(_ sender: Any?) {
+        if !offline.retryNow("reload") { webView.reload() }
+    }
 
     /// The user's "Show Navigation Bar", kept with the app (as on Android):
     /// every window of it follows, now and next time.
     @objc func toggleNavigationBar(_ sender: Any?) {
-        guard let chrome else { return }
-        agentProxy({ self.showError("Couldn't change the navigation bar", $0) })?
+        app.agentProxy({ self.showError("Couldn't change the navigation bar", $0) })?
             .setShowBar(host: host, show: !chrome.chrome.barShown) { error in
                 guard let error else { return }
                 DispatchQueue.main.async { self.showError("Couldn't change the navigation bar", error) }
             }
     }
 
-    @objc func actualSize(_ sender: Any?) { webView?.pageZoom = 1 }
+    @objc func actualSize(_ sender: Any?) { webView.pageZoom = 1 }
     @objc func zoomIn(_ sender: Any?) { zoom(by: 1.1) }
     @objc func zoomOut(_ sender: Any?) { zoom(by: 1 / 1.1) }
 
     private func zoom(by factor: CGFloat) {
-        guard let webView else { return }
         webView.pageZoom = min(3, max(0.5, webView.pageZoom * factor))
     }
-
-    private func mainMenu() -> NSMenu {
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "App"
-        let menu = NSMenu()
-        func submenu(_ title: String, _ items: [NSMenuItem]) {
-            let item = NSMenuItem()
-            let sub = NSMenu(title: title)
-            items.forEach(sub.addItem)
-            item.submenu = sub
-            menu.addItem(item)
-        }
-        func item(_ title: String, _ action: Selector, _ key: String, _ mods: NSEvent.ModifierFlags = .command) -> NSMenuItem {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.keyEquivalentModifierMask = mods
-            return item
-        }
-        submenu(name, [
-            item("About \(name)", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
-            .separator(),
-            item("Hide \(name)", #selector(NSApplication.hide(_:)), "h"),
-            item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
-            item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
-            .separator(),
-            item("Quit \(name)", #selector(NSApplication.terminate(_:)), "q"),
-        ])
-        submenu("Edit", [
-            item("Undo", Selector(("undo:")), "z"),
-            item("Redo", Selector(("redo:")), "z", [.command, .shift]),
-            .separator(),
-            item("Cut", #selector(NSText.cut(_:)), "x"),
-            item("Copy", #selector(NSText.copy(_:)), "c"),
-            item("Paste", #selector(NSText.paste(_:)), "v"),
-            item("Select All", #selector(NSText.selectAll(_:)), "a"),
-        ])
-        submenu("View", [
-            item("Show Navigation Bar", #selector(toggleNavigationBar(_:)), "b", [.command, .shift]),
-            .separator(),
-            item("Reload Page", #selector(WKWebView.reload(_:)), "r"),
-            item("Back", #selector(WKWebView.goBack(_:)), "["),
-            item("Forward", #selector(WKWebView.goForward(_:)), "]"),
-            .separator(),
-            item("Actual Size", #selector(actualSize(_:)), "0"),
-            item("Zoom In", #selector(zoomIn(_:)), "+"),
-            item("Zoom Out", #selector(zoomOut(_:)), "-"),
-            .separator(),
-            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
-        ])
-        let windowMenu = [
-            item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
-            item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
-            item("Close", #selector(NSWindow.performClose(_:)), "w"),
-        ]
-        submenu("Window", windowMenu)
-        NSApp.windowsMenu = menu.items.last?.submenu
-        return menu
-    }
-}
-
-/// Private: `_setResourceLoadStatisticsEnabled:` and
-/// `_setThirdPartyCookieBlockingMode:onlyOnSitesWithoutUserInteraction:completionHandler:`.
-private func trackingPreventionOff(_ store: WKWebsiteDataStore) {
-    let stats = NSSelectorFromString("_setResourceLoadStatisticsEnabled:")
-    let cookies = NSSelectorFromString(
-        "_setThirdPartyCookieBlockingMode:onlyOnSitesWithoutUserInteraction:completionHandler:")
-    guard store.responds(to: stats), store.responds(to: cookies) else {
-        return log.error("tracking prevention can't be turned off: backends' cookies will be blocked")
-    }
-    typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
-    unsafeBitCast(store.method(for: stats), to: SetBool.self)(store, stats, false)
-    typealias SetMode = @convention(c) (AnyObject, Selector, Bool, Bool, @escaping @convention(block) () -> Void) -> Void
-    unsafeBitCast(store.method(for: cookies), to: SetMode.self)(store, cookies, false, false, {})
-}
-
-private var delegate: AppWindow?
-private var sigterm: DispatchSourceSignal?
-private var sigusr1: DispatchSourceSignal?
-
-@_cdecl("kith_window_main")
-public func kithWindowMain() -> Int32 {
-    guard let host = Bundle.main.object(forInfoDictionaryKey: AgentXPC.Key.host) as? String else {
-        log.fault("no \(AgentXPC.Key.host, privacy: .public) in the bundle")
-        return 1
-    }
-    let app = NSApplication.shared
-    delegate = AppWindow(host: host)
-    app.delegate = delegate
-    app.setActivationPolicy(.regular)
-    // Quit properly on SIGTERM too, so WebKit keeps what the page stored.
-    // AppKit doesn't quit with a sheet up: those end first (answered as
-    // cancelled, or "stay").
-    signal(SIGTERM, SIG_IGN)
-    sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-    sigterm?.setEventHandler {
-        for window in NSApp.windows {
-            if let sheet = window.attachedSheet { window.endSheet(sheet) }
-        }
-        DispatchQueue.main.async { NSApp.terminate(nil) }
-    }
-    sigterm?.resume()
-    #if DEBUG
-        // `kill -USR1 <pid>`: the page's text into the log, to see where a
-        // page got to (e2e/test_macos.py).
-        signal(SIGUSR1, SIG_IGN)
-        sigusr1 = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
-        sigusr1?.setEventHandler {
-            let visible = delegate?.window?.occlusionState.contains(.visible) ?? false
-            log.info("page: window visible: \(visible), app active: \(NSApp.isActive)")
-            delegate?.webView?.evaluateJavaScript("location.href + '\\n' + document.body.innerText") { text, error in
-                for line in String(describing: text ?? error as Any).split(separator: "\n") {
-                    log.info("page: \(line, privacy: .public)")
-                }
-            }
-        }
-        sigusr1?.resume()
-    #endif
-    app.run()
-    return 0
 }

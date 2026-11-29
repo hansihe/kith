@@ -514,7 +514,9 @@ see as `window.kith.connection`:
 - **Lost connections.** Dialling again after a connection was lost (its
   watcher's verdict, or the server closing it) counts the server as
   unreachable after 5 s without an answer, and CONNECTs fail at once from
-  then on, while the dial itself goes on to the 15 s timeout. The endpoint
+  then on, those already waiting for the dial too (a browser has six
+  connections per host, and a page polling its server fills them), while
+  the dial itself goes on to the 15 s timeout. The endpoint
   is warm then (relay connected, addresses known): a server that is up or
   just restarted answers in well under a second, while a cold first dial,
   which may have to set up the relay, keeps the whole 15 s. So a crashed
@@ -798,7 +800,11 @@ is the normal case.
   `Connected` again. While the offline screen is in the foreground it keeps
   the server in use so the dialler doesn't stop. If the server answers but
   the page still fails (e.g. the upstream app is down), the window reloads
-  after 5 s, doubling to 60 s.
+  after 5 s, doubling to 60 s. When to show what and when to reload is
+  tunnel-ffi's `Recovery` (`recovery.rs`), for every shell: without I/O,
+  it takes the window's loads, the server's state and the time, and says
+  what to show, whether to dial or load, and when to wake it. The shells
+  draw the screens and word them.
 - **App already open:** a pill ("Reconnecting…", "Offline · last seen …",
   "Not paired") shows after a problem has lasted 1.5 s; the bar shows a dot.
   Relayed but working is not a problem and shows nothing. Tapping the pill
@@ -927,7 +933,7 @@ and the CA and opens a `WKWebView`:
   refuses the CA, so the delegate stays the only way in.
 - **Tracking prevention off** (private API): WebKit takes every `.alt`
   host for its own site (`alt` isn't on its public suffix list), so it
-  would block a backend's cookies as third-party ones. Each window has its
+  would block a backend's cookies as third-party ones. Each app has its
   own data store, so there's nothing for it to protect. Backends also see
   `Sec-Fetch-Site: cross-site` from WebKit where Gecko says `same-site`;
   they should rely on `Origin`.
@@ -956,11 +962,31 @@ and the CA and opens a `WKWebView`:
   limited to the input's `accept` when every type in it is known here
   (private API again: `WKOpenPanelParameters` has no accept types in
   public). WebKit draws `<select>` and the date and time inputs itself.
-  Popups are allowed, as on the phone, and go where links go.
+- **Windows** (`KithWindow/AppProcess.swift`, one `AppWindow` each): the
+  app's to open and close, with no New Window for the user. The first
+  opens at launch (where it was last time); `window.open` and
+  `target=_blank` to the app's own pages (or a blank page a script fills)
+  open another, in front of the opener and the size the page asked for,
+  sharing the process, data store and user script; to anywhere else they
+  go where links go, and a window a page opened whose first load goes
+  elsewhere closes again. Popups not answering a click are allowed, as on
+  the phone, up to 20 windows. `window.close()` closes the page's window:
+  page.js makes it a message to the window, since WebKit lets a script
+  close only a window a script opened, and here they're all the app's.
+  Closing a window ends its page (`pagehide`, `unload`), so an app that
+  wants a main window closes the others in its `pagehide`; the app quits
+  with its last window. A link to the app from elsewhere loads in the
+  window in front. On the phone there is one window, and both load there.
 - **Downloads** (`KithWindow/Downloads.swift`): attachments, `<a
   download>` and types WebKit can't show go to `~/Downloads`, numbered
   past the names there, with their progress on the file in the Finder
   and the Dock, quarantined. The phone has no downloads yet.
+- **Connecting and offline** (`KithWindow/Offline.swift`): as on the
+  phone ([Connecting and offline](#connecting-and-offline)), with the
+  same `Recovery`, drawn over the page on its background colour. The
+  agent sends each window its server's state (`stateChanged`) and dials it
+  for Try Again (`retry`); Reload is Try Again while the screen is up, and
+  so is coming back to the app.
 - **Chrome** (`KithWindow/Chrome.swift`): what the tunnel decides for
   every shell (the agent sends it as `WindowChrome`, again when the list
   changes), drawn as a Mac window does, with web standards as the only

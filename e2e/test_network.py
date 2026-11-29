@@ -93,9 +93,12 @@ def make_flow(out, dev, ui, backend, step, timings):
         `done(log)` holds, or None."""
         deadline = time.time() + timeout
         while time.time() < deadline:
+            # The newest: the longest log (reports sent at once can
+            # arrive out of order).
             got = [r for r in testapp(backend, "/reports/kith") if r.get("host") == host]
-            if got and done(got[-1]["log"]):
-                return got[-1]
+            newest = max(got, key=lambda r: len(r["log"]), default=None)
+            if newest and done(newest["log"]):
+                return newest
             time.sleep(1)
         return None
 
@@ -304,6 +307,10 @@ def make_flow(out, dev, ui, backend, step, timings):
         step("window.kith at load: connected, with a path",
              first.get("kith") and first.get("state") == "connected" and first.get("path") in ("direct", "relay")
              and isinstance(first.get("generation"), int) and first["generation"] >= 1, json.dumps(first))
+        # docs/web-apps.md, "Phone or desktop".
+        # Not (pointer: coarse): Gecko says fine for a touch screen that
+        # takes a stylus too, as the emulator's does.
+        step("media queries: no (hover: hover)", first.get("hover") is False, json.dumps(first))
         dev.adb("logcat", "-c")
         killed = time.time()
         backend.kill_kith_server("app")

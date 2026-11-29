@@ -283,6 +283,7 @@ fn a_lost_connection_counts_as_unreachable_before_the_dial_times_out() {
         );
         let mut events = connector.subscribe();
         let host = connector.add_link(&t.invite_link().await).await.unwrap();
+        let host_for_waiting = host.clone();
         let id = t.id();
         let proxy = spawn_proxy(connector.clone()).await;
         round_trip(proxy, &host, b"before").await;
@@ -294,10 +295,24 @@ fn a_lost_connection_counts_as_unreachable_before_the_dial_times_out() {
         t.crash();
         let crashed = Instant::now();
         assert_eq!(kind(&next_state(&mut events, id, wait).await), "connecting");
+        // A CONNECT while dialling again waits for the dial, but only until
+        // the server counts as unreachable, not for the whole dial timeout.
+        let waiting = tokio::spawn(async move {
+            let started = Instant::now();
+            let (_, reply) = socks_connect(proxy, &host_for_waiting).await;
+            (reply, started.elapsed())
+        });
         let state = next_state(&mut events, id, wait).await;
         assert_eq!(kind(&state), "unreachable", "{state:?}");
         let took = crashed.elapsed();
         println!("unreachable {} ms after the crash", took.as_millis());
+        let (reply, waited) = waiting.await.unwrap();
+        assert_eq!(reply, 0x04);
+        println!(
+            "a CONNECT while dialling again failed after {} ms",
+            waited.as_millis()
+        );
+        assert!(waited < Duration::from_millis(2500), "{waited:?}");
         // Silence (1 s, checked every second) and the lost timeout (1 s).
         assert!(took < Duration::from_millis(4000), "{took:?}");
 

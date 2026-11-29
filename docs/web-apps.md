@@ -372,11 +372,61 @@ Top-level navigations off your origin never happen inside the window:
   (`file:`, `content:`, `intent:`, `android-app:`, `javascript:` and
   similar) are dropped.
 - `target="_blank"` links and `window.open` to your own origin load in the
-  same window: there is one window per app.
+  same window on the phone, and open another window on the Mac (see
+  [Windows](#windows)).
 - Frames may show other sites, but never another `.alt` app or a backend.
 - A link to one of the app's backends is dropped.
 - Leaving needs a tap: one from a script or a redirect (OAuth sign-in
   pages that send the user to another site, say) shows "Open …?" first.
+
+## Phone or desktop
+
+The same app runs on the phone (GeckoView) and in the Mac app (WebKit). To
+give each its own UX, go by what the device can do, with standard media
+queries, rather than by which one it is. `hover` is the one to go by:
+
+```css
+/* A mouse: hover menus, smaller targets, denser layouts. */
+@media (hover: hover) { .row:hover .actions { visibility: visible; } }
+/* Touch: bigger targets, nothing that needs hovering to find. */
+@media (hover: none) { button { min-height: 44px; } }
+/* Room for more than one column, whatever the device. */
+@media (min-width: 900px) { main { display: grid; grid-template-columns: 280px 1fr; } }
+```
+
+In script, `matchMedia("(hover: hover)").matches`, and its `change` event
+for a width breakpoint as the window is resized.
+
+The phone reports `(hover: none)` and the Mac `(hover: hover)`; the e2e
+tests check both. Don't go by `(pointer: coarse)` alone: Gecko reports
+`(pointer: fine)` for a touch screen that also takes a stylus, as many
+phones' do. Kith has no flag of its own for which device this is, and the
+user agent is the engine's own; don't parse it. Size the layout by width,
+not by device: a Mac window can be narrow, and a tablet wide.
+
+## Windows
+
+On the phone an app has one window. On the Mac its windows are the app's
+to open and close; the user can't open one:
+
+- `window.open("/path")` (or a `target="_blank"` link) to your own origin
+  opens another window, in front, `width` and `height` from its features
+  (`window.open(url, "", "width=600,height=400")`). It returns the window,
+  so the opener can talk to it as in any browser. On the phone it loads in
+  the same window instead and returns `null`.
+- `window.close()` closes the page's window, whichever window it is. The
+  app quits with its last window. On the phone it does nothing.
+- All windows are peers. For a main window that takes the others with it,
+  close them in its `pagehide`, which runs when its window closes:
+
+  ```js
+  const inspector = window.open("/inspector", "", "width=400,height=700");
+  addEventListener("pagehide", () => inspector?.close());
+  ```
+
+- Nothing is reopened at launch but the first window, at the start URL.
+  To bring back a set of windows (workspaces, say), keep what was open in
+  `localStorage` and open them again from the first page.
 
 ## Browser features
 

@@ -36,7 +36,7 @@
             return pick
         }
 
-        static func start(_ app: AppWindow) {
+        static func start(_ app: AppProcess) {
             guard let dir = ProcessInfo.processInfo.environment["KITH_TEST_CONTROL"] else { return }
             let path = "\(dir)/\(app.host.prefix(16)).sock"
             var addr = sockaddr_un()
@@ -66,7 +66,7 @@
         }
 
         /// One client: a request per line, each answered in turn.
-        private static func serve(_ fd: Int32, _ app: AppWindow) {
+        private static func serve(_ fd: Int32, _ app: AppProcess) {
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             var buffer = Data()
             while true {
@@ -94,10 +94,13 @@
         }
 
         private static func perform(
-            _ request: [String: Any], _ app: AppWindow, _ reply: @escaping ([String: Any]) -> Void
+            _ request: [String: Any], _ app: AppProcess, _ reply: @escaping ([String: Any]) -> Void
         ) {
             let fail = { (error: String) in reply(["ok": false, "error": error]) }
             let id = request["id"] as? String ?? ""
+            // `window`: which, oldest first; the one in front without.
+            let window = (request["window"] as? Int).flatMap { app.windows.indices.contains($0) ? app.windows[$0] : nil }
+                ?? (request["window"] == nil ? app.front : nil)
             switch request["op"] as? String {
             case "find":
                 let control = find(id) as? NSControl
@@ -112,7 +115,7 @@
                 field.stringValue = request["value"] as? String ?? ""
                 reply(["ok": true])
             case "js":
-                guard let webView = app.webView else { return fail("no page") }
+                guard let webView = window?.webView else { return fail("no page") }
                 var answered = false
                 let once = { (answer: [String: Any]) in
                     if !answered { reply(answer) }
@@ -138,14 +141,20 @@
                 pick = (request["paths"] as? [String] ?? []).map { URL(fileURLWithPath: $0) }
                 reply(["ok": true])
             case "panel":
-                reply(["ok": true, "open": app.dialogs.openPanel != nil])
+                reply(["ok": true, "open": app.windows.contains { $0.dialogs.openPanel != nil }])
             case "cancel-panel":
-                guard let panel = app.dialogs.openPanel else { return fail("no open panel") }
+                guard let panel = app.windows.lazy.compactMap({ $0.dialogs.openPanel }).first else { return fail("no open panel") }
                 panel.cancel(nil)
                 reply(["ok": true])
             case "front":
-                guard let window = app.window else { return fail("no window") }
-                window.orderFrontRegardless()
+                guard let window else { return fail("no window") }
+                window.window.orderFrontRegardless()
+                reply(["ok": true])
+            case "windows":
+                reply(["ok": true, "count": app.windows.count, "urls": app.windows.map { $0.webView.url?.absoluteString ?? "" }])
+            case "close":
+                guard let window else { return fail("no window") }
+                window.window.performClose(nil)
                 reply(["ok": true])
             default:
                 fail("unknown op")

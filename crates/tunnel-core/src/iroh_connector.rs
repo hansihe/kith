@@ -932,17 +932,33 @@ enum Link {
 /// so it finishes (and its outcome is recorded) even if nobody waits.
 struct Session {
     result: watch::Receiver<Option<Result<Dialed, DialError>>>,
+    /// Set when the target counts as unreachable while the attempt goes on
+    /// (see [`DEFAULT_LOST_TIMEOUT`]): those waiting for it fail now, as
+    /// new CONNECTs do, rather than holding the browser's connections
+    /// until the dial timeout.
+    gave_up: watch::Sender<Option<DialError>>,
 }
 
 impl Session {
     async fn wait(&self) -> Result<Dialed, DialError> {
         let mut result = self.result.clone();
-        match result.wait_for(Option::is_some).await {
-            Ok(result) => result.clone().expect("waited for it"),
-            Err(_) => Err(DialError::Other(Arc::new(anyhow::anyhow!(
-                "connection attempt abandoned"
-            )))),
+        let mut gave_up = self.gave_up.subscribe();
+        tokio::select! {
+            // An outcome, once there, wins over giving up.
+            biased;
+            done = result.wait_for(Option::is_some) => match done {
+                Ok(result) => result.clone().expect("waited for it"),
+                Err(_) => Err(DialError::Other(Arc::new(anyhow::anyhow!(
+                    "connection attempt abandoned"
+                )))),
+            },
+            Ok(e) = gave_up.wait_for(Option::is_some) => Err(e.clone().expect("waited for it")),
         }
+    }
+
+    /// Those waiting for the attempt fail with `e`; it goes on.
+    fn give_up(&self, e: DialError) {
+        self.gave_up.send_replace(Some(e));
     }
 
     /// Whether it is still in flight, or made a connection that is open.
@@ -1253,7 +1269,10 @@ impl Target {
         lost: bool,
     ) -> Arc<Session> {
         let (done, result) = watch::channel(None);
-        let session = Arc::new(Session { result });
+        let session = Arc::new(Session {
+            result,
+            gave_up: watch::Sender::new(None),
+        });
         if let Some(old) = state.session.replace(session.clone())
             && old.made_kith()
         {
@@ -1955,10 +1974,12 @@ async fn unreachable_after(target: Weak<Target>, session: Weak<Session>, after: 
         &mut state,
         Phase::Unreachable {
             since: SystemTime::now(),
-            error,
+            error: error.clone(),
             checking,
         },
     );
+    drop(state);
+    session.give_up(error);
 }
 
 /// Dials an unreachable target again in the background: after 2 s, then

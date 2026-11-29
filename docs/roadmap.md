@@ -94,9 +94,8 @@ The agent, the per-app bundles and the windows' engine work
 ([design.md](design.md#the-mac-app)); missing for a first version:
 
 - **In app windows:** the leave confirmation for leaves no tap started,
-  a list of downloads, `window.open` into new windows, several windows per
-  app, an offline screen (a failed load is a blank page; the subtitle says
-  why), `window-controls-overlay` (WebKit has no `titlebar-area-*`).
+  a list of downloads, `window-controls-overlay` (WebKit has no
+  `titlebar-area-*`).
 - **Kith.app's UI:** removing a backend, updating a signed app from a link
   or file in Get Info, adding an unknown `.alt` app from a link.
 - **Distribution:** releases are self-signed, not notarized (Gatekeeper

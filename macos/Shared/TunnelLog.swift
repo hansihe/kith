@@ -1,12 +1,15 @@
-// The tunnel's log lines (Rust's `tracing`), in the unified log with the
-// agent's own: subsystem com.bukholm.kith, category "tunnel". The agent's
-// stderr goes nowhere under launchd.
+// The tunnel library's log lines (Rust's `tracing`), in the unified log
+// with the process's own: subsystem com.bukholm.kith, category "tunnel".
+// The agent's and the windows' stderr goes nowhere. For the processes
+// that link the library (the agent, app windows).
 //
 //   log show --last 10m --info --predicate 'subsystem == "com.bukholm.kith"'
 //
 // Levels are one up from Rust's, since the unified log keeps only notice
 // and above unless asked: Rust's info (connection states, adds) is kept,
 // its debug (every stream) is info, shown with `--info` while in memory.
+
+#if canImport(TunnelFFI)
 
 import TunnelFFI
 import os
@@ -20,7 +23,7 @@ final class TunnelLog: LogSink {
         private static let filter = "info"
     #endif
 
-    /// Before the first `Tunnel`, which would log to stderr otherwise.
+    /// Before the library's first use, which would log to stderr otherwise.
     static func start() {
         initLoggingTo(filter: filter, sink: TunnelLog())
     }
@@ -34,3 +37,5 @@ final class TunnelLog: LogSink {
         }
     }
 }
+
+#endif

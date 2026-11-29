@@ -31,6 +31,9 @@ import Foundation
     /// Dials the apps whose servers didn't answer last time now, rather
     /// than at the next background attempt: the list shows their state.
     func retryUnreachable()
+    /// Dials `host`'s server now (an app window's offline screen) and
+    /// answers its `WindowState` once the attempt is over (at most 15 s).
+    func retry(host: String, reply: @escaping (Data) -> Void)
     /// Adds and saves the server behind `link` as a backend of the app at
     /// `appHost`, named `name` (if not empty): the backend's host, or an
     /// error.
@@ -60,6 +63,9 @@ import Foundation
     /// The window's app's `WindowChrome`, after the app list changed; to
     /// app windows.
     func chromeChanged(_ chrome: Data)
+    /// The window's app's server's `WindowState`, after a change; to app
+    /// windows.
+    func stateChanged(_ state: Data)
 }
 
 /// One app on the list, as Kith.app shows it.
@@ -111,8 +117,8 @@ enum Connection: Codable, Equatable {
     case idle
     case connecting
     case connected(relayed: Bool, rttMs: UInt32)
-    /// Didn't answer; the tunnel keeps trying.
-    case unreachable(sinceMs: Int64)
+    /// Didn't answer; the tunnel keeps trying. `error` is small print.
+    case unreachable(sinceMs: Int64, error: String)
     /// Answered, and doesn't know this Mac: needs a new invite.
     case notPaired
 }
@@ -179,6 +185,14 @@ struct WindowConfig: Codable {
     /// The app's page view now (JSON, `window.kith`'s source; "null" if
     /// the tunnel has none).
     var view: String
+    /// The server's state now; later changes come as `stateChanged`.
+    var state: WindowState
+}
+
+/// An app's server, as its window's offline screen needs it.
+struct WindowState: Codable, Equatable {
+    var connection: Connection
+    var lastSeenMs: Int64?
 }
 
 /// What an app's window shows around its pages, from the app list (the

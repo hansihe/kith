@@ -136,13 +136,15 @@ final class Chrome: NSObject, NSToolbarDelegate {
             switch id {
             case Self.back: ("Back", "chevron.backward", #selector(WKWebView.goBack(_:)))
             case Self.forward: ("Forward", "chevron.forward", #selector(WKWebView.goForward(_:)))
-            default: ("Reload", "arrow.clockwise", #selector(WKWebView.reload(_:)))
+            default: ("Reload", "arrow.clockwise", #selector(AppWindow.reloadPage(_:)))
             }
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = label
         item.toolTip = label
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        item.target = webView
+        // Reload goes up the responder chain to the window's delegate,
+        // which knows about the offline screen.
+        item.target = id == Self.reload ? nil : webView
         item.action = action
         item.isBordered = true
         // Beside the window's buttons, before the title, as in Safari.

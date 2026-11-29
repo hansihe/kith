@@ -82,6 +82,8 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
 
     nonisolated func chromeChanged(_ chrome: Data) {}
 
+    nonisolated func stateChanged(_ state: Data) {}
+
     private func show(_ data: Data) {
         guard let apps = try? JSONDecoder().decode([AppEntry].self, from: data) else { return }
         if self.apps != apps { self.apps = apps }

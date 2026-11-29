@@ -1,166 +1,106 @@
 package com.bukholm.kith
 
 import android.os.SystemClock
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.tunnel_ffi.ConnectionState
+import uniffi.tunnel_ffi.OfflineStatus
+import uniffi.tunnel_ffi.OfflineView
+import uniffi.tunnel_ffi.Recovery
+import uniffi.tunnel_ffi.RecoveryAction
+import uniffi.tunnel_ffi.RecoveryUpdate
 
 /**
- * The offline screen's logic for the window of [host]: shown when the
- * app's main document fails to load ([failed]), gone once a page loads
- * ([loaded]). [load] loads a URI in the window's session.
+ * The offline screen of the window of [host]: shown when the app's main
+ * document fails to load ([failed]), gone once a page loads ([loaded]).
+ * [load] loads a URI in the window's session.
  *
- * There is one retry loop, and it is the tunnel's: it dials an unreachable
- * server again in the background (2 s doubling to 30 s, and at once on a
- * network change). This follows its state ([Kith.states]) and loads the
- * page again as soon as the server is connected. On top of that:
- *
- * - [retryNow] (Try again, the sheet's Retry, returning to the
- *   foreground) dials at once ([Kith.retry]);
- * - while the screen is in the foreground, a retry every [KEEP_TRYING_MS]
- *   keeps the server in use: the tunnel stops dialling a server nobody
- *   has used for five minutes;
- * - a page that fails while the server answers (the tunnel can't see
- *   that) is loaded again after 5 s, doubling to 60 s.
+ * What it shows and when the page is loaded again is the tunnel's
+ * [Recovery] (tunnel-ffi's `recovery.rs`, which the Mac uses too): this
+ * feeds it the server's state ([Kith.states]), dials when it asks
+ * ([Kith.retry]), and wakes it when it asked to be.
  */
 class OfflineRecovery(
     private val host: String,
     private val scope: CoroutineScope,
     private val load: (String) -> Unit,
 ) {
+    private val recovery = Recovery(host, Kith.states.value[host]?.connection)
+    private var wake: Job? = null
+
     /** Why the app's page didn't load; null while the screen isn't shown. */
     var offline by mutableStateOf<Offline?>(null)
         private set
 
     /** Whether the window is in the foreground (started): only then does it keep trying. */
     var foreground = true
+        set(value) {
+            field = value
+            recovery.setForeground(value)
+        }
 
-    private var job: Job? = null
-    /** A load started here failed. */
-    private val loadFailed = Channel<String>(Channel.CONFLATED)
-    /** Look again: the state changed, or a retry was asked for. */
-    private val poke = Channel<Unit>(Channel.CONFLATED)
-    private var retryAsked = false
+    init {
+        scope.launch {
+            Kith.states.map { it[host]?.connection }.filterNotNull().distinctUntilChanged()
+                .collect { apply(recovery.connectionChanged(it, now())) }
+        }
+    }
 
     /** The main document failed to load: show why, and recover. */
-    fun failed(uri: String, detail: String) {
-        if (job?.isActive == true) {
-            loadFailed.trySend(detail)
-            return
-        }
-        Log.i(TAG, "OFFLINE_SHOWN $host $detail")
-        offline = Offline(Offline.Status.Unknown, uri)
-        retryAsked = false
-        loadFailed.tryReceive() // conflated: drops a stale failure
-        job = scope.launch { recover(uri, detail) }
-    }
+    fun failed(uri: String, detail: String) = apply(recovery.failed(uri, detail, now()))
 
     /** A page of the app finished loading. */
-    fun loaded() {
-        if (offline == null) return
-        Log.i(TAG, "OFFLINE_RECOVERED $host")
-        job?.cancel()
-        job = null
-        offline = null
-    }
+    fun loaded() = apply(recovery.loaded())
 
     /** Dial now, and load the page if the server answers. */
-    fun retryNow(why: String) {
-        if (offline == null) return
-        Log.i(TAG, "OFFLINE_RETRY $host $why")
-        retryAsked = true
-        poke.trySend(Unit)
-    }
+    fun retryNow(why: String) = apply(recovery.retryNow(why, now()))
 
-    private suspend fun recover(uri: String, firstFailure: String) = coroutineScope {
-        launch {
-            Kith.states.map { it[host]?.connection?.let { c -> c::class } }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { poke.send(Unit) }
-        }
-        // The load that brought us here: not to be repeated at once.
-        var failure: String? = firstFailure
-        var loadBackoff = FIRST_RELOAD_MS
-        while (true) {
-            var connection = Kith.states.value[host]?.connection
-            if (retryAsked || connection == null || connection == ConnectionState.Idle) {
-                retryAsked = false
-                failure = null
-                show(checking = true)
-                connection = try {
-                    Kith.retry(host).connection
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    ConnectionState.Unreachable(0, Kith.describe(e))
-                }
+    private fun apply(update: RecoveryUpdate) {
+        offline = update.offline?.let(::toOffline)
+        wake?.cancel()
+        wake = update.wakeAtMs?.let { at ->
+            scope.launch {
+                delay(at - now())
+                apply(recovery.tick(now()))
             }
-            var wait: Long? = null
-            when (connection) {
-                is ConnectionState.Connected -> {
-                    if (failure == null) {
-                        Log.i(TAG, "OFFLINE_RELOAD $host")
-                        show(checking = true)
-                        load(uri)
-                        // Success ends this coroutine (see loaded()).
-                        failure = withTimeoutOrNull(LOAD_TIMEOUT_MS) { loadFailed.receive() } ?: "no answer"
+        }
+        for (action in update.actions) {
+            when (action) {
+                is RecoveryAction.Load -> load(action.uri)
+                RecoveryAction.Retry -> scope.launch {
+                    val state = try {
+                        Kith.retry(host).connection
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ConnectionState.Unreachable(0, Kith.describe(e))
                     }
-                    wait = loadBackoff
-                    show(Offline.Status.LoadFailed(failure), retryAt = SystemClock.elapsedRealtime() + loadBackoff)
-                    loadBackoff = minOf(loadBackoff * 2, MAX_RELOAD_MS)
-                    failure = null
+                    apply(recovery.retried(state, now()))
                 }
-                is ConnectionState.Unreachable -> {
-                    loadBackoff = FIRST_RELOAD_MS
-                    show(Offline.Status.Unreachable(connection.error))
-                    if (foreground) wait = KEEP_TRYING_MS
-                }
-                is ConnectionState.NotPaired -> {
-                    loadBackoff = FIRST_RELOAD_MS
-                    show(Offline.Status.NotPaired)
-                    if (foreground) wait = KEEP_TRYING_MS
-                }
-                // Dialling: its outcome comes as a state change.
-                ConnectionState.Connecting, ConnectionState.Idle -> show(checking = true)
-            }
-            Log.i(TAG, "OFFLINE_STATE $host ${offline?.status} wait_ms=$wait")
-            val poked = if (wait == null) {
-                poke.receive()
-            } else {
-                withTimeoutOrNull(wait) { poke.receive() }
-            }
-            if (poked == null && connection !is ConnectionState.Connected) {
-                // KEEP_TRYING_MS without news.
-                Log.i(TAG, "OFFLINE_RETRY $host keep trying")
-                retryAsked = true
             }
         }
     }
 
-    /** Updates the screen: a new [status] (else the current one), [checking] and the next reload. */
-    private fun show(status: Offline.Status? = null, checking: Boolean = false, retryAt: Long? = null) {
-        offline = offline?.copy(status = status ?: offline!!.status, checking = checking, retryAt = retryAt)
-    }
+    private fun now() = SystemClock.elapsedRealtime()
 
-    private companion object {
-        const val FIRST_RELOAD_MS = 5_000L
-        const val MAX_RELOAD_MS = 60_000L
-        /** Below the tunnel's five idle minutes, after which it stops dialling. */
-        const val KEEP_TRYING_MS = 4 * 60_000L
-        /** How long a reload may take before it counts as failed. */
-        const val LOAD_TIMEOUT_MS = 60_000L
-    }
+    private fun toOffline(view: OfflineView) = Offline(
+        status = when (val status = view.status) {
+            OfflineStatus.Unknown -> Offline.Status.Unknown
+            is OfflineStatus.Unreachable -> Offline.Status.Unreachable(status.reason)
+            OfflineStatus.NotPaired -> Offline.Status.NotPaired
+            is OfflineStatus.LoadFailed -> Offline.Status.LoadFailed(status.detail)
+        },
+        uri = view.uri,
+        checking = view.checking,
+        retryAt = view.retryAtMs,
+    )
 }

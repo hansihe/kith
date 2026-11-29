@@ -1,8 +1,9 @@
 // Web dialogs for an app's window: WebKit's UI delegate, answered with
 // sheets on the window (alert, confirm, prompt, leaving a page, sending a
 // form again) and the open panel for file inputs. WebKit draws `<select>`
-// and the date and time inputs itself. Popups are allowed, as on Android;
-// AppWindow's navigation rule decides where they open.
+// and the date and time inputs itself. Popups are allowed, as on Android:
+// AppWindow decides where they open, and closes its window when WebKit
+// says the page closed.
 //
 // Each logs `PROMPT <type>` and then `PROMPT_ANSWER <type> <answer>`. The
 // buttons carry the identifiers the Android app's dialogs have as test tags
@@ -17,17 +18,24 @@ final class WebDialogs: NSObject, WKUIDelegate {
     private let appHost: String
     /// The app's name, for the sheets' titles.
     private let label: () -> String
-    /// New-window requests (window.open, target=_blank) WebKit didn't
-    /// first put through the navigation delegate.
-    private let openRequest: (URLRequest) -> Void
+    /// window.open and target=_blank: the web view for the new window, or
+    /// nil when it opens elsewhere.
+    private let openWindow: (WKWebViewConfiguration, WKNavigationAction, WKWindowFeatures) -> WKWebView?
+    /// The page closed its window.
+    private let closed: () -> Void
     weak var window: NSWindow?
     /// The open panel being shown, for the e2e checks.
     private(set) var openPanel: NSOpenPanel?
 
-    init(appHost: String, label: @escaping () -> String, openRequest: @escaping (URLRequest) -> Void) {
+    init(
+        appHost: String, label: @escaping () -> String,
+        openWindow: @escaping (WKWebViewConfiguration, WKNavigationAction, WKWindowFeatures) -> WKWebView?,
+        closed: @escaping () -> Void
+    ) {
         self.appHost = appHost
         self.label = label
-        self.openRequest = openRequest
+        self.openWindow = openWindow
+        self.closed = closed
     }
 
     // MARK: sheets
@@ -200,16 +208,18 @@ final class WebDialogs: NSObject, WKUIDelegate {
     // MARK: new windows
 
     /// window.open and target=_blank. A page's own popups (not in answer
-    /// to a click) are allowed (`javaScriptCanOpenWindowsAutomatically`);
-    /// one window per app, so the load goes where links go.
+    /// to a click) are allowed (`javaScriptCanOpenWindowsAutomatically`).
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = action.request.url, !url.absoluteString.isEmpty, url.absoluteString != "about:blank" {
-            log.info("PROMPT popup")
-            openRequest(action.request)
-        }
-        return nil
+        log.info("PROMPT popup")
+        return openWindow(configuration, action, windowFeatures)
+    }
+
+    /// window.close() from a page WebKit lets close its window (one a
+    /// script opened); page.js asks AppProcess for the others.
+    func webViewDidClose(_ webView: WKWebView) {
+        closed()
     }
 }

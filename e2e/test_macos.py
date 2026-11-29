@@ -280,6 +280,9 @@ def test_kith_live(backend, added, step):
     step("window.kith at load: connected, with a path",
          first.get("kith") and first.get("state") == "connected" and first.get("path") in ("direct", "relay")
          and isinstance(first.get("generation"), int) and first["generation"] >= 1, str(first))
+    # docs/web-apps.md, "Phone or desktop".
+    step("media queries: a mouse, (pointer: fine) and (hover: hover)",
+         first.get("pointer") == "fine" and first.get("hover") is True, str(first))
     if not loaded:
         return
     backend.kill_kith_server("app")
@@ -303,6 +306,31 @@ def test_kith_live(backend, added, step):
          f"events {' '.join(events)}; states at change: {' '.join(changes)}; "
          f"generation {first.get('generation')} -> {final.get('generation')}")
 
+
+
+def test_offline_screen(backend, added, step):
+    """The offline screen (Offline.swift, tunnel-ffi's Recovery): a page of
+    the app loaded while its server is down shows it, and the page loads
+    by itself once the server is back (the windows' log says so)."""
+    host = backend.app_host
+    if host not in added:
+        pytest.skip("no bundle")
+    backend.kill_kith_server("app")
+    killed = time.time()
+    try:
+        down = tunnel_logged("state=unreachable", killed, 40)
+        step("killed: unreachable (the tunnel's log)", down is not None, f"after {down:.1f} s" if down else "")
+        asked = time.time()
+        open_in(added[host], f"https://{host}/?offline")
+        shown = tunnel_logged(f"OFFLINE_SHOWN {host}", asked, 20)
+        step("a load while it's down: the offline screen", shown is not None and shown <= 5,
+             f"after {shown:.1f} s" if shown is not None else "not in 20 s")
+    finally:
+        backend.run_kith_server("app")
+    back = time.time()
+    recovered = tunnel_logged(f"OFFLINE_RECOVERED {host}", back, 45)
+    step("server back: the page loads by itself", recovered is not None,
+         f"after {recovered:.1f} s" if recovered is not None else "not in 45 s")
 
 
 def tunnel_logged(text, since, timeout):
@@ -388,7 +416,7 @@ def test_dialogs(backend, added, step, out):
     which WebKit draws itself), answered through the window's test
     control: alert, confirm, prompt; the open panel, cancelled, then a
     file given to the input without it; a popup with no click before it,
-    allowed; leaving a page that asks (stay, then leave). A reload of a
+    allowed (in another window, where the rest goes on); leaving a page that asks (stay, then leave). A reload of a
     page a form gave is a GET in WebKit, with nothing to ask."""
     host = backend.app_host
     if host not in added:
@@ -468,7 +496,7 @@ def test_dialogs(backend, added, step, out):
     step("dialog: file upload, hash verified",
          sent.get("name") == "upload.txt" and sent.get("sha256") == digest
          and (sent.get("upload", {}).get("files") or [{}])[0].get("sha256") == digest, json.dumps(sent))
-    step("dialog: popup allowed, opened in the window", got.get("popup") == "loaded")
+    step("dialog: popup allowed, opened in another window", got.get("popup") == "loaded")
     step("dialog: before-unload (stay, then leave)",
          got.get("unload-stay") == "stayed" and got.get("unload-leave") == "left")
     sent_again = [line.split(" /")[0].split()[-1] for line in (out / "testapp.log").read_text().splitlines()
@@ -521,3 +549,57 @@ def test_downloads(backend, added, step):
         quarantine = sh("/usr/bin/xattr", "-p", "com.apple.quarantine", str(path), check=False)
         step(f"download: {what}", (name is None or path.name == name) and path.read_bytes() == body
              and quarantine.returncode == 0, f"{path.name}, quarantine: {quarantine.stdout.strip()!r}")
+
+
+def test_windows(backend, added, step):
+    """The app's own windows (AppProcess.swift): window.open to its pages
+    opens another window, the size asked for; window.close() closes the
+    page's window, the first one too; a window closing ends its page, so
+    `pagehide` can close what it opened; the app quits with its last
+    window. Last: it quits the app."""
+    host = backend.app_host
+    if host not in added:
+        pytest.skip("no bundle")
+    bundle = added[host]
+    # A fresh process: earlier tests leave windows (the dialogs' popup).
+    kill(f"{bundle}/")
+    open_in(bundle, f"https://{host}/?windows")
+    wait_control(host, "the page", lambda a: a.get("value") == "?windows", "js",
+                 script="return location.search", timeout=60)
+    before = control(host, "windows")["count"]
+
+    opened = control(host, "js", script=(
+        "window.__second = window.open('/?second', '', 'width=600,height=400'); return !!window.__second"))
+    windows = wait_control(host, "a second window", lambda a: a.get("count") == before + 1, "windows")
+    second = before
+    page = wait_control(host, "the second page", lambda a: a.get("value", {}).get("search") == "?second", "js",
+                        window=second, script="return {search: location.search, width: innerWidth}")
+    step("window.open to the app: another window, the size asked for",
+         opened.get("value") is True and page["value"]["width"] == 600, f"{windows['urls']}, {page['value']}")
+
+    control(host, "js", window=second, script="window.close()")
+    closed = wait_control(host, "the second window closed", lambda a: a.get("count") == before, "windows")
+    step("window.close() in it: closed", closed["count"] == before, str(closed["urls"]))
+
+    control(host, "js", window=0, script=(
+        "const a = document.createElement('a'); a.href = '/?blank'; a.target = '_blank';"
+        " document.body.append(a); a.click(); a.remove()"))
+    linked = wait_control(host, "a target=_blank window", lambda a: a.get("count") == before + 1, "windows")
+    control(host, "close", window=before)
+    shut = wait_control(host, "it closed by the user", lambda a: a.get("count") == before, "windows")
+    step("target=_blank link: another window; the user closes it",
+         linked["urls"][-1].endswith("/?blank") and shut["count"] == before, str(linked["urls"]))
+
+    # The first window: a main window that takes the one it opened with it.
+    control(host, "js", window=0, script=(
+        "const child = window.open('/?child'); addEventListener('pagehide', () => child.close())"))
+    wait_control(host, "the child window", lambda a: a.get("count") == before + 1, "windows")
+    control(host, "js", window=0, script="setTimeout(() => window.close())")
+    try:
+        wait_for("the app to quit",
+                 lambda: sh("/usr/bin/pgrep", "-f", f"{bundle}/", check=False).returncode != 0, timeout=20)
+        quit = True
+    except TimeoutError:
+        quit = False
+    step("window.close() in the first window: its pagehide closes the child, and the app quits", quit,
+         "" if quit else str(control(host, "windows", timeout=1)))
