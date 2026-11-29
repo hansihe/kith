@@ -175,8 +175,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Xcode and rustup from the runner image; rust-toolchain.toml picks
-      # the toolchain.
+      # Xcode from the runner image. Rustup too where the image has it (not
+      # macos-26's), into ~/.cargo/bin, where the build phase looks;
+      # rust-toolchain.toml picks the toolchain.
+      - name: Install rustup
+        run: |
+          if ! [ -x ~/.cargo/bin/rustup ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
+              sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          ~/.cargo/bin/rustup toolchain install
       - name: Build
         env:
           VERSION: ${{ needs.find.outputs.version }}
