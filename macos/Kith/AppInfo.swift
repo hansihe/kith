@@ -4,6 +4,7 @@ import SwiftUI
 /// signed app's version, its backends; and removing it.
 struct AppInfoView: View {
     let app: AppEntry
+    @ObservedObject var list: AppList
     let remove: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -19,9 +20,14 @@ struct AppInfoView: View {
             TimelineView(.periodic(from: .now, by: 30)) { timeline in
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                     row("Fingerprint") { Text(app.fingerprint).font(.body.monospaced()).textSelection(.enabled) }
-                    if app.signed {
-                        if let version = app.version { row("Version") { Text("\(version)") } }
-                        row("Updates from") { Text(app.source ?? "Its file: open a newer one to update") }
+                    if let update = app.update {
+                        row("Version") {
+                            Text(update.ready.map { "\(update.version), \($0) ready: reload the app to use it" } ?? "\(update.version)")
+                        }
+                        row("Updates from") { Text(update.source ?? "Its file: open a newer one to update") }
+                        if let at = update.lastCheckMs, let found = update.lastCheck {
+                            row("Last check") { Text("\(ago(at, now: timeline.date)): \(found)") }
+                        }
                     } else {
                         row("Connection") { Text(app.stateText) }
                         row("Last seen") { Text(app.lastSeenText(now: timeline.date)) }
@@ -42,9 +48,17 @@ struct AppInfoView: View {
                     }
                 }
             }
+            if let error = list.checkErrors[app.host] {
+                Text(error).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("Remove…", role: .destructive, action: remove)
                 Spacer()
+                if app.update?.source != nil {
+                    if list.checking.contains(app.host) { ProgressView().controlSize(.small) }
+                    Button("Check for Updates") { list.checkUpdates(app) }
+                        .disabled(list.checking.contains(app.host))
+                }
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }

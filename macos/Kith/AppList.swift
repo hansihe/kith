@@ -22,6 +22,10 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
     @Published var info: String?
     /// The app the remove alert asks about.
     @Published var removing: AppEntry?
+    /// Signed apps being checked for updates ("" for all of them), and the
+    /// last check's error per app, for Get Info.
+    @Published var checking: Set<String> = []
+    @Published var checkErrors: [String: String] = [:]
     private var connection: NSXPCConnection?
     /// Links and files that came while the sheet was busy with another.
     private var waiting: [String] = []
@@ -74,6 +78,8 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
 
     nonisolated func viewChanged(_ view: String) {}
 
+    nonisolated func chromeChanged(_ chrome: Data) {}
+
     private func show(_ data: Data) {
         guard let apps = try? JSONDecoder().decode([AppEntry].self, from: data) else { return }
         if self.apps != apps { self.apps = apps }
@@ -102,6 +108,20 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
     func remove(_ app: AppEntry) {
         agent?.removeApp(host: app.host) { error in
             Task { @MainActor in self.problem = error }
+        }
+    }
+
+    /// Checks `app` for updates, or every signed app with a source.
+    func checkUpdates(_ app: AppEntry?) {
+        let host = app?.host ?? ""
+        guard !checking.contains(host) else { return }
+        checking.insert(host)
+        checkErrors[host] = nil
+        agent?.checkUpdates(host: host) { error in
+            Task { @MainActor in
+                self.checking.remove(host)
+                self.checkErrors[host] = error
+            }
         }
     }
 

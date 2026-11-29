@@ -41,6 +41,13 @@ import Foundation
     /// Removes `host` from the list, with its bundle and its data. An
     /// error, or nil.
     func removeApp(host: String, reply: @escaping (String?) -> Void)
+    /// Checks the signed app at `host` for updates, or every signed app
+    /// with a source if `host` is empty. An error to show, or nil; the
+    /// result shows in the list (`AppEntry.update`).
+    func checkUpdates(host: String, reply: @escaping (String?) -> Void)
+    /// The user's "Show Navigation Bar" for `host`'s windows. An error, or
+    /// nil; the windows hear of it as a `chromeChanged`.
+    func setShowBar(host: String, show: Bool, reply: @escaping (String?) -> Void)
 }
 
 /// Kith.app's side and app windows', for updates.
@@ -50,6 +57,9 @@ import Foundation
     /// The window's app's page view (JSON, see tunnel-ffi's
     /// `page_view.rs`), after a change; to app windows.
     func viewChanged(_ view: String)
+    /// The window's app's `WindowChrome`, after the app list changed; to
+    /// app windows.
+    func chromeChanged(_ chrome: Data)
 }
 
 /// One app on the list, as Kith.app shows it.
@@ -64,16 +74,30 @@ struct AppEntry: Codable, Equatable, Identifiable {
     /// A signed app: files this Mac keeps, checked against the
     /// publisher's key, rather than a server.
     var signed: Bool
-    /// A signed app's version, as served now.
-    var version: UInt64?
-    /// Where a signed app's updates come from (a host), if anywhere.
-    var source: String?
+    /// A signed app's updates; nil for others.
+    var update: UpdateEntry?
     /// The server's connection now (not for signed apps).
     var connection: Connection?
     /// When a connection to the server last worked (ms since the epoch).
     var lastSeenMs: Int64?
     var backends: [BackendEntry]
     var id: String { host }
+}
+
+/// A signed app's version and updates, as the tunnel says.
+struct UpdateEntry: Codable, Equatable {
+    /// The version served now.
+    var version: UInt64
+    /// A newer version, ready for the next page load.
+    var ready: UInt64?
+    /// Where updates come from (a host); nil for an app from a file.
+    var source: String?
+    /// From when updates count as failing (ms since the epoch).
+    var failingFromMs: Int64?
+    /// The last check: when (ms since the epoch), and what it found, in
+    /// words ("up to date", "version 3 downloaded", why it failed).
+    var lastCheckMs: Int64?
+    var lastCheck: String?
 }
 
 struct BackendEntry: Codable, Equatable {
@@ -150,11 +174,28 @@ struct WindowConfig: Codable {
     var password: String
     /// The tunnel's CA (DER), the only one trusted for `.alt`.
     var ca: Data
-    var label: String
     var startUrl: String
+    var chrome: WindowChrome
     /// The app's page view now (JSON, `window.kith`'s source; "null" if
     /// the tunnel has none).
     var view: String
+}
+
+/// What an app's window shows around its pages, from the app list (the
+/// manifest and the user's choices), as on Android: the tunnel decides,
+/// the window draws.
+struct WindowChrome: Codable, Equatable {
+    var label: String
+    /// The manifest's effective display mode: `fullscreen`, `standalone`,
+    /// `minimal-ui` or `browser`.
+    var display: String
+    /// The navigation bar (back, forward, reload): the user's choice, else
+    /// the display mode's.
+    var barShown: Bool
+    /// The manifest's colours (`0xffrrggbb`); a page's `theme-color` meta
+    /// tag wins over `themeColor`.
+    var themeColor: UInt32?
+    var backgroundColor: UInt32?
 }
 
 enum AgentXPC {

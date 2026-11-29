@@ -77,7 +77,7 @@ struct AppListView: View {
         }
         .sheet(item: Binding(get: { list.info.flatMap { host in list.apps?.first { $0.host == host } } }, set: { list.info = $0?.host })) {
             app in
-            AppInfoView(app: app, remove: { list.info = nil; list.removing = app })
+            AppInfoView(app: app, list: list, remove: { list.info = nil; list.removing = app })
         }
         .alert(
             "Remove \(list.removing?.label ?? "")?",
@@ -265,6 +265,13 @@ extension AppEntry {
     /// how), offline, not paired, or for an idle app last seen over an
     /// hour ago, when that was (as on Android).
     func listText(now: Date) -> String? {
+        if let update {
+            if update.ready != nil { return "Update ready" }
+            if let from = update.failingFromMs, now.timeIntervalSince1970 * 1000 >= Double(from) {
+                return "Updates failing"
+            }
+            return nil
+        }
         switch connection {
         case .connected(let relayed, _): return relayed ? "Connected · relayed" : "Connected"
         case .unreachable: return "Offline" + (lastSeenMs.map { " · seen \(ago($0, now: now))" } ?? "")

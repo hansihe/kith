@@ -10,7 +10,7 @@ import os
 let log = Logger(subsystem: "com.bukholm.kith", category: "agent")
 
 final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppListListener, PageViewListener,
-    StateListener, @unchecked Sendable
+    StateListener, SignedAppListener, @unchecked Sendable
 {
     let tunnel: Tunnel
     let bundles: Bundles
@@ -22,6 +22,7 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
     private var views: [String: String] = [:]
     /// Each server's state, by host, as the tunnel last said.
     private var states: [String: ServerState] = [:]
+    private var updates: NSBackgroundActivityScheduler?
     /// The tunnel's plans for what the add sheet asks about, by token.
     private var plans: [String: PlannedAdd] = [:]
     private let queue = DispatchQueue(label: "agent")
@@ -36,6 +37,8 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         views = Self.split(tunnel.pageViews())
         tunnel.setPageViewListener(listener: self)
         tunnel.setStateListener(listener: self)
+        tunnel.setSignedListener(listener: self)
+        scheduleUpdates()
         let tunnel = tunnel
         Task.detached {
             await tunnel.restored()
@@ -50,7 +53,31 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         queue.async {
             self.bundles.sync(apps)
             self.sendApps(apps)
+            self.sendChrome(apps)
         }
+    }
+
+    /// Each window its app's chrome, as the list has it now. On the queue.
+    private func sendChrome(_ apps: [SavedApp]) {
+        for (connection, host) in windows {
+            guard let app = apps.first(where: { $0.host == host }),
+                let chrome = try? JSONEncoder().encode(Self.chrome(app))
+            else { continue }
+            (connection.remoteObjectProxy as? ClientProtocol)?.chromeChanged(chrome)
+        }
+    }
+
+    static func chrome(_ app: SavedApp) -> WindowChrome {
+        let display =
+            switch app.display {
+            case .fullscreen: "fullscreen"
+            case .standalone: "standalone"
+            case .minimalUi: "minimal-ui"
+            case .browser: "browser"
+            }
+        return WindowChrome(
+            label: app.label, display: display, barShown: app.barShown, themeColor: app.manifest?.themeColor,
+            backgroundColor: app.manifest?.backgroundColor)
     }
 
     // MARK: StateListener
@@ -60,6 +87,32 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             self.states[host] = state
             self.sendApps(self.tunnel.apps())
         }
+    }
+
+    // MARK: SignedAppListener
+
+    func onSignedApp(host _: String, info _: SignedAppInfo) {
+        queue.async { self.sendApps(self.tunnel.apps()) }
+    }
+
+    /// The daily check of signed apps for updates, as Android's
+    /// WorkManager job: when the system finds it a good time (on power,
+    /// not busy), about once a day. Page loads check too, at most hourly.
+    private func scheduleUpdates() {
+        let scheduler = NSBackgroundActivityScheduler(identifier: "com.bukholm.kith.updates")
+        scheduler.repeats = true
+        scheduler.interval = 24 * 60 * 60
+        scheduler.tolerance = 6 * 60 * 60
+        scheduler.qualityOfService = .utility
+        let tunnel = tunnel
+        scheduler.schedule { done in
+            Task.detached {
+                let checked = await tunnel.checkAllUpdates()
+                log.info("daily update check: \(checked) apps")
+                done(.finished)
+            }
+        }
+        updates = scheduler
     }
 
     /// The list to Kith.app's windows. On the queue.
@@ -77,13 +130,32 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             let signed = app.signed ? tunnel.signedApp(host: app.host) : nil
             return AppEntry(
                 host: app.host, label: app.label, bundle: bundles.path(for: app.host),
-                fingerprint: app.fingerprint, signed: app.signed, version: signed?.version,
-                source: signed?.source.flatMap { URL(string: $0)?.host },
+                fingerprint: app.fingerprint, signed: app.signed, update: signed.map(Self.update),
                 connection: app.signed ? nil : Self.connection(state?.connection),
                 lastSeenMs: [app.lastSeenMs, state?.lastConnectedMs].compactMap { $0 }.max(),
                 backends: app.backends.map { BackendEntry(label: $0.label, fingerprint: $0.fingerprint) })
         }
         return (try? JSONEncoder().encode(list)) ?? Data("[]".utf8)
+    }
+
+    private static func update(_ info: SignedAppInfo) -> UpdateEntry {
+        let found: String? = info.lastCheck.map { check in
+            switch check.result {
+            case .upToDate: "up to date"
+            case .staged(let version): "version \(version) downloaded"
+            case .failed(let reason, _):
+                switch reason {
+                case .unreachable: "no answer from the source"
+                case .incomplete: "the source's new release isn't complete yet"
+                case .invalid: "the source has files that aren't this app's"
+                case .noSource: "no source to check"
+                case .other: "something went wrong"
+                }
+            }
+        }
+        return UpdateEntry(
+            version: info.version, ready: info.stagedVersion, source: info.source.flatMap { URL(string: $0)?.host },
+            failingFromMs: info.failingFromMs, lastCheckMs: info.lastCheck?.atMs, lastCheck: found)
     }
 
     private static func connection(_ state: ConnectionState?) -> Connection {
@@ -142,8 +214,8 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             return views[host] ?? "null"
         }
         let config = WindowConfig(
-            port: proxy.port, password: proxy.password, ca: proxy.caDer, label: app.label,
-            startUrl: app.startUrl, view: view)
+            port: proxy.port, password: proxy.password, ca: proxy.caDer, startUrl: app.startUrl,
+            chrome: Self.chrome(app), view: view)
         reply(try? JSONEncoder().encode(config), nil)
     }
 
@@ -300,6 +372,32 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
 
     func backendRequestRefusal(appHost: String, link: String, reply: @escaping (String?) -> Void) {
         reply(tunnel.backendRequestRefusal(appHost: appHost, link: link))
+    }
+
+    func checkUpdates(host: String, reply: @escaping (String?) -> Void) {
+        let tunnel = tunnel
+        Task.detached {
+            if host.isEmpty {
+                _ = await tunnel.checkAllUpdates()
+                return reply(nil)
+            }
+            do {
+                _ = try await tunnel.checkUpdate(host: host)
+                reply(nil)
+            } catch {
+                // Kept as its last check too, which the list shows.
+                reply(Self.describe(error, file: false))
+            }
+        }
+    }
+
+    func setShowBar(host: String, show: Bool, reply: @escaping (String?) -> Void) {
+        do {
+            _ = try tunnel.setShowBar(host: host, show: show)
+            reply(nil)
+        } catch {
+            reply(String(describing: error))
+        }
     }
 
     func removeApp(host: String, reply: @escaping (String?) -> Void) {

@@ -816,8 +816,8 @@ Kith.app                     the app grid, adding apps, kith:// links, .kith fil
    Photos.app                from Kith.app, a window on https://<id>.alt
 ```
 
-Status: the agent, the bundles, the windows' engine and Kith.app's app
-grid work, with the update bar and Developer ID signing still to come; see
+Status: the agent, the bundles, the windows and Kith.app's app grid
+work, with Developer ID signing and an updater still to come; see
 [roadmap.md](roadmap.md).
 
 ### The agent
@@ -840,6 +840,13 @@ builds (Debug) keep it in a file there instead, readable by the user only:
 their requirement is their code's hash, so the Keychain would ask after
 every build. A signed build moves that file into the Keychain; a new
 secret is made only when neither has one.
+
+Signed apps are checked for updates about once a day, when the system
+finds it a good time (`NSBackgroundActivityScheduler`), as the phone's
+WorkManager job does, and from Kith.app (Get Info's Check for Updates, or
+all from the File menu). The grid says "Update ready" and "Updates
+failing" as the phone's list does: the tunnel decides when updates count
+as failing (`SignedAppInfo::failing_from_ms`), so both say it alike.
 
 Kith.app sets the agent up on start: a plist in `~/Library/LaunchAgents/`
 naming the `KithAgent` inside it, loaded with `launchctl bootstrap`, and
@@ -931,6 +938,20 @@ and the CA and opens a `WKWebView`:
   download>` and types WebKit can't show go to `~/Downloads`, numbered
   past the names there, with their progress on the file in the Finder
   and the Dock, quarantined. The phone has no downloads yet.
+- **Chrome** (`KithWindow/Chrome.swift`): what the tunnel decides for
+  every shell (the agent sends it as `WindowChrome`, again when the list
+  changes), drawn as a Mac window does, with web standards as the only
+  API, as installed web apps in Safari and Chromium have it. The display
+  mode's navigation bar (or the user's "Show Navigation Bar", in the View
+  menu, kept with the app as on the phone) is back, forward and reload in
+  the title bar; `fullscreen` starts in full screen. The theme colour
+  tints the title bar: the page's `theme-color` meta tag (WebKit follows
+  it live), else the manifest's, with light or dark text to match, while
+  the page keeps the system's light or dark mode; `background_color` is
+  under the page. The window's subtitle says what's wrong (offline, not
+  paired, reconnecting), after two seconds so blips don't flash, and when
+  a signed app's new version is ready: the Mac's update bar. What the
+  phone puts in a menu (reload, back, forward, zoom) is in the menu bar.
 
 What differs from Gecko:
 

@@ -16,6 +16,8 @@
 //   handler answers the app's own origin only: for the view, and for
 //   kith.addBackend, which asks the user here.
 // - The page's dialogs and file inputs: WebDialogs. Downloads: Downloads.
+// - Around the pages: Chrome (the navigation bar, the theme colour, the
+//   subtitle); the rest is in the menu bar.
 
 import AppKit
 import Network
@@ -26,7 +28,7 @@ import os
 let log = Logger(subsystem: "com.bukholm.kith", category: "window")
 
 final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate,
-    WKScriptMessageHandlerWithReply, ClientProtocol
+    WKScriptMessageHandlerWithReply, ClientProtocol, NSMenuItemValidation
 {
     let host: String
     let bundleIdPrefix: String
@@ -38,6 +40,8 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     /// A URL given before the window was up (opened by a link elsewhere).
     var pending: URL?
     private var titleObservation: NSKeyValueObservation?
+    /// Around the pages: the navigation bar, the tint, the subtitle.
+    private var chrome: Chrome?
     /// The app's page view (JSON), as the agent last said.
     private var view = "null"
     /// What the user script was last made with: the view without its
@@ -46,7 +50,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     /// A page's kith.addBackend waiting for the user: one at a time.
     private var backendRequest: ((Any?, String?) -> Void)?
     private(set) lazy var dialogs = WebDialogs(
-        appHost: host, label: { [unowned self] in config?.label ?? host },
+        appHost: host, label: { [unowned self] in chrome?.chrome.label ?? host },
         openRequest: { [unowned self] in openNewWindow($0) })
     private let downloads = Downloads()
 
@@ -135,7 +139,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         let window = NSWindow(
             contentRect: webView.frame,
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = config.label
+        window.title = config.chrome.label
         window.contentView = webView
         window.delegate = self
         window.setFrameAutosaveName("main")
@@ -145,6 +149,8 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         }
         self.webView = webView
         self.window = window
+        chrome = Chrome(window: window, webView: webView, chrome: config.chrome)
+        chrome?.viewChanged(view)
         dialogs.window = window
         downloads.window = window
         installScript()
@@ -186,12 +192,21 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
 
     nonisolated func appsChanged(_ apps: Data) {}
 
+    nonisolated func chromeChanged(_ data: Data) {
+        DispatchQueue.main.async {
+            guard let next = try? JSONDecoder().decode(WindowChrome.self, from: data), next != self.chrome?.chrome
+            else { return }
+            self.chrome?.apply(next)
+        }
+    }
+
     nonisolated func viewChanged(_ view: String) {
         DispatchQueue.main.async { self.show(view) }
     }
 
     private func show(_ next: String) {
         view = next
+        chrome?.viewChanged(next)
         if Self.withoutRtt(next) != scriptKey { installScript() }
         // The page there now, and through it its frames of the app.
         webView?.evaluateJavaScript("window.__kithView?.(\(next)); undefined")
@@ -243,7 +258,7 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
 
     private func askForBackend(_ link: String) {
         guard let window else { return answerBackendRequest(["result": "cancelled"]) }
-        let label = config?.label ?? host
+        let label = chrome?.chrome.label ?? host
         let info = try? inspectLink(link: link)
         let existing = (try? JSONSerialization.jsonObject(with: Data(view.utf8)) as? [String: Any])
             .flatMap { $0["backends"] as? [[String: Any]] }?
@@ -428,11 +443,41 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
         NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleNavigationBar(_:)):
+            item.title = chrome?.chrome.barShown == true ? "Hide Navigation Bar" : "Show Navigation Bar"
+            return chrome != nil
+        case #selector(actualSize(_:)): return webView.map { $0.pageZoom != 1 } ?? false
+        default: return webView != nil
+        }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
 
     // MARK: menus
+
+    /// The user's "Show Navigation Bar", kept with the app (as on Android):
+    /// every window of it follows, now and next time.
+    @objc func toggleNavigationBar(_ sender: Any?) {
+        guard let chrome else { return }
+        agentProxy({ self.showError("Couldn't change the navigation bar", $0) })?
+            .setShowBar(host: host, show: !chrome.chrome.barShown) { error in
+                guard let error else { return }
+                DispatchQueue.main.async { self.showError("Couldn't change the navigation bar", error) }
+            }
+    }
+
+    @objc func actualSize(_ sender: Any?) { webView?.pageZoom = 1 }
+    @objc func zoomIn(_ sender: Any?) { zoom(by: 1.1) }
+    @objc func zoomOut(_ sender: Any?) { zoom(by: 1 / 1.1) }
+
+    private func zoom(by factor: CGFloat) {
+        guard let webView else { return }
+        webView.pageZoom = min(3, max(0.5, webView.pageZoom * factor))
+    }
 
     private func mainMenu() -> NSMenu {
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "App"
@@ -468,9 +513,17 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
         submenu("View", [
+            item("Show Navigation Bar", #selector(toggleNavigationBar(_:)), "b", [.command, .shift]),
+            .separator(),
             item("Reload Page", #selector(WKWebView.reload(_:)), "r"),
             item("Back", #selector(WKWebView.goBack(_:)), "["),
             item("Forward", #selector(WKWebView.goForward(_:)), "]"),
+            .separator(),
+            item("Actual Size", #selector(actualSize(_:)), "0"),
+            item("Zoom In", #selector(zoomIn(_:)), "+"),
+            item("Zoom Out", #selector(zoomOut(_:)), "-"),
+            .separator(),
+            item("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
         ])
         let windowMenu = [
             item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
