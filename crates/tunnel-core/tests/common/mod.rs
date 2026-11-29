@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional, join};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tunnel_core::iroh_connector::{DUMBPIPE_ALPN, DUMBPIPE_HANDSHAKE};
-use tunnel_core::{IrohConnector, ServerStatus, SocksServer, TargetId};
+use tunnel_core::{Auth, IrohConnector, ServerStatus, SocksServer, TargetId};
 
 /// How long a whole test may take. Generous: tests run in parallel, in
 /// release builds on a busy machine (`nix flake check`).
@@ -104,7 +104,7 @@ pub async fn spawn_dumbpipe_listener(upstream: SocketAddr) -> EndpointAddr {
 }
 
 pub async fn spawn_proxy(connector: Arc<IrohConnector>) -> SocketAddr {
-    let server = SocksServer::bind("127.0.0.1:0".parse().unwrap(), None, connector)
+    let server = SocksServer::bind("127.0.0.1:0".parse().unwrap(), Auth::None, connector)
         .await
         .unwrap();
     let addr = server.local_addr().unwrap();

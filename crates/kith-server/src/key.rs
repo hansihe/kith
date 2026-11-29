@@ -12,7 +12,7 @@ use crate::file_store::private_file_options;
 /// Loads the server's secret key from `path`, or creates a new one there.
 ///
 /// **The key is the app's identity and its browser origin.** Phones load
-/// the app at `http://<endpoint id>.alt`, and the endpoint id comes from
+/// the app at `https://<endpoint id>.alt`, and the endpoint id comes from
 /// this key; cookies, storage, service workers and pairings all hang off
 /// it. If the file is lost or replaced, every phone sees a new app: empty
 /// storage, and no pairing, so every phone has to be invited again. Keep it

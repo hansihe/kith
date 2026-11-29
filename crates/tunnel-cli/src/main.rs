@@ -18,7 +18,8 @@ use tunnel_core::iroh::{EndpointAddr, EndpointId, SecretKey};
 use tunnel_core::iroh_tickets::endpoint::EndpointTicket;
 use tunnel_core::kith_proto::{AddLink, Link};
 use tunnel_core::{
-    AppRouter, Credentials, IrohConnector, SignedApps, SocksServer, TargetId, id_from_host,
+    AppRouter, Auth, IrohConnector, LocalCa, Password, SignedApps, SocksServer, TargetId,
+    id_from_host,
 };
 
 #[derive(Parser)]
@@ -33,8 +34,15 @@ enum Command {
     /// Run the browser-side SOCKS5 proxy for apps reached over iroh, as
     /// the phone app does.
     ///
-    /// Prints one JSON line with the port, credentials and hostnames on
-    /// stdout once listening; logs go to stderr.
+    /// Apps are served over https only (`https://<id>.alt`), with TLS
+    /// ended here by a local CA that the browser has to trust.
+    ///
+    /// Clients authenticate with the printed password, and a username that
+    /// names the app a connection is for, its host `<app id>.alt`: that
+    /// reaches the app's own host and its backends only.
+    ///
+    /// Prints one JSON line with the port, password, hostnames and the CA
+    /// (`ca`: base64 DER) on stdout once listening; logs go to stderr.
     Socks {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:0")]
@@ -62,8 +70,9 @@ enum Command {
         /// Directory (created if missing) where the proxy keeps the direct
         /// addresses it last reached each server on, so the first
         /// connection after a restart can skip the relay, and signed apps'
-        /// files. Like the app's storage; without it addresses are only
-        /// kept in memory, and signed apps in a temporary directory.
+        /// files, and the local CA. Like the app's storage; without it
+        /// addresses and the CA are only kept in memory, and signed apps in
+        /// a temporary directory.
         #[arg(long)]
         data_dir: Option<PathBuf>,
     },
@@ -475,14 +484,21 @@ async fn socks(
         info!(%host, me = %connector.client_id(target), "backend added");
         hosts.push(host);
     }
-    let creds = Credentials::random();
+    let password = Password::random();
     let router = Arc::new(AppRouter {
         iroh: connector.clone(),
         signed,
     });
-    let server = SocksServer::bind(listen, Some(creds.clone()), router)
+    let ca = match &options.data_dir {
+        Some(dir) => LocalCa::load_or_create(dir),
+        None => LocalCa::new(),
+    }
+    .context("the local CA")?;
+    let ca = Arc::new(ca);
+    let server = SocksServer::bind(listen, Auth::PerApp(password.clone()), router)
         .await
-        .with_context(|| format!("binding {listen}"))?;
+        .with_context(|| format!("binding {listen}"))?
+        .with_tls(ca.clone());
     let addr = server.local_addr()?;
 
     println!(
@@ -490,9 +506,10 @@ async fn socks(
         serde_json::json!({
             "host": addr.ip().to_string(),
             "port": addr.port(),
-            "username": creds.username,
-            "password": creds.password,
+            // The username is the app's host: see `Socks`.
+            "password": password.0,
             "hosts": hosts,
+            "ca": data_encoding::BASE64.encode(ca.der()),
         })
     );
     info!(%addr, ?hosts, "SOCKS5 proxy listening");

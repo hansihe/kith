@@ -186,6 +186,8 @@
             kith
             pkgs.dumbpipe
             pkgs.geckodriver
+            # certutil: the test profile trusts kith socks' CA.
+            pkgs.nss.tools
           ];
           text = ''
             exec ${checkPython}/bin/python3 -I ${./e2e}/check.py desktop \
@@ -281,6 +283,7 @@
               packages = androidPackages ++ [
                 pkgs.cargo-about
                 pkgs.geckodriver
+                pkgs.nss.tools
                 pkgs.dumbpipe
                 checkPython
                 pkgs.curl

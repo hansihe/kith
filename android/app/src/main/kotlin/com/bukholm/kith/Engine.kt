@@ -2,6 +2,7 @@ package com.bukholm.kith
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,18 +28,24 @@ private const val EXTENSION_ID = "kith@bukholm.com"
 private const val EXTENSION_URI = "resource://android/assets/extension/"
 private const val NATIVE_APP = "tunnel"
 
-/** Where the extension sends `*.alt` traffic: a SOCKS5 proxy on 127.0.0.1. */
-data class ProxyConfig(val port: Int, val username: String, val password: String)
+/**
+ * Where the extension sends `*.alt` traffic: a SOCKS5 proxy on 127.0.0.1,
+ * serving `https://<host>` only, with certificates from the local CA
+ * [caDer] (DER), which the extension has Gecko trust. The extension
+ * authenticates with [password] and, as the username, the app each request
+ * is for; the proxy lets that reach the app's own hosts only.
+ */
+class ProxyConfig(val port: Int, val password: String, val caDer: ByteArray)
 
 /**
  * The process-wide Gecko side: the one [GeckoRuntime] (GeckoView allows a
  * single runtime per process), the built-in WebExtension and its
  * native-messaging port, and the config it should have.
  *
- * [configure] replaces the config (proxy plus the full host list) and sends
- * it at once if the extension is connected, else as soon as it says
- * `ready`. Every window shares this, so a change made from one (adding or
- * removing an app) reaches all of them. Likewise [setStates] passes on
+ * [configure] sets the config (the tunnel's proxy and CA) and sends it at
+ * once if the extension is connected, else as soon as it says `ready`.
+ * Every window shares this, so a change made from one (adding or removing
+ * an app) reaches all of them through [setStates], which passes on
  * every host's connection state and every app's backends, which the
  * extension shows the app's pages as `window.kith` (web/kith.d.ts); a
  * page's `kith.addBackend` comes back to [Kith.backendRequested].
@@ -51,11 +58,9 @@ object Engine {
     private var current: JSONObject? = null
     private var states: JSONObject? = null
     private var nextId = 1
-    /** Hosts of each config sent and not yet confirmed, by id. */
-    private val pending = mutableMapOf<Int, Set<String>>()
 
     /** What the extension last confirmed it applied. */
-    data class Applied(val id: Int, val proxy: ProxyConfig, val hosts: Set<String>)
+    data class Applied(val id: Int, val proxy: ProxyConfig)
 
     private val _applied = MutableStateFlow<Applied?>(null)
     val applied: StateFlow<Applied?> = _applied.asStateFlow()
@@ -73,7 +78,6 @@ object Engine {
                 .consoleOutput(debuggable)
                 .remoteDebuggingEnabled(debuggable)
                 .aboutConfigEnabled(debuggable)
-                .allowInsecureConnections(GeckoRuntimeSettings.ALLOW_ALL)
                 .build(),
         )
         this.runtime = runtime
@@ -94,29 +98,25 @@ object Engine {
     }
 
     /**
-     * Sets the proxy and the hosts to allowlist. Prefs persist in the
-     * profile, so [hosts] must be every app's host, not just new ones.
+     * Sets the proxy, and the CA Gecko is to trust for `.alt` hosts. The
+     * tunnel serves every host it has on this one proxy, so this is only
+     * needed once it starts.
      */
-    fun configure(proxy: ProxyConfig, hosts: Collection<String>) {
+    fun configure(proxy: ProxyConfig) {
         if (DebugHooks.skipConfig) {
             Log.i(TAG, "not configuring the extension (skip_config)")
             return
         }
         val id = nextId++
-        val sorted = hosts.sorted()
-        pending[id] = sorted.toSet()
         proxies[id] = proxy
-        current = configMessage(id, proxy, sorted)
-        Log.i(TAG, "config $id: port=${proxy.port} hosts=$sorted")
+        current = configMessage(id, proxy)
+        Log.i(TAG, "config $id: port=${proxy.port}")
         port?.let { send(it) }
     }
 
-    /**
-     * Waits until the extension has applied a config that allows every
-     * one of [hosts] (with no hosts: any config).
-     */
-    suspend fun awaitHosts(hosts: Collection<String>) {
-        applied.first { it != null && it.hosts.containsAll(hosts) }
+    /** Waits until the extension has applied a config. */
+    suspend fun awaitConfigured() {
+        applied.first { it != null }
     }
 
     /**
@@ -218,26 +218,19 @@ object Engine {
     private fun onConfigured(msg: JSONObject) {
         Log.i(TAG, "CONFIGURED $msg")
         val id = msg.optInt("id", -1)
-        val hosts = pending.remove(id)
         val proxy = proxies.remove(id)
         // Older configs can't be confirmed any more: this one replaced them.
-        pending.keys.removeAll { it < id }
         proxies.keys.removeAll { it < id }
-        if (msg.optBoolean("ok") && hosts != null && proxy != null) {
-            _applied.value = Applied(id, proxy, hosts)
+        if (msg.optBoolean("ok") && proxy != null) {
+            _applied.value = Applied(id, proxy)
         }
     }
 
-    /** Prefs the extension sets through its kithPrefs experiment API. */
-    private fun prefs(hosts: List<String>): Map<String, Any> = buildMap {
-        put("dom.securecontext.allowlist", hosts.joinToString(","))
-        // When an http load is refused (e.g. the server doesn't know this
-        // phone), Gecko would try https://<host> instead. `.alt` hosts
-        // only exist over the tunnel, as http.
-        put("browser.fixup.fallback-to-https", false)
-        // Gecko's insecure-form warning ignores the allowlist, so it would
-        // show for every form an app posts to its own http origin.
-        put("security.warn_submit_secure_to_insecure", false)
+    /**
+     * Prefs the extension sets through its kithPrefs experiment API.
+     * Apps are https origins, so they need no secure-context prefs.
+     */
+    private fun prefs(): Map<String, Any> = buildMap {
         // HTTP/1.1's 6 connections per host would let a few long-lived
         // streams (EventSource, long polls) hold up an app's other
         // requests. Here each is a stream on one iroh connection, and the
@@ -246,17 +239,18 @@ object Engine {
         put("network.http.max-persistent-connections-per-server", 32)
     }
 
-    private fun configMessage(id: Int, proxy: ProxyConfig, hosts: List<String>) = JSONObject()
+    private fun configMessage(id: Int, proxy: ProxyConfig) = JSONObject()
         .put("type", "config")
         .put("id", id)
         .put(
             "proxy",
             JSONObject()
                 .put("port", proxy.port)
-                .put("username", proxy.username)
                 .put("password", proxy.password),
         )
-        .put("prefs", JSONObject(prefs(hosts)))
+        // The tunnel's local CA, which Gecko must trust before any .alt load.
+        .put("ca", Base64.encodeToString(proxy.caDer, Base64.NO_WRAP))
+        .put("prefs", JSONObject(prefs()))
 }
 
 /** What `window.kith.connection` says for [state] (see web/kith.d.ts). */

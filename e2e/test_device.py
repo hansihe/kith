@@ -67,7 +67,7 @@ def test_page_checks(args, dev, backend, step, info):
         step("3 in-app tunnel ready", True, info["tunnel_ready"])
     except RuntimeError as e:
         step("3 in-app tunnel ready", False, str(e))
-    msg = wait_for_config(dev, backend.all_hosts, 60)
+    msg = wait_for_config(dev, 60)
     if m := re.search(r"EXTENSION_INSTALL_FAILED.*", dev.log()):
         step("1B extension installed", False, m.group(0))
     if msg is None:
@@ -75,11 +75,12 @@ def test_page_checks(args, dev, backend, step, info):
         dev.save_log("main")
         return
     applied = msg.get("prefs", {})
-    allowlist = applied.get("dom.securecontext.allowlist") or ""
-    # Order doesn't matter; the in-app tunnel sends all its hosts.
     step("1B prefs via experiment API",
-         msg.get("ok") and set(allowlist.split(",")) == set(backend.all_hosts),
+         msg.get("ok") and applied.get("network.http.max-persistent-connections-per-server") == 32,
          json.dumps(applied) if msg.get("ok") else msg.get("error"))
+    ca = msg.get("ca") or {}
+    step("1B local CA trusted via experiment API", msg.get("ok") and ca.get("trusted") is True,
+         json.dumps(ca) if msg.get("ok") else msg.get("error"))
 
     deadline = time.time() + args.timeout
     page = None
@@ -137,9 +138,9 @@ def test_fail_closed(dev, backend, step):
     """1B. No config ever reaches the extension, so *.alt loads must error
     rather than go direct. The tunnel still runs, so this also shows the
     extension, not a missing proxy, is what holds the request back."""
-    dev.launch(url=f"http://{backend.app_host}/?failclosed", skip_config=True, add=backend.links)
+    dev.launch(url=f"https://{backend.app_host}/?failclosed", skip_config=True, add=backend.links)
     failed = dev.wait_for_log(
-        rf"(LOAD_ERROR uri=http://{re.escape(backend.app_host)}/\?failclosed.*"
+        rf"(LOAD_ERROR uri=https://{re.escape(backend.app_host)}/\?failclosed.*"
         r"|PAGE_STOP url=\S*failclosed success=false)",
         60)
     detail = failed.group(1) if failed else "load didn't fail"

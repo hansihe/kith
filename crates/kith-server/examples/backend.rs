@@ -1,5 +1,5 @@
 //! An axum server that other apps' pages use as a backend
-//! (`http://<this server>.<app>.alt`), with what that takes: CORS for the
+//! (`https://<this server>.<app>.alt`), with what that takes: CORS for the
 //! app's origin, and `Origin` checked on state-changing requests.
 //!
 //! ```sh
@@ -55,10 +55,10 @@ async fn main() -> anyhow::Result<()> {
 }
 
 /// The origin of the pages a request may come from: the app this server
-/// is a backend of (`http://<from>.alt`), or this server's own pages
-/// (`http://<id>.alt`) when it is an app itself.
+/// is a backend of (`https://<from>.alt`), or this server's own pages
+/// (`https://<id>.alt`) when it is an app itself.
 fn page_origin(own: EndpointId, client: &ClientInfo) -> String {
-    format!("http://{}.alt", client.from.unwrap_or(own).to_z32())
+    format!("https://{}.alt", client.from.unwrap_or(own).to_z32())
 }
 
 /// CORS for the calling app's origin, and a CSRF check: the phone's

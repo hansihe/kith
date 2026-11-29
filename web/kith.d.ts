@@ -1,7 +1,7 @@
 /**
  * What Kith tells an app's pages about the connection to the app's server.
  *
- * A page loaded in a Kith window, at `http://<endpoint id>.alt`, reaches its
+ * A page loaded in a Kith window, at `https://<endpoint id>.alt`, reaches its
  * server over one iroh connection from the phone. `window.kith.connection`
  * says how that connection is doing, so the app can tell "the server is
  * down" from "my request failed", and knows when to reconnect its streams.
@@ -119,9 +119,9 @@ interface KithConnection extends EventTarget {
  * backends; the same server added to two apps is two backends, with a
  * separate identity of the phone for each.
  *
- * The backend is another origin of the same site (`http://<backend
+ * The backend is another origin of the same site (`https://<backend
  * id>.<app id>.alt`), so requests to it are cross-origin: the backend
- * must answer with `Access-Control-Allow-Origin: http://<app id>.alt` (and
+ * must answer with `Access-Control-Allow-Origin: https://<app id>.alt` (and
  * `Access-Control-Allow-Credentials: true` for cookies), and answer
  * preflights. Kith doesn't add these headers, nor does kith-server; see
  * its `examples/backend.rs`. It can't be loaded as a page or in a frame.
@@ -129,7 +129,7 @@ interface KithConnection extends EventTarget {
 interface KithBackend {
   /** The backend's endpoint id, in z-base-32. */
   readonly id: string;
-  /** `http://<backend id>.<app id>.alt`, without a trailing slash. */
+  /** `https://<backend id>.<app id>.alt`, without a trailing slash. */
   readonly url: string;
   /** What the user called it, or null. */
   readonly name: string | null;

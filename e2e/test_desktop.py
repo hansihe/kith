@@ -1,12 +1,15 @@
 """The browser checks in desktop Firefox (check.py desktop), via
 geckodriver, with `kith socks` here as the proxy. The extension is loaded
 as a temporary add-on with the proxy config baked into config.js, and the
-runner sets the prefs the app sets. Each page's checks are steps of its
-test; check 9 (non-.alt traffic bypasses the proxy) is done here by
-navigation."""
+runner does what its experiment API does in the app: sets the prefs the
+app sets, and has the profile trust the proxy's CA (NSS certutil). Each
+page's checks are steps of its test; check 9 (non-.alt traffic bypasses
+the proxy) is done here by navigation."""
 
+import base64
 import json
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -44,6 +47,7 @@ def driver(args, out, backend, info):
         pytest.exit("desktop needs --extension and --firefox", returncode=2)
     xpi = build_xpi(args.extension, backend.proxy, out)
     opts = Options()
+    opts.profile = trusting_profile(out / "profile", backend.proxy["ca"])
     opts.binary_location = args.firefox
     if not (args.headed or args.keep_open):
         opts.add_argument("-headless")
@@ -51,9 +55,6 @@ def driver(args, out, backend, info):
         # Harness-only: show raw JSON so check 9 can read /whoami.
         "devtools.jsonview.enabled": False,
         # What the app sets (Engine.prefs in the Android app).
-        "dom.securecontext.allowlist": backend.hosts,
-        "browser.fixup.fallback-to-https": False,
-        "security.warn_submit_secure_to_insecure": False,
         "network.http.max-persistent-connections-per-server": 32,
     }
     prefs.update(dict(args.pref))
@@ -75,6 +76,22 @@ def driver(args, out, backend, info):
             input("Press Enter to close the browser… ")
     finally:
         driver.quit()
+
+
+def trusting_profile(path, ca):
+    """A new Firefox profile at `path` whose certificate database trusts
+    `ca` (base64 DER) for TLS servers, as the extension's trustCa does."""
+    certutil = shutil.which("certutil")
+    if not certutil:
+        pytest.exit("desktop needs NSS's certutil (nss.tools; in the dev shell)", returncode=2)
+    shutil.rmtree(path, ignore_errors=True)
+    path.mkdir(parents=True)
+    der = path.parent / "kith-ca.der"
+    der.write_bytes(base64.b64decode(ca))
+    db = f"sql:{path}"
+    subprocess.run([certutil, "-N", "-d", db, "--empty-password"], check=True)
+    subprocess.run([certutil, "-A", "-d", db, "-n", "Kith local CA", "-t", "C,,", "-i", str(der)], check=True)
+    return str(path)
 
 
 def page_results(args, driver, prompts, url, screenshot=None):
@@ -137,3 +154,37 @@ def test_direct_internet(args, driver, step):
         pytest.skip("--no-internet")
     driver.get("https://example.com/")
     step("9 direct (internet)", "Example" in driver.title, f"title: {driver.title!r}")
+
+
+def socks_connect(proxy, username, host, port=443):
+    """A SOCKS5 CONNECT to `host` through `kith socks` as `username`; the
+    reply code (0 succeeded, 2 not allowed), or None if auth failed."""
+    import socket
+
+    with socket.create_connection(("127.0.0.1", proxy["port"]), timeout=30) as s:
+        s.sendall(b"\x05\x01\x02")
+        assert s.recv(2) == b"\x05\x02"
+        user, password = username.encode(), proxy["password"].encode()
+        s.sendall(bytes([1, len(user)]) + user + bytes([len(password)]) + password)
+        if s.recv(2) != b"\x01\x00":
+            return None
+        name = host.encode()
+        s.sendall(b"\x05\x01\x00\x03" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+        return s.recv(10)[1]
+
+
+def test_tunnel_per_app(backend, step):
+    """10d. The tunnel itself, without the extension: the SOCKS username
+    names the app, and reaches that app's host and its backends only."""
+    proxy = backend.proxy
+    app, other, mine = backend.app_host, backend.other_host, backend.backend_host
+    cases = [
+        (app, app, 0), (app, mine, 0),
+        (other, app, 2), (other, mine, 2), (app, other, 2),
+        ("127.0.0.1", app, 2), (mine, mine, 2),
+    ]
+    got = [(user, host, socks_connect(proxy, user, host)) for user, host, _ in cases]
+    wrong = [f"{user[:8]}→{host[:8]}: {code}" for (user, host, code), (_, _, want) in zip(got, cases)
+             if code != want]
+    step("10d tunnel: each app's username reaches its own hosts only", not wrong,
+         "; ".join(wrong) or f"{len(cases)} cases")

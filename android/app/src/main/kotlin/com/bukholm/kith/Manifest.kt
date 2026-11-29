@@ -264,20 +264,27 @@ fun parseColor(raw: String?, alphaFirst: Boolean = false): Int? {
 fun colorString(color: Int): String = "#%06x".format(color and 0xFFFFFF)
 
 /**
+ * The origin of an app or backend at [host]: the tunnel serves `.alt`
+ * hosts over https only (TLS ends in the tunnel, at a CA only Kith's
+ * runtime trusts), so this is the one origin each has.
+ */
+fun originOf(host: String): String = "https://${host.lowercase()}"
+
+/**
  * [raw] resolved against [base] (or absolute when [base] is null), if it
- * is an http URL on [host]'s origin (port 80, no user info). Normalised:
- * lowercase scheme and host, no default port, no fragment.
+ * is a URL on [host]'s origin ([originOf]: https, port 443, no user info).
+ * Normalised: lowercase scheme and host, no default port, no fragment.
  */
 fun appUrl(raw: String, base: String?, host: String): String? = try {
     val uri = if (base != null) URI(base).resolve(raw.trim()) else URI(raw.trim())
-    val ok = uri.scheme.equals("http", ignoreCase = true) &&
+    val ok = uri.scheme.equals("https", ignoreCase = true) &&
         uri.host.equals(host, ignoreCase = true) &&
-        (uri.port == -1 || uri.port == 80) &&
+        (uri.port == -1 || uri.port == 443) &&
         uri.rawUserInfo == null
     if (!ok) {
         null
     } else {
-        "http://${host.lowercase()}" + (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
+        originOf(host) + (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
     }
 } catch (_: Exception) {
     null

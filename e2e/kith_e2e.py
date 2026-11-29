@@ -195,13 +195,13 @@ class Backend:
         # What the page checks add: the servers' links, and the signed app's.
         self.page_links = " ".join(self.link_list + signed_links)
         self.page_hosts = hosts + signed_hosts
-        # Every host the browser may reach: the allowlist, and check 10c's
-        # targets.
+        # Every host the browser may reach: check 10c's targets.
         self.all_hosts = expected
         self.hosts = ",".join(self.all_hosts)
-        self.page_url = f"http://{self.app_host}/?other={self.other_host}&backend={self.backend_host}"
+        # Apps are https origins, TLS ended by the tunnel.
+        self.page_url = f"https://{self.app_host}/?other={self.other_host}&backend={self.backend_host}"
         if self.signed_app:
-            self.signed_page_url = (f"http://{self.signed_host}/?backend={self.signed_backend_host}"
+            self.signed_page_url = (f"https://{self.signed_host}/?backend={self.signed_backend_host}"
                                     f"&other={self.app_host}")
         # For the debug test browser's `backend` extra.
         self.backend_extra = " ".join(a for pair in backends for a in pair)
@@ -444,23 +444,16 @@ def prompts_in(log):
     return [m.group(1) for m in re.finditer(r"PROMPT (.*)", log)]
 
 
-def allowlist_of(msg):
-    """The hosts a CONFIGURED message says are on the allowlist."""
-    allowlist = (msg.get("prefs") or {}).get("dom.securecontext.allowlist") or ""
-    return set(filter(None, allowlist.split(",")))
-
-
-def wait_for_config(dev, hosts, timeout):
-    """The extension's confirmation of a config that allows exactly
-    `hosts`. The app sends a new config whenever its host list changes (the
-    in-app tunnel's first one may have no hosts yet), so this waits for the
-    right one; on timeout it returns the last one seen, or None."""
+def wait_for_config(dev, timeout):
+    """The extension's confirmation of a config it applied (the tunnel's
+    proxy, its CA trusted). On timeout it returns the last one seen (a
+    failed one), or None."""
     deadline = time.time() + timeout
     last = None
     while True:
         for m in re.finditer(r"CONFIGURED (\{.*\})", dev.log()):
             last = json.loads(m.group(1))
-            if last.get("ok") and allowlist_of(last) == set(hosts):
+            if last.get("ok"):
                 return last
         if time.time() > deadline:
             return last

@@ -60,7 +60,7 @@ data class SavedApp(
 
     val fingerprint: String get() = fingerprint(endpointId)
 
-    val url: String get() = "http://$host/"
+    val url: String get() = originOf(host) + "/"
 
     /**
      * Shown in the list and on the window's task; never the hostname: the
@@ -123,7 +123,7 @@ fun fingerprint(endpointId: String): String =
  *                              "lastOpened": 1760000100000, "lastSeen": 1760000200000,
  *                              "showBar": false,
  *                              "manifest": {"source": "gecko", "name": "Notes", "display": "standalone",
- *                                           "themeColor": "#1b5e20", "icon": {"src": "http://…/icon.png",
+ *                                           "themeColor": "#1b5e20", "icon": {"src": "https://…/icon.png",
  *                                           "size": 192, "file": "any-1a2b3c4d.png"}, …},
  *               "backends": [{"host": "<z32>.<z32>.alt", "link": "kith://add?ticket=…",
  *                             "name": "Home", "added": 1760000300000}]}]}

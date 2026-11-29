@@ -23,6 +23,10 @@ iroh-tickets = "1.0.0"
 kith-proto = { version = "0.1.0", path = "../kith-proto" }
 percent-encoding = "2.3.2"
 rand = "0.10.3"
+# https://<id>.alt: a local CA and TLS ended in the tunnel (tls.rs).
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
+time = "0.3.55"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # Fetching signed apps' files. TLS with ring and Mozilla's roots, as iroh's
 # relay client; no system proxy, no HTTP/2.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }

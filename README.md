@@ -4,7 +4,7 @@ Kith puts web apps that run on your own machines onto Android phones, without
 DNS, open ports or certificates. A server is reached by its public key over
 [iroh](https://iroh.computer) (QUIC, peer to peer, with NAT traversal and
 relays as a fallback). On the phone, the Kith app shows each server's web
-app in its own window, loaded at `http://<endpoint id>.alt`.
+app in its own window, loaded at `https://<endpoint id>.alt`.
 
 A phone gets access by pairing: the server prints an invite as a QR code or
 `kith://add` link, the phone opens it, and from then on the server knows that
@@ -14,7 +14,7 @@ phone by a key of its own. Or, in open mode, the phone adds any
 An app's pages can also come without a server of their own: a **signed
 app** is a static build signed by its publisher's key, which the phone
 fetches from any https host (GitHub Releases, say) or opens as a `.kith`
-file, checks, keeps updated and serves itself at `http://<key>.alt`. Its
+file, checks, keeps updated and serves itself at `https://<key>.alt`. Its
 pages then talk to iroh servers the user adds to that app as **backends**.
 
 The page runs in GeckoView (Firefox's engine) as on a normal secure origin:
@@ -26,7 +26,7 @@ kin": apps from people you know.
  Phone                                                Your machine
 ┌───────────────────────────────────┐               ┌──────────────────────┐
 │ Kith app (GeckoView)              │   iroh: QUIC, │ kith serve           │
-│   http://<id>.alt ─► built-in     │   direct or   │   ─► 127.0.0.1:3000  │
+│   https://<id>.alt ─► built-in     │   direct or   │   ─► 127.0.0.1:3000  │
 │   extension ─► tunnel (SOCKS5) ───┼──── relayed ─►│ or your Rust app     │
 └───────────────────────────────────┘               │ with kith-server     │
                                                     └──────────────────────┘
@@ -152,8 +152,9 @@ has the rest, including releases from GitHub Actions.
 Kith's built-in WebExtension sends every request for `*.alt` to a SOCKS5
 proxy inside the app. The proxy (Rust) carries each TCP connection as a QUIC
 stream to the server whose public key is in the hostname, using a separate
-iroh endpoint and key for each server. It doesn't parse HTTP. A Gecko pref
-makes those `http://` hosts secure contexts; iroh provides the encryption.
+iroh endpoint and key for each server. It doesn't parse HTTP. Apps are
+ordinary https origins: the proxy ends TLS with a local CA, limited to
+`.alt`, that only Kith's browser trusts; iroh encrypts the rest of the way.
 The tunnel tracks each server's connection, fails fast when a server is
 offline and redials in the background, and pages can follow it through
 `window.kith`. A signed app's own host is answered by the tunnel from the

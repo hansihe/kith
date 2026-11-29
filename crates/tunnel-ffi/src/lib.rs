@@ -47,9 +47,9 @@ use tunnel_core::iroh::EndpointId;
 use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
-    AddLinkError, AppRouter, Bundle, BundleAdded, CheckOutcome, Credentials, FailureKind,
-    IrohConnector, PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer,
-    TargetId, UpdateCheck, host_for, id_from_host,
+    AddLinkError, AppRouter, Auth, Bundle, BundleAdded, CheckOutcome, FailureKind, IrohConnector,
+    PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck,
+    host_for, id_from_host,
 };
 
 pub use logging::init_logging;
@@ -79,8 +79,14 @@ pub fn version() -> String {
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ProxyConfig {
     pub port: u16,
-    pub username: String,
+    /// The SOCKS password. The username names the app a request is for,
+    /// as its host `<app id>.alt`: the proxy lets it reach that app's own
+    /// host and its backends only.
     pub password: String,
+    /// The local CA (DER) behind every `.alt` host's certificate: apps are
+    /// served over https only, and the browser must trust this CA (and
+    /// nothing else should). The same on every start, with storage.
+    pub ca_der: Vec<u8>,
 }
 
 /// What a link says, for the confirmation screen and the app list.
@@ -524,8 +530,9 @@ impl Tunnel {
     /// `storage_dir` is a private directory (e.g. `noBackupFilesDir`) where
     /// the tunnel keeps the direct addresses each server was last reached
     /// on, so the first connection after a restart can skip the relay, and
-    /// signed apps' files (in `signed/`). Only used locally; `None` keeps
-    /// addresses in memory and signed apps in a temporary directory.
+    /// signed apps' files (in `signed/`), and the local CA that https to
+    /// `.alt` hosts ends at. Only used locally; `None` keeps addresses and
+    /// the CA in memory and signed apps in a temporary directory.
     #[uniffi::constructor]
     pub fn new(master: Vec<u8>, storage_dir: Option<String>) -> Result<Arc<Self>, TunnelError> {
         logging::init_default();
@@ -561,14 +568,20 @@ impl Tunnel {
             iroh: connector.clone(),
             signed: signed.clone(),
         });
-        let creds = Credentials::random();
+        let password = tunnel_core::Password::random();
+        let ca = match &storage_dir {
+            Some(dir) => tunnel_core::LocalCa::load_or_create(std::path::Path::new(dir)),
+            None => tunnel_core::LocalCa::new(),
+        };
+        let ca = Arc::new(ca.map_err(|e| TunnelError::other(format!("the local CA: {e:#}")))?);
         let server = runtime
             .block_on(SocksServer::bind(
                 "127.0.0.1:0".parse().expect("valid address"),
-                Some(creds.clone()),
+                Auth::PerApp(password.clone()),
                 router,
             ))
-            .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?;
+            .map_err(|e| TunnelError::other(format!("binding the SOCKS server: {e}")))?
+            .with_tls(ca.clone());
         let port = server.local_addr().map_err(TunnelError::other)?.port();
         let server = runtime.spawn(async move {
             if let Err(e) = server.serve().await {
@@ -593,8 +606,8 @@ impl Tunnel {
             server: Mutex::new(Some(server)),
             proxy: ProxyConfig {
                 port,
-                username: creds.username,
-                password: creds.password,
+                password: password.0,
+                ca_der: ca.der().to_vec(),
             },
             listener,
             signed_listener,
@@ -1213,7 +1226,7 @@ mod tests {
         .unwrap();
         let config = tunnel.proxy_config();
         assert_ne!(config.port, 0);
-        assert!(!config.username.is_empty() && !config.password.is_empty());
+        assert!(!config.password.is_empty());
         std::net::TcpStream::connect(("127.0.0.1", config.port)).unwrap();
 
         // A bare id registers without dialling.

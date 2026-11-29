@@ -44,9 +44,9 @@ sealed interface Leave {
 
         /**
          * - An app's backend (`<backend>.<app>.alt`) is never a page: dropped.
-         * - `.alt` hosts are only reachable through the tunnel, as `http`:
+         * - `.alt` hosts are only reachable through the tunnel, as `https`:
          *   other schemes are never handed to another browser.
-         * - `http://<id>.alt` is another app.
+         * - `https://<id>.alt` is another app.
          * - [LOCAL_SCHEMES], and URLs without a scheme, are dropped.
          * - Anything else goes out.
          */
@@ -56,7 +56,7 @@ sealed interface Leave {
             if (h != null && h.endsWith(".alt")) {
                 return when {
                     h.count { it == '.' } > 1 -> Drop("a backend")
-                    s != "http" -> Drop("an .alt host over $s")
+                    s != "https" -> Drop("an .alt host over $s")
                     else -> App(h)
                 }
             }

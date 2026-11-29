@@ -56,7 +56,7 @@ class ManifestFetcher(runtime: GeckoRuntime) {
     }
 
     private suspend fun fetchManifest(host: String): AppManifest? {
-        var url = "http://$host/"
+        var url = originOf(host) + "/"
         var page: Fetched? = null
         for (hop in 0..MAX_REDIRECTS) {
             val response = get(url, "text/html,application/xhtml+xml", MAX_HTML, truncate = true) ?: return null

@@ -2,18 +2,12 @@
 "use strict";
 
 // Privileged experiment API, run in the parent process. GeckoView has no
-// public API for arbitrary prefs, so the built-in extension sets the ones we
-// need here. dom.securecontext.allowlist is re-read on change, so hosts can
-// be added without restarting the runtime.
+// public API for arbitrary prefs or the certificate database, so the
+// built-in extension sets the prefs we need and trusts the tunnel's CA here.
 //
 // Only works for privileged extensions, i.e. GeckoView built-ins.
 
-const ALLOWED_PREFS = new Set([
-  "dom.securecontext.allowlist",
-  "security.warn_submit_secure_to_insecure",
-  "browser.fixup.fallback-to-https",
-  "network.http.max-persistent-connections-per-server",
-]);
+const ALLOWED_PREFS = new Set(["network.http.max-persistent-connections-per-server"]);
 
 const ExtensionError = globalThis.ExtensionUtils?.ExtensionError ?? Error;
 
@@ -23,10 +17,51 @@ function checkAllowed(name) {
   }
 }
 
+// The tunnel's local CA for https://*.alt (name-constrained to .alt, see
+// crates/tunnel-core/src/tls.rs). Trusted for TLS servers in this profile's
+// certificate database, which persists; any other Kith CA (an earlier
+// install's) is removed, so there is only ever one. Gecko uses a change at
+// once, without a restart.
+const CA_NAME = "Kith local CA";
+
+async function trustCa(base64) {
+  const certdb = Cc["@mozilla.org/security/x509certdb;1"].getService(Ci.nsIX509CertDB);
+  let removed = 0;
+  let present = null;
+  // getCerts() returns a promise in recent Gecko.
+  for (const cert of await certdb.getCerts()) {
+    if (cert.commonName !== CA_NAME) continue;
+    if (cert.getBase64DERString() === base64) {
+      present = cert;
+    } else {
+      certdb.deleteCertificate(cert);
+      removed++;
+    }
+  }
+  const cert = present ?? certdb.addCertFromBase64(base64, "C,,");
+  return {
+    added: !present,
+    removed,
+    trusted: certdb.isCertTrusted(cert, Ci.nsIX509Cert.CA_CERT, Ci.nsIX509CertDB.TRUSTED_SSL),
+    subject: cert.subjectName,
+  };
+}
+
 this.kithPrefs = class extends ExtensionAPI {
   getAPI() {
     return {
       kithPrefs: {
+        async trustCa(base64) {
+          if (typeof base64 !== "string" || !/^[A-Za-z0-9+/=]+$/.test(base64)) {
+            throw new ExtensionError("trustCa: not base64");
+          }
+          try {
+            return await trustCa(base64);
+          } catch (e) {
+            throw new ExtensionError(`trustCa: ${e}`);
+          }
+        },
+
         async set(name, value) {
           checkAllowed(name);
           switch (typeof value) {

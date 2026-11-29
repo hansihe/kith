@@ -2,7 +2,7 @@
 
 The server side of [Kith](https://github.com/hansihe/kith)'s paired mode, as
 a library. Kith serves web apps over [iroh](https://iroh.computer) to an
-Android app that loads them at `http://<endpoint id>.alt`; phones pair with
+Android app that loads them at `https://<endpoint id>.alt`; phones pair with
 a server through an invite link or QR code.
 
 This crate:
@@ -110,7 +110,7 @@ versions it was built with.
 
 | What | Where | Notes |
 |---|---|---|
-| Server secret key | `load_or_create_secret_key(path)` | **The key is the app.** The phone's origin, `http://<endpoint id>.alt`, comes from it, and with it the app's cookies, storage and pairings. Lose or replace it and every phone sees a new, empty app and has to be invited again. The file is created owner-only and never overwritten. Back it up. |
+| Server secret key | `load_or_create_secret_key(path)` | **The key is the app.** The phone's origin, `https://<endpoint id>.alt`, comes from it, and with it the app's cookies, storage and pairings. Lose or replace it and every phone sees a new, empty app and has to be invited again. The file is created owner-only and never overwritten. Back it up. |
 | Allowed phones, invites | your `Store` | `FileStore::open(path)`: one JSON file, owner-only, locked per operation so several processes can share it. Only a hash of each invite token is stored; spent invites are deleted after a week. |
 
 To decide yourself who gets in, pass `Hooks` (`KithServer::with_hooks`):
@@ -130,16 +130,16 @@ after changing the store from another process, call
   app refuses requests to your app from other apps' pages, but not from
   frames your pages embed, and other clients (such as `kith socks` on a
   desktop) refuse nothing. **Check `Origin` on state-changing requests**,
-  as for CSRF in any web app: `http://<endpoint id>.alt` for your own
-  pages; for a backend, `http://<ClientInfo::from>.alt`.
+  as for CSRF in any web app: `https://<endpoint id>.alt` for your own
+  pages; for a backend, `https://<ClientInfo::from>.alt`.
 - Requests arrive with `Host: <endpoint id>.alt`, or
   `Host: <endpoint id>.<app id>.alt` when your server is another app's
   backend.
 
 ## Being another app's backend
 
-A page of another app (`http://<app id>.alt`) reaches your server at
-`http://<endpoint id>.<app id>.alt`, once the user adds it to that app.
+A page of another app (`https://<app id>.alt`) reaches your server at
+`https://<endpoint id>.<app id>.alt`, once the user adds it to that app.
 `ClientInfo::from` says which app, and the phone has a separate identity
 (`ClientInfo::id`) for each app it uses your server from. The requests are
 cross-origin, so your server answers CORS itself: `kith-server` adds no

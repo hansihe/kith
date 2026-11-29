@@ -7,7 +7,7 @@ built yet in [roadmap.md](roadmap.md).
 ```
  Phone (Kith app)                                       Server machine
 ┌──────────────────────────────────────────┐          ┌──────────────────────────┐
-│ App window: GeckoView, http://<id>.alt   │          │ kith serve (or your own  │
+│ App window: GeckoView, https://<id>.alt  │          │ kith serve (or your own  │
 │        │ every request to *.alt          │          │ app using kith-server)   │
 │        ▼                                 │  iroh    │        │                 │
 │ Built-in WebExtension: proxy to SOCKS5   │  QUIC    │        ▼                 │
@@ -20,12 +20,14 @@ built yet in [roadmap.md](roadmap.md).
 The tunnel doesn't parse HTTP. Each browser TCP connection becomes one QUIC
 stream carrying raw bytes, so request bodies, WebSockets, server-sent events
 and streaming responses need no special handling. iroh encrypts and
-authenticates both ends, so there is no TLS inside: the browser speaks plain
-`http://`, and a Gecko pref makes those hosts secure contexts.
+authenticates both ends; the tunnel still ends TLS towards the browser, with
+a local CA only Kith's runtime trusts, so that every app is an ordinary
+https origin ([TLS to `.alt` hosts](#tls-to-alt-hosts)). Servers never see
+that TLS.
 
 ## Apps and origins
 
-An app has one origin, `http://<app id>.alt`, and a source for its pages:
+An app has one origin, `https://<app id>.alt`, and a source for its pages:
 
 | Source | App id | Pages come from |
 |---|---|---|
@@ -34,16 +36,16 @@ An app has one origin, `http://<app id>.alt`, and a source for its pages:
 | signed, a file | the publisher's key | the same, from a `.kith` bundle opened on the phone |
 
 Its pages can also talk to **backends**: iroh servers the user added to
-that app, each at `http://<backend id>.<app id>.alt` ([Backends](#backends)).
+that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
 
 ```
  Phone: one app
 ┌─────────────────────────────────────────────────┐
-│ http://<app id>.alt          pages, from the    │◄── iroh server, or signed
+│ https://<app id>.alt          pages, from the    │◄── iroh server, or signed
 │        │                     app's source       │    files fetched over https,
 │        │ fetch / WebSocket                      │    or a local bundle
-│        ├──► http://<B1>.<app id>.alt ───────────┼──► iroh server B1
-│        └──► http://<B2>.<app id>.alt ───────────┼──► iroh server B2
+│        ├──► https://<B1>.<app id>.alt ───────────┼──► iroh server B1
+│        └──► https://<B2>.<app id>.alt ───────────┼──► iroh server B2
 └─────────────────────────────────────────────────┘
 ```
 
@@ -175,13 +177,13 @@ CI, used with each user's own servers.
 - **Removing** a backend deletes its host's data on the phone; removing the
   app clears the whole site.
 - **What the backend sees**: `Host: <backend id>.<app id>.alt`,
-  `Origin: http://<app id>.alt`, and the app's id as `from` in the
+  `Origin: https://<app id>.alt`, and the app's id as `from` in the
   stream header ([protocol.md](protocol.md#normal-traffic-kith0)), which
   apps embedding `kith-server` get as `ClientInfo::from`. `from` is the
   phone's claim, trusted as far as the phone, and doesn't depend on the
   browser: it also holds for `kith socks` on a desktop, where no extension
   checks anything. Requests are cross-origin, so the backend answers CORS
-  (`Access-Control-Allow-Origin: http://<app id>.alt`, with
+  (`Access-Control-Allow-Origin: https://<app id>.alt`, with
   `-Allow-Credentials` for cookies) and preflights.
 - **Cookies across the site.** Since the site is the unit, a backend can
   set cookies for `Domain=<app id>.alt` that the app and its other backends
@@ -465,11 +467,20 @@ know their host sees this; users see the host in app info.
 
 `tunnel-core`, wrapped for Android by `tunnel-ffi` (uniffi). It runs a
 SOCKS5 server on 127.0.0.1 that accepts only `CONNECT` to a domain name,
-with a random username and password that only the extension knows, and an
+with a random password that only the extension knows, and an
 `IrohConnector` that maps `<id>.alt` and `<backend id>.<app id>.alt` to an
 endpoint id and the phone's key for it. Only hosts that were added are
 dialled. In front of it, `AppRouter` answers a signed app's `<key>.alt`
 from `SignedApps` and sends everything else (its backends too) to iroh.
+
+The SOCKS username names the app a connection is for, as its host
+`<app id>.alt`, and the tunnel only lets it reach that host and the app's
+backends (`<backend id>.<app id>.alt`); anything else gets "not allowed"
+before a dial. So the browser has to say, for every connection, which app
+it is for, and keeping apps apart doesn't rest on the extension alone (see
+[cross-app refusal](#the-built-in-extension)). A browser with no extension
+(a desktop window per app) gets the same separation by giving each app's
+window its own username.
 
 ### Connection state
 
@@ -535,7 +546,7 @@ messaging.
   tunnel's SOCKS5 proxy with `proxyDNS`, so `.alt` names never reach DNS.
   Everything else goes direct.
 - **Fail closed.** Until the app has sent its config (proxy port,
-  credentials, prefs), `.alt` requests wait up to 10 s and then go to a dead
+  password, CA, prefs), `.alt` requests wait up to 10 s and then go to a dead
   proxy (port 1). An exception in the filter does the same. A request to
   `.alt` must never fall through to a direct connection.
 - **Cross-app refusal.** The tunnel attaches the phone's identity for an app
@@ -551,7 +562,11 @@ messaging.
   `webRequest.onBeforeRequest` cancels, and the proxy filter sends refused
   requests to the dead proxy (in GeckoView 158 the proxy filter alone missed
   some redirects that a service worker passed on). App windows also refuse
-  to show another app in a frame.
+  to show another app in a frame. Behind both, the proxy filter gives every
+  request the app it comes from as its SOCKS username (from the top-level
+  document, not the target), and the tunnel refuses other apps' hosts for
+  it: a request these checks miss, or one that keeps a proxy chosen for an
+  earlier URL, still can't reach another app.
 - **`window.kith`.** The app pushes every host's connection state, each
   app's backends and signed apps' versions. For each app's origin, a
   `contentScripts.register` entry carries the app's current view (its own
@@ -562,23 +577,49 @@ messaging.
   the app's window (only while it is visible, one request per app at a
   time) and answers after the new backend's state has gone out. See
   [web-apps.md](web-apps.md).
-- **Prefs.** GeckoView has no API for arbitrary prefs, so a privileged
-  experiment API (`kithPrefs`, allowed for built-in extensions only) sets
-  the prefs below. It accepts only those four names.
+- **Prefs and the CA.** GeckoView has no API for arbitrary prefs or the
+  certificate database, so a privileged experiment API (`kithPrefs`,
+  allowed for built-in extensions only) sets the pref below (it accepts
+  only that name) and trusts the tunnel's CA. A config is only applied,
+  and `.alt` requests only go out on it, once Gecko reports the CA trusted.
 
 ### Gecko prefs
 
 | Pref | Value | Why |
 |---|---|---|
-| `dom.securecontext.allowlist` | every saved app's host and backend host, comma-separated | Makes `http://<id>.alt` a secure context (service workers, WebCrypto, `Secure` cookies). Exact host match, no wildcards; re-read on change, so no restart. Prefs persist in the profile, so the app always sends the full list. |
-| `security.warn_submit_secure_to_insecure` | `false` | Gecko's insecure-form warning ignores the allowlist, so it would show for every form an app posts to its own origin. |
-| `browser.fixup.fallback-to-https` | `false` | When an http load is refused (e.g. not paired), Gecko would try `https://<id>.alt`, which doesn't exist. |
 | `network.http.max-persistent-connections-per-server` | `32` | Through a SOCKS proxy the per-host limit applies (6 by default), so a few long-lived streams (EventSource, long polls) would hold up an app's other requests. Each connection is a cheap stream here. |
 
-GeckoView 158 is the minimum: it is the first release with the fix for bug
-1918915 (mixed-content upgrades on allowlisted hosts broke images). The
-runtime is created with `allowInsecureConnections(ALLOW_ALL)` so `http://` is
-never upgraded.
+Prefs persist in the profile. Versions that served apps over `http` also
+set `dom.securecontext.allowlist` and two others; those stay set in an
+existing profile, but only concern `http://<id>.alt`, which the tunnel no
+longer serves.
+
+### TLS to `.alt` hosts
+
+Every app and backend is an https origin, `https://<id>.alt`: a secure
+context by its scheme, so service workers, WebCrypto, `Secure` and
+`__Host-` cookies and Fetch Metadata work as on any site, in Gecko and in
+other engines alike, with no pref for each host.
+
+- **The tunnel ends TLS** (`tunnel-core`'s `tls.rs`). It answers
+  `CONNECT <host>:443` with a TLS handshake, using a leaf certificate for
+  that host (made on first use, valid 90 days, replaced after 30, ALPN
+  `http/1.1`), and gives the connector the plain bytes. Any other port is
+  refused, so each host has exactly one origin.
+- **A local CA** signs the leaves. It is made once per install (ECDSA
+  P-256) and kept in the tunnel's storage (`noBackupFilesDir`, owner-only,
+  not in backups), so Gecko's trust in it stays the same across starts.
+  It is name-constrained to `.alt`, with a path length of 0: even its key
+  can't vouch for any other name or another CA (checked in `tls.rs`'s
+  tests).
+- **Only Kith's runtime trusts it.** The extension's experiment adds it to
+  the GeckoView profile's certificate database, trusted for TLS servers,
+  and removes any other certificate named `Kith local CA`. Android's own
+  trust store and other apps never see it. Gecko uses it at once, without
+  a restart.
+- **The key is on disk unencrypted**, unlike the master secret. Whoever
+  can read it can already read Kith's data, and could only use it to
+  impersonate `.alt` hosts to Kith's own runtime.
 
 ## The phone app
 
@@ -599,8 +640,7 @@ fingerprint of the app's id. Without a manifest icon, the app gets a
 generated monogram.
 
 Removing an app deletes its entry and icons, clears the site's data
-(`StorageController.clearDataFromHost`), sends the extension the new host
-list, disables its pinned shortcuts (Android can't remove them) and drops
+(`StorageController.clearDataFromHost`), disables its pinned shortcuts (Android can't remove them) and drops
 its recent one.
 
 ### App windows
@@ -612,7 +652,7 @@ its recent one.
 - **The window never leaves the app's origin**, which is what makes having
   no URL bar safe. Links to other `.alt` apps open that app's window; an
   unknown `.alt` host offers to add it; backend hosts and `.alt` URLs with
-  any scheme but `http` are dropped. Links to anything else (https sites,
+  any scheme but `https` are dropped. Links to anything else (https sites,
   `mailto:`, `tel:`, other apps' schemes) are handed to Android, which opens
   the default browser or the app that handles them. Schemes that would
   reach Kith's own files or pick a component (`file:`, `content:`,
@@ -816,10 +856,15 @@ does the phone.
 - **Random per-phone backend hostnames.** Avoid sharing as well, but
   `Origin` and `Host` become meaningless to backends, so they can't check
   them.
-- **Loading https apps at their https URL.** Calls to `http://*.alt` would
-  be mixed content, the window rules would need an https variant, and the
-  code would be whatever the static host serves at the time. Serving signed
-  files from `.alt` avoids all three.
+- **Loading https apps at their https URL.** The app's origin would be the
+  static host's, not its key's, the window rules would need to allow it,
+  and the code would be whatever the static host serves at the time.
+  Serving signed files from `.alt` avoids all three.
+- **Plain `http://<id>.alt`, made a secure context by a pref**
+  (`dom.securecontext.allowlist`; Kith did this first). Gecko-only, one
+  pref entry per host, and not quite a secure context: `Secure` cookies and
+  the insecure-form warning needed more prefs, and WebKit has no
+  equivalent at all, which would rule out a desktop version on it.
 - **A transparent proxy from `.alt` to an https host.** Needs `Host`,
   `Location` and cookie rewriting, and gives no integrity.
 - **Unsigned manifests**, with an id derived from the URL. Ties the origin

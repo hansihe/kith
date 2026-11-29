@@ -13,7 +13,7 @@ const CLEANUP_MS = 10000;
  * seconds.
  */
 export function attempt(target, id) {
-  const url = (v, as = "text") => `http://${target}/xapp?id=${id}&v=${v}&as=${as}`;
+  const url = (v, as = "text") => `https://${target}/xapp?id=${id}&v=${v}&as=${as}`;
   const sink = Object.assign(document.createElement("div"), { hidden: true });
   document.body.append(sink);
   const sent = [];
@@ -49,7 +49,7 @@ export function attempt(target, id) {
     form.submit();
   });
   send("websocket", () => {
-    const ws = new WebSocket(`ws://${target}/xapp-ws?id=${id}&v=websocket`);
+    const ws = new WebSocket(`wss://${target}/xapp-ws?id=${id}&v=websocket`);
     ws.onerror = () => {};
     closers.push(() => ws.close());
   });

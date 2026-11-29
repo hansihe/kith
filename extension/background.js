@@ -1,17 +1,19 @@
 "use strict";
 
-// Routes *.alt through the app's loopback SOCKS5 proxy, and applies the
-// Gecko prefs the app needs (secure-context allowlist etc.) through the
-// kithPrefs experiment API.
+// Routes *.alt through the app's loopback SOCKS5 proxy, has Gecko trust
+// the tunnel's local CA, and applies the Gecko prefs the app needs, through
+// the kithPrefs experiment API. Apps are https origins (https://<id>.alt):
+// the tunnel ends TLS with a certificate from that CA, which is
+// name-constrained to .alt.
 //
-// The app sends { type: "config", id, proxy: { port, username, password },
-// prefs: { name: value } } over native messaging and gets back
-// { type: "configured", id, ok, prefs | error }. It sends a new config
-// whenever the proxy or the app list changes; each one re-applies the prefs
-// and replaces the proxy settings, in the order they arrived. The extension
+// The app sends { type: "config", id, proxy: { port, password },
+// ca: base64 DER, prefs: { name: value } } over native messaging and gets
+// back { type: "configured", id, ok, prefs, ca | error }. Each config
+// trusts the CA (replacing any earlier Kith CA), re-applies the prefs and
+// replaces the proxy settings, in the order they arrived. The extension
 // says { type: "ready" } on every (re)connect, and the app answers with its
 // current config. Desktop test runs provide the proxy config through
-// config.js and set prefs themselves.
+// config.js, and set prefs and trust the CA themselves.
 //
 // Requests made before the first config arrives fail closed. They must never
 // fall through to a direct connection, which would leak *.alt names to DNS.
@@ -24,7 +26,9 @@
 // whose top-level document (or, for workers and service workers, whose own
 // origin) is on it, plus top-level navigations to the app's origin and the
 // app's own document-less fetches (see crossAppRefusal). Backend hosts are
-// never documents: not top level, not in frames.
+// never documents: not top level, not in frames. Behind these checks,
+// each request goes to the tunnel with the app it is for as the SOCKS
+// username, and the tunnel refuses other apps' hosts too (see appOf).
 //
 // The app also pushes each host's connection state, each app's backends
 // and each signed app's versions ({ type: "states", states: { host:
@@ -65,7 +69,8 @@ function waitForConfig() {
   });
 }
 
-function proxyInfo() {
+/** The proxy for a request to an .alt host, as the app it is for (appOf). */
+function proxyInfo(details) {
   if (!config) {
     console.warn("Kith: no proxy config yet, failing request closed");
     return FAIL_CLOSED;
@@ -74,7 +79,7 @@ function proxyInfo() {
     type: "socks",
     host: "127.0.0.1",
     port: config.port,
-    username: config.username,
+    username: appOf(details),
     password: config.password,
     proxyDNS: true,
   };
@@ -156,6 +161,26 @@ function crossAppRefusal(details) {
   return "from a document without an origin";
 }
 
+/**
+ * The app a request to an .alt host is made for, which goes to the tunnel
+ * as the SOCKS username: the site of the top-level document it comes from
+ * (for workers and service workers, their own origin), as crossAppRefusal
+ * finds it; for a top-level load and Gecko's own requests, the target's.
+ * The tunnel lets each app's username reach that app's hosts only, so a
+ * request crossAppRefusal wrongly allowed, or one that keeps a proxy
+ * chosen for another URL (a redirect the filter isn't asked about), still
+ * can't reach another app. A top that isn't an .alt app (127.0.0.1, say)
+ * reaches nothing.
+ */
+function appOf(details) {
+  const target = hostOf(details.url);
+  if (details.type === "main_frame") return siteOf(target);
+  const ancestors = details.frameAncestors ?? [];
+  const top = ancestors.length ? ancestors[ancestors.length - 1].url : details.documentUrl;
+  if (top) return siteOf(hostOf(top)) ?? "";
+  return siteOf(target);
+}
+
 /** crossAppRefusal, logged; an exception refuses too. */
 function refusal(details, by) {
   let why;
@@ -179,7 +204,7 @@ browser.proxy.onRequest.addListener(async (details) => {
   try {
     if (refusal(details, "proxy")) return FAIL_CLOSED;
     await waitForConfig();
-    return proxyInfo();
+    return proxyInfo(details);
   } catch (e) {
     console.error("Kith: proxy filter failed, failing request closed", e);
     return FAIL_CLOSED;
@@ -224,8 +249,14 @@ async function applyConfig(port, msg) {
   };
   try {
     const prefs = await applyPrefs(msg.prefs);
+    // Before any .alt load goes out on this config: without the CA every
+    // one would fail its certificate check.
+    if (typeof msg.ca !== "string") throw new Error("no CA in the config");
+    const ca = await browser.kithPrefs.trustCa(msg.ca);
+    if (!ca.trusted) throw new Error(`the local CA isn't trusted: ${JSON.stringify(ca)}`);
+    console.info(`Kith: local CA ${JSON.stringify(ca)}`);
     setConfig(msg.proxy);
-    reply({ ok: true, prefs });
+    reply({ ok: true, prefs, ca });
   } catch (e) {
     // The previous config (if any) stays in force.
     console.error("Kith: config failed", e);
@@ -271,7 +302,7 @@ function viewOf(host) {
   const backends = (backendLists.get(host) ?? []).map((b) => ({
     id: b.host.split(".")[0],
     host: b.host,
-    url: `http://${b.host}`,
+    url: `https://${b.host}`,
     name: b.name ?? null,
     connection: pageStates.get(b.host) ?? NO_STATE,
   }));
