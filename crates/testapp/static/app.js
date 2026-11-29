@@ -285,6 +285,11 @@ const checks = {
   // 6 connections per host would queue the fetch behind them.
   "12 fetch beside 10 open streams": async () => {
     const streams = Array.from({ length: 10 }, () => new EventSource(`/sse?hold=20&r=${randomToken()}`));
+    // Closed whatever the fetch does: where the limit holds (WebKit) the
+    // fetch can hang past its abort, and open streams (which reconnect)
+    // would starve every later request to this host, the results too.
+    const close = () => streams.forEach((es) => es.close());
+    const guard = setTimeout(close, 9000);
     try {
       let open = 0;
       await new Promise((resolve) => {
@@ -300,7 +305,8 @@ const checks = {
       const ms = Math.round(performance.now() - started);
       return open === streams.length ? ok(`10 streams open, fetch took ${ms} ms`) : fail(`${open}/10 streams open`);
     } finally {
-      for (const es of streams) es.close();
+      clearTimeout(guard);
+      close();
     }
   },
 

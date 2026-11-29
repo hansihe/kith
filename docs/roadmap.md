@@ -88,6 +88,23 @@ in no particular order within each group.
   QUIC connection per browser connection. Accepting several would be
   backwards compatible.
 
+## Mac app
+
+The agent, the per-app bundles and the windows' engine work
+([design.md](design.md#the-mac-app)); missing for a first version:
+
+- **In app windows:** `window.kith` (a user script fed by the agent, with
+  the `addBackend` consent sheet), the update bar, the leave confirmation
+  for leaves no tap started, JS dialogs, file uploads and downloads,
+  `window.open` into new windows, `theme_color`, several windows per app.
+- **Kith.app's UI:** the add sheet (probe, pair, name), connection states,
+  app details (backends, signed-app updates), `.kith` files, adding an
+  unknown `.alt` app from a link.
+- **The agent:** the daily update check, the master secret in the Keychain.
+- **Distribution:** Developer ID signing, notarization, a release build in
+  CI, Intel Macs (x86_64).
+- **WebKit gaps:** six connections per host; no `setAppBadge` or Push API.
+
 ## Distribution
 
 - **F-Droid** is blocked: GeckoView comes prebuilt from maven.mozilla.org,

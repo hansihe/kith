@@ -142,6 +142,7 @@ binaries from cargo's incremental build instead (seconds to rebuild):
 ```sh
 nix develop -c e2e/run.sh desktop
 nix develop -c e2e/run.sh device --ui     # after ./gradlew installDebug
+nix develop -c e2e/run.sh macos           # see macOS below
 ```
 
 It takes the same options as below, `-k` included.
@@ -161,6 +162,23 @@ host as the proxy. The runner sets the prefs the app would set, and makes
 a profile that trusts the proxy's CA (NSS `certutil`, in the dev shell and
 `desktop-check`). Logs, a
 screenshot and `info.json` go to `e2e/out/desktop/` (`desktop-open/` with `--open`).
+
+### macOS
+
+```sh
+nix develop -c e2e/run.sh macos                  # builds macos/ with Xcode first
+nix develop -c e2e/run.sh macos --mac-no-build   # the Kith.app built last
+```
+
+The page checks in a Debug Kith.app's own app windows (WebKit), the agent
+hosting the tunnel, against the test app behind two paired `kith serve`.
+It starts from no debug Kith (agent unloaded, data, bundles and their
+WebKit data removed; an installed release Kith isn't touched), hands
+Kith.app the apps' `kith://add` links and the debug build's
+`kith://debug-backend` links, waits for each app's bundle, and opens the
+check pages in them. Check 12 (more than six connections per host) is a
+known WebKit gap: reported, and failing only if it starts to pass. Needs
+Xcode; not in the flake.
 
 ### device-check
 

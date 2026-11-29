@@ -1,0 +1,775 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		233E82B2A6C6C116756BD945 /* TunnelFFI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */; };
+		419D340D2F53693F79FB624C /* KithWindow.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = DC60FB721B3DA6CB75A55435 /* KithWindow.framework */; settings = {
+	ATTRIBUTES = (
+		CodeSignOnCopy,
+		RemoveHeadersOnCopy,
+	);
+}; };
+		6E03E98CE30381CD5C663231 /* TunnelFFI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */; };
+		921A870D098070A740AA6F07 /* KithAgent in Embed Agent and Stub */ = {isa = PBXBuildFile; fileRef = 8FDB9D6F4C4D5F75C8F62343 /* KithAgent */; settings = {
+	ATTRIBUTES = (
+		CodeSignOnCopy,
+	);
+}; };
+		A01134F762492F6CF456B7FA /* TunnelFFI.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */; settings = {
+	ATTRIBUTES = (
+		CodeSignOnCopy,
+		RemoveHeadersOnCopy,
+	);
+}; };
+		BCD10A975920C8F7B0BF8DF5 /* tunnel_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = DCBDA2138C1767205DBD5A6A /* tunnel_ffi.swift */; };
+		C1FD9E6E084087FD92E9E1B0 /* KithStub in Embed Agent and Stub */ = {isa = PBXBuildFile; fileRef = 473642D81DD3DAA2DEEF337D /* KithStub */; settings = {
+	ATTRIBUTES = (
+		CodeSignOnCopy,
+	);
+}; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1CF20B9DF47DBDACD2B9ED8F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 53C66AB453E5F224B6B65641 /* KithAgent */;
+			remoteInfo = KithAgent;
+		};
+		3C7F78D4B82C071C7270C238 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			remoteInfo = TunnelFFI;
+		};
+		A3292D08DB07B5B4D6AF98F0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0ABA38B6EFC50686B4E50B11 /* KithStub */;
+			remoteInfo = KithStub;
+		};
+		DA34324DAD33C6FE52803CB5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			remoteInfo = TunnelFFI;
+		};
+		DFB20AEF0A4801CAF09F21F3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			remoteInfo = TunnelFFI;
+		};
+		F9862B985728365260B846B6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8500245C23F74B4E06043ED4 /* KithWindow */;
+			remoteInfo = KithWindow;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		20C0A424ED0F3E9C5996FF9F /* Embed Agent and Stub */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				921A870D098070A740AA6F07 /* KithAgent in Embed Agent and Stub */,
+				C1FD9E6E084087FD92E9E1B0 /* KithStub in Embed Agent and Stub */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			dstPath = "";
+			dstSubfolderSpec = 6;
+			name = "Embed Agent and Stub";
+		};
+		F5C4E81170D141F33586DE71 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A01134F762492F6CF456B7FA /* TunnelFFI.framework in Embed Frameworks */,
+				419D340D2F53693F79FB624C /* KithWindow.framework in Embed Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			name = "Embed Frameworks";
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		2262D2CCD518A7FA7EEBAE7A /* build-rust.sh */ = {isa = PBXFileReference; lastKnownFileType = "text.script.sh"; path = "build-rust.sh"; sourceTree = "<group>"; };
+		473642D81DD3DAA2DEEF337D /* KithStub */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = KithStub; sourceTree = BUILT_PRODUCTS_DIR; };
+		8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */ = {isa = PBXFileReference; explicitFileType = "wrapper.framework"; includeInIndex = 0; path = "TunnelFFI.framework"; sourceTree = BUILT_PRODUCTS_DIR; };
+		8FDB9D6F4C4D5F75C8F62343 /* KithAgent */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = KithAgent; sourceTree = BUILT_PRODUCTS_DIR; };
+		AB9A7415218DE6722875AD43 /* Kith.app */ = {isa = PBXFileReference; explicitFileType = "wrapper.application"; includeInIndex = 0; path = "Kith.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		DC60FB721B3DA6CB75A55435 /* KithWindow.framework */ = {isa = PBXFileReference; explicitFileType = "wrapper.framework"; includeInIndex = 0; path = "KithWindow.framework"; sourceTree = BUILT_PRODUCTS_DIR; };
+		DCBDA2138C1767205DBD5A6A /* tunnel_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.swift"; path = "Generated/tunnel_ffi.swift"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		F8AE479CD5A95079B20DC2F1 /* Exceptions for "Kith" folder in "Kith" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"Info.plist",
+			);
+			target = 7524A79722A3B456023A3FB4 /* Kith */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		19AA90C05D5E51C61B554CC6 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		21EA51D68C5FC0155D380F88 /* Kith */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				F8AE479CD5A95079B20DC2F1 /* Exceptions for "Kith" folder in "Kith" target */,
+			);
+			path = Kith;
+			sourceTree = "<group>";
+		};
+		4BFEBD2B3A5DCD4C7E3693F7 /* KithStub */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = KithStub;
+			sourceTree = "<group>";
+		};
+		75C417798A13511828F2177F /* KithAgent */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = KithAgent;
+			sourceTree = "<group>";
+		};
+		8F7BB81581B553C72CB73829 /* KithWindow */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = KithWindow;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		12270E51BCE95BC5D6CD0C3B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6E03E98CE30381CD5C663231 /* TunnelFFI.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2A135EDF53D90A98986AEE01 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3187BE8AF4299E3004C887FB /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5FFB9F68B2517E4BD1BDC3B2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E602FE29B3C3B496769B1BDC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				233E82B2A6C6C116756BD945 /* TunnelFFI.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		2F3A6B1E78F896718625FF06 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AB9A7415218DE6722875AD43 /* Kith.app */,
+				8FDB9D6F4C4D5F75C8F62343 /* KithAgent */,
+				473642D81DD3DAA2DEEF337D /* KithStub */,
+				DC60FB721B3DA6CB75A55435 /* KithWindow.framework */,
+				8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		518DA81DB9B99529C0C0AEBE = {
+			isa = PBXGroup;
+			children = (
+				21EA51D68C5FC0155D380F88 /* Kith */,
+				75C417798A13511828F2177F /* KithAgent */,
+				8F7BB81581B553C72CB73829 /* KithWindow */,
+				4BFEBD2B3A5DCD4C7E3693F7 /* KithStub */,
+				19AA90C05D5E51C61B554CC6 /* Shared */,
+				9CFF1FD7B70C7032030F782D /* TunnelFFI */,
+				2F3A6B1E78F896718625FF06 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		9CFF1FD7B70C7032030F782D /* TunnelFFI */ = {
+			isa = PBXGroup;
+			children = (
+				2262D2CCD518A7FA7EEBAE7A /* build-rust.sh */,
+				DCBDA2138C1767205DBD5A6A /* tunnel_ffi.swift */,
+			);
+			path = TunnelFFI;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		0ABA38B6EFC50686B4E50B11 /* KithStub */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 527BF598BD42384968C7A335 /* Build configuration list for PBXNativeTarget "KithStub" */;
+			buildPhases = (
+				C09E38263A8C1DE4C7C0F59A /* Sources */,
+				2A135EDF53D90A98986AEE01 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4BFEBD2B3A5DCD4C7E3693F7 /* KithStub */,
+			);
+			name = KithStub;
+			productName = KithStub;
+			productReference = 473642D81DD3DAA2DEEF337D /* KithStub */;
+			productType = "com.apple.product-type.tool";
+		};
+		53C66AB453E5F224B6B65641 /* KithAgent */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D3D8077707177AC584338800 /* Build configuration list for PBXNativeTarget "KithAgent" */;
+			buildPhases = (
+				AE4AAA1668E436150DD32B0B /* Sources */,
+				E602FE29B3C3B496769B1BDC /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				93843D30475E1E42815B84C1 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				75C417798A13511828F2177F /* KithAgent */,
+				19AA90C05D5E51C61B554CC6 /* Shared */,
+			);
+			name = KithAgent;
+			productName = KithAgent;
+			productReference = 8FDB9D6F4C4D5F75C8F62343 /* KithAgent */;
+			productType = "com.apple.product-type.tool";
+		};
+		7524A79722A3B456023A3FB4 /* Kith */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 467E21FED7724C8385AEDE45 /* Build configuration list for PBXNativeTarget "Kith" */;
+			buildPhases = (
+				369554F0E194C83659A2B52B /* Sources */,
+				5FFB9F68B2517E4BD1BDC3B2 /* Frameworks */,
+				593EB8827E9FD43EFBD7FCC9 /* Resources */,
+				F5C4E81170D141F33586DE71 /* Embed Frameworks */,
+				20C0A424ED0F3E9C5996FF9F /* Embed Agent and Stub */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D2F042FA76C169FA02DD715D /* PBXTargetDependency */,
+				F8B93CE4F3B9BB061CB161FF /* PBXTargetDependency */,
+				CF7ABB74EAAE648202957F1C /* PBXTargetDependency */,
+				70718C789E7C8D4DC9A32DFC /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				21EA51D68C5FC0155D380F88 /* Kith */,
+				19AA90C05D5E51C61B554CC6 /* Shared */,
+			);
+			name = Kith;
+			productName = Kith;
+			productReference = AB9A7415218DE6722875AD43 /* Kith.app */;
+			productType = "com.apple.product-type.application";
+		};
+		8500245C23F74B4E06043ED4 /* KithWindow */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DE1F4651AE771155002692C9 /* Build configuration list for PBXNativeTarget "KithWindow" */;
+			buildPhases = (
+				7629F59A5A57AACC79638A97 /* Sources */,
+				12270E51BCE95BC5D6CD0C3B /* Frameworks */,
+				DBB79F41BC844A128A2C2A7E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B325904F3F1686A522F65CD3 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				8F7BB81581B553C72CB73829 /* KithWindow */,
+				19AA90C05D5E51C61B554CC6 /* Shared */,
+			);
+			name = KithWindow;
+			productName = KithWindow;
+			productReference = DC60FB721B3DA6CB75A55435 /* KithWindow.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+		E9CC3987F8A4F867DE0969BC /* TunnelFFI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 850D0FAD24B534215AF68E5E /* Build configuration list for PBXNativeTarget "TunnelFFI" */;
+			buildPhases = (
+				59B01559FA9407C630933675 /* Build tunnel-ffi */,
+				857D919E2B81F917D8432BEC /* Sources */,
+				3187BE8AF4299E3004C887FB /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = TunnelFFI;
+			productName = TunnelFFI;
+			productReference = 8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */;
+			productType = "com.apple.product-type.framework";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2720;
+				LastUpgradeCheck = 2720;
+			};
+			buildConfigurationList = 7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Kith" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 518DA81DB9B99529C0C0AEBE /*  */;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 2F3A6B1E78F896718625FF06 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7524A79722A3B456023A3FB4 /* Kith */,
+				53C66AB453E5F224B6B65641 /* KithAgent */,
+				8500245C23F74B4E06043ED4 /* KithWindow */,
+				0ABA38B6EFC50686B4E50B11 /* KithStub */,
+				E9CC3987F8A4F867DE0969BC /* TunnelFFI */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		593EB8827E9FD43EFBD7FCC9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DBB79F41BC844A128A2C2A7E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		59B01559FA9407C630933675 /* Build tunnel-ffi */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			alwaysOutOfDate = 1;
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build tunnel-ffi";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/TunnelFFI/Generated/tunnel_ffi.swift",
+				"$(SRCROOT)/TunnelFFI/Generated/libtunnel_ffi.a",
+			);
+			shellPath = "/bin/sh";
+			shellScript = "exec \"$SRCROOT/TunnelFFI/build-rust.sh\"
+";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		369554F0E194C83659A2B52B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7629F59A5A57AACC79638A97 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		857D919E2B81F917D8432BEC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BCD10A975920C8F7B0BF8DF5 /* tunnel_ffi.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AE4AAA1668E436150DD32B0B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C09E38263A8C1DE4C7C0F59A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		70718C789E7C8D4DC9A32DFC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0ABA38B6EFC50686B4E50B11 /* KithStub */;
+			targetProxy = A3292D08DB07B5B4D6AF98F0 /* PBXContainerItemProxy */;
+		};
+		93843D30475E1E42815B84C1 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			targetProxy = DFB20AEF0A4801CAF09F21F3 /* PBXContainerItemProxy */;
+		};
+		B325904F3F1686A522F65CD3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			targetProxy = 3C7F78D4B82C071C7270C238 /* PBXContainerItemProxy */;
+		};
+		CF7ABB74EAAE648202957F1C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 53C66AB453E5F224B6B65641 /* KithAgent */;
+			targetProxy = 1CF20B9DF47DBDACD2B9ED8F /* PBXContainerItemProxy */;
+		};
+		D2F042FA76C169FA02DD715D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E9CC3987F8A4F867DE0969BC /* TunnelFFI */;
+			targetProxy = DA34324DAD33C6FE52803CB5 /* PBXContainerItemProxy */;
+		};
+		F8B93CE4F3B9BB061CB161FF /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8500245C23F74B4E06043ED4 /* KithWindow */;
+			targetProxy = F9862B985728365260B846B6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		3315B4F94AFCA1DAB58CC936 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = Kith;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith$(KITH_ID_SUFFIX)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Kith/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Kith;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+				);
+				ENABLE_DEBUG_DYLIB = NO;
+			};
+			name = Debug;
+		};
+		4C95F91A6D5CD87BB5DB8FDD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				MARKETING_VERSION = "0.1.0";
+				CURRENT_PROJECT_VERSION = 1;
+				SDKROOT = macosx;
+				SWIFT_VERSION = "5.0";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/TunnelFFI/Generated";
+				KITH_AGENT_LABEL = "com.bukholm.kith$(KITH_ID_SUFFIX).agent";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				ARCHS = arm64;
+				KITH_ID_SUFFIX = "";
+				KITH_APPS_FOLDER = "Kith Apps";
+			};
+			name = Release;
+		};
+		7CFDC8631D606609E2F8EBBF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = NO;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "@rpath";
+				SKIP_INSTALL = YES;
+				SWIFT_INSTALL_OBJC_HEADER = NO;
+				PRODUCT_NAME = KithWindow;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithWindow";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@loader_path/../../..",
+					"@executable_path/../Frameworks",
+				);
+			};
+			name = Debug;
+		};
+		86F3B237D07A4B3258DF1258 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = KithAgent;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithAgent";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+				);
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		914821A0E0524C6764A083D5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = NO;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "@rpath";
+				SKIP_INSTALL = YES;
+				SWIFT_INSTALL_OBJC_HEADER = NO;
+				PRODUCT_NAME = KithWindow;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithWindow";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@loader_path/../../..",
+					"@executable_path/../Frameworks",
+				);
+			};
+			name = Release;
+		};
+		969595A508627F35A110362C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				MACOSX_DEPLOYMENT_TARGET = "14.0";
+				MARKETING_VERSION = "0.1.0";
+				CURRENT_PROJECT_VERSION = 1;
+				SDKROOT = macosx;
+				SWIFT_VERSION = "5.0";
+				SWIFT_INCLUDE_PATHS = "$(SRCROOT)/TunnelFFI/Generated";
+				KITH_AGENT_LABEL = "com.bukholm.kith$(KITH_ID_SUFFIX).agent";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				KITH_ID_SUFFIX = ".debug";
+				KITH_APPS_FOLDER = "Kith Debug Apps";
+			};
+			name = Debug;
+		};
+		9E9C589FEE34A7951282CC38 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = NO;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "@rpath";
+				SKIP_INSTALL = YES;
+				SWIFT_INSTALL_OBJC_HEADER = NO;
+				PRODUCT_NAME = TunnelFFI;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.TunnelFFI";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/TunnelFFI/Generated/libtunnel_ffi.a",
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					Security,
+					"-liconv",
+				);
+				SWIFT_SUPPRESS_WARNINGS = YES;
+			};
+			name = Release;
+		};
+		B54874DD01662CB999C5106E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = Kith;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith$(KITH_ID_SUFFIX)";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Kith/Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Kith;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+				);
+				ENABLE_DEBUG_DYLIB = NO;
+			};
+			name = Release;
+		};
+		BADFCE8326DD65DA3A40C162 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = KithAgent;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithAgent";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"@executable_path/../Frameworks",
+				);
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		DC345FA2433B96D2553B50AC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEFINES_MODULE = NO;
+				DYLIB_COMPATIBILITY_VERSION = 1;
+				DYLIB_CURRENT_VERSION = 1;
+				DYLIB_INSTALL_NAME_BASE = "@rpath";
+				GENERATE_INFOPLIST_FILE = YES;
+				INSTALL_PATH = "@rpath";
+				SKIP_INSTALL = YES;
+				SWIFT_INSTALL_OBJC_HEADER = NO;
+				PRODUCT_NAME = TunnelFFI;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.TunnelFFI";
+				OTHER_LDFLAGS = (
+					"$(SRCROOT)/TunnelFFI/Generated/libtunnel_ffi.a",
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					Security,
+					"-liconv",
+				);
+				SWIFT_SUPPRESS_WARNINGS = YES;
+			};
+			name = Debug;
+		};
+		E56A41831455867FD7FFD26C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = KithStub;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithStub";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		EEE0B5A5D4D727CA20040B1A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = KithStub;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithStub";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		467E21FED7724C8385AEDE45 /* Build configuration list for PBXNativeTarget "Kith" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3315B4F94AFCA1DAB58CC936 /* Debug */,
+				B54874DD01662CB999C5106E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		527BF598BD42384968C7A335 /* Build configuration list for PBXNativeTarget "KithStub" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E56A41831455867FD7FFD26C /* Debug */,
+				EEE0B5A5D4D727CA20040B1A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7EF2517A8FE63F4681EC5EEA /* Build configuration list for PBXProject "Kith" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				969595A508627F35A110362C /* Debug */,
+				4C95F91A6D5CD87BB5DB8FDD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		850D0FAD24B534215AF68E5E /* Build configuration list for PBXNativeTarget "TunnelFFI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DC345FA2433B96D2553B50AC /* Debug */,
+				9E9C589FEE34A7951282CC38 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D3D8077707177AC584338800 /* Build configuration list for PBXNativeTarget "KithAgent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BADFCE8326DD65DA3A40C162 /* Debug */,
+				86F3B237D07A4B3258DF1258 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DE1F4651AE771155002692C9 /* Build configuration list for PBXNativeTarget "KithWindow" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7CFDC8631D606609E2F8EBBF /* Debug */,
+				914821A0E0524C6764A083D5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}
