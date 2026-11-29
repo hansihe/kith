@@ -39,7 +39,10 @@ struct AppListView: View {
                                     open: { list.open(app) }, info: { list.info = app.host },
                                     showInFinder: { list.showInFinder(app) }, remove: { list.removing = app })
                             }
-                            AddTile(action: list.startPaste)
+                            AddTile(
+                                selected: list.selected == AppList.addTile,
+                                select: { list.selected = AppList.addTile; focused = true },
+                                open: list.startPaste, openFile: list.pickFile)
                         }
                     }
                     if apps.isEmpty { EmptyHint() }
@@ -63,8 +66,9 @@ struct AppListView: View {
             move(press.key, open: press.key == .downArrow && press.modifiers.contains(.command))
         }
         .onKeyPress(.return) {
-            list.selectedApp.map(list.open)
-            return list.selectedApp == nil ? .ignored : .handled
+            guard list.selected != nil else { return .ignored }
+            list.openSelected()
+            return .handled
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
@@ -95,17 +99,18 @@ struct AppListView: View {
         }
     }
 
-    /// The arrow keys: the selection moves through the grid (the first app
-    /// if none is selected); Cmd-Down opens it.
+    /// The arrow keys: the selection moves through the grid, the add tile
+    /// last (the first tile if none is selected); Cmd-Down opens it.
     private func move(_ key: KeyEquivalent, open: Bool) -> KeyPress.Result {
-        guard let apps = list.apps, !apps.isEmpty else { return .ignored }
+        guard let apps = list.apps else { return .ignored }
         if open {
-            list.selectedApp.map(list.open)
+            list.openSelected()
             return .handled
         }
+        let tiles = apps.map(\.host) + [AppList.addTile]
         let columns = max(1, Int((width - 2 * Self.padding + Self.spacing) / (Self.tile.width + Self.spacing)))
-        guard let current = apps.firstIndex(where: { $0.host == list.selected }) else {
-            list.selected = apps[0].host
+        guard let current = tiles.firstIndex(where: { $0 == list.selected }) else {
+            list.selected = tiles[0]
             return .handled
         }
         let next =
@@ -115,7 +120,7 @@ struct AppListView: View {
             case .upArrow: current - columns
             default: current + columns
             }
-        if apps.indices.contains(next) { list.selected = apps[next].host }
+        if tiles.indices.contains(next) { list.selected = tiles[next] }
         return .handled
     }
 
@@ -161,7 +166,6 @@ private struct AppTile: View {
     let info: () -> Void
     let showInFinder: () -> Void
     let remove: () -> Void
-    @Environment(\.controlActiveState) private var active
 
     var body: some View {
         VStack(spacing: 4) {
@@ -173,18 +177,8 @@ private struct AppTile: View {
                             .offset(x: 2, y: 2)
                     }
                 }
-                .padding(4)
-                .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Color.primary.opacity(0.1) : .clear))
-            Text(app.label)
-                .font(.callout)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(selected && active == .key ? Color.white : Color.primary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(selected ? (active == .key ? Color.accentColor : Color.primary.opacity(0.15)) : .clear))
+                .selectionPlate(selected)
+            TileName(text: app.label, selected: selected)
             Text(app.listText(now: now) ?? " ")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -210,31 +204,69 @@ private struct AppTile: View {
     }
 }
 
-/// The tile at the end of the grid: adds an app.
+/// The tile at the end of the grid, a tile like the apps': a click
+/// selects it, a double click (or Return) adds an app.
 private struct AddTile: View {
-    let action: () -> Void
-    @State private var hovering = false
+    let selected: Bool
+    let select: () -> Void
+    let open: () -> Void
+    let openFile: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    .foregroundStyle(.secondary)
-                    .overlay(Image(systemName: "plus").font(.system(size: 24, weight: .light)).foregroundStyle(.secondary))
-                    // An app icon's art fills about 52 of its 64 points;
-                    // with its plate's padding, 72 in all.
-                    .frame(width: 52, height: 52)
-                    .padding(10)
-                Text("Add App").font(.callout).foregroundStyle(.secondary).padding(.vertical, 1)
-            }
-            .frame(width: 112, height: 124, alignment: .top)
-            .background(RoundedRectangle(cornerRadius: 10).fill(hovering ? Color.primary.opacity(0.07) : .clear))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+        VStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                .foregroundStyle(.secondary)
+                .overlay(Image(systemName: "plus").font(.system(size: 24, weight: .light)).foregroundStyle(.secondary))
+                // An app icon's art fills about 52 of its 64 points.
+                .frame(width: 52, height: 52)
+                .padding(6)
+                .selectionPlate(selected)
+            TileName(text: "Add App", selected: selected, secondary: true)
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .frame(width: 112, height: 124, alignment: .top)
+        .contentShape(Rectangle())
+        .gesture(TapGesture(count: 2).onEnded(open))
+        .simultaneousGesture(TapGesture().onEnded(select))
         .help("Add an app from its link or .kith file")
+        .contextMenu {
+            Button("Add App…", action: open)
+            Button("Add from .kith File…", action: openFile)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, open)
+    }
+}
+
+/// A tile's name, selected as in the Finder: on the accent colour (grey
+/// while the window isn't key).
+private struct TileName: View {
+    let text: String
+    let selected: Bool
+    var secondary = false
+    @Environment(\.controlActiveState) private var active
+
+    var body: some View {
+        Text(text)
+            .font(.callout)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(
+                selected && active == .key ? AnyShapeStyle(.white) : secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary)
+            )
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(selected ? (active == .key ? Color.accentColor : Color.primary.opacity(0.15)) : .clear))
+    }
+}
+
+extension View {
+    /// A selected tile's grey plate behind its icon, as in the Finder.
+    fileprivate func selectionPlate(_ selected: Bool) -> some View {
+        padding(4).background(RoundedRectangle(cornerRadius: 8).fill(selected ? Color.primary.opacity(0.1) : .clear))
     }
 }
 

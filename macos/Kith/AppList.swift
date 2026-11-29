@@ -15,9 +15,11 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
     @Published var problem: String?
     /// The add sheet's step; nil when it's closed.
     @Published var step: AddStep?
-    /// The selected app's host, as in the Finder: a click selects, a
-    /// double click opens.
+    /// The selected app's host (or `AppList.addTile`), as in the Finder:
+    /// a click selects, a double click opens.
     @Published var selected: String?
+    /// The add tile's `selected`: no host is "+".
+    static let addTile = "+"
     /// The app whose Get Info sheet is up.
     @Published var info: String?
     /// The app the remove alert asks about.
@@ -83,7 +85,9 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
     private func show(_ data: Data) {
         guard let apps = try? JSONDecoder().decode([AppEntry].self, from: data) else { return }
         if self.apps != apps { self.apps = apps }
-        if let selected, !apps.contains(where: { $0.host == selected }) { self.selected = nil }
+        if let selected, selected != Self.addTile, !apps.contains(where: { $0.host == selected }) {
+            self.selected = nil
+        }
         openAdded()
     }
 
@@ -124,6 +128,14 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
             }
         }
     }
+
+    /// Opens the selected app, or the add sheet for the add tile.
+    func openSelected() {
+        if selected == Self.addTile { startPaste() } else { selectedApp.map(open) }
+    }
+
+    /// Whether Open has something to open.
+    var canOpenSelected: Bool { selected == Self.addTile || selectedApp?.bundle != nil }
 
     func open(_ app: AppEntry) {
         guard let bundle = app.bundle else { return }

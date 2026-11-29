@@ -693,6 +693,14 @@ its recent one.
   navigation. The user can override it per app ("Show navigation bar"). In
   `standalone` and `fullscreen`, the app's menu is in the connection sheet,
   reached from the status pill or the list's menu.
+
+  No part of the window is Kith's alone, as a browser's URL bar is: the
+  app is the window, and what it could fake there (its name, a status)
+  gets it nothing. What it may do beyond its pages (another server,
+  another app, a file) is granted only in Kith's sheets, which the page
+  can't answer itself. So the chrome is the app's to shape as far as web
+  standards let it: `standalone` shows nothing of Kith's, and drawing into
+  the title bar (`window-controls-overlay`) would be fine.
 - `theme_color` colours the status bar area and the bar; `background_color`
   is behind the connecting and offline screens and the navigation bar
   area. `orientation` is honoured. The window is edge to edge and pads the

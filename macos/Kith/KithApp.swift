@@ -21,9 +21,9 @@ struct KithApp: App {
                 Button("Add from .kith File…", action: list.pickFile).keyboardShortcut("o", modifiers: [.command, .shift])
                 Divider()
                 // On the selected app, as the Finder's File menu.
-                Button("Open") { list.selectedApp.map(list.open) }
+                Button("Open", action: list.openSelected)
                     .keyboardShortcut("o")
-                    .disabled(list.selectedApp?.bundle == nil)
+                    .disabled(!list.canOpenSelected)
                 Button("Get Info") { list.info = list.selected }
                     .keyboardShortcut("i")
                     .disabled(list.selectedApp == nil)
