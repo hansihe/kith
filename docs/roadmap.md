@@ -20,6 +20,12 @@ in no particular order within each group.
 
 ## Signed apps and backends
 
+- **Sharing from your own machine** (`kith share`): an app without a
+  backend onto your phone by scanning a code, and updated by running the
+  same command again. Signed apps with the computer as their source, over
+  iroh, behind an install secret
+  ([design.md](design.md#sharing-from-your-own-machine-planned)).
+
 - **Open-mode (dumbpipe) servers as backends.** Probably possible; they
   have no phone identity to derive.
 - **Response headers from the manifest** (`Content-Security-Policy` and

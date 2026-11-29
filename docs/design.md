@@ -34,6 +34,7 @@ An app has one origin, `https://<app id>.alt`, and a source for its pages:
 | an iroh server | the server's endpoint id | the server, through the tunnel |
 | signed, https | the publisher's key | files a signed manifest lists, fetched over https and verified ([Signed apps](#signed-apps)) |
 | signed, a file | the publisher's key | the same, from a `.kith` bundle opened on the phone |
+| signed, shared (planned) | the publisher's key | the same, fetched over iroh from `kith share` on your computer ([Sharing from your own machine](#sharing-from-your-own-machine-planned)) |
 
 Its pages can also talk to **backends**: iroh servers the user added to
 that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
@@ -321,6 +322,9 @@ file again does.
   release's file (and `latest` is the newest non-prerelease).
 - **A file** on the phone ([Bundles](#bundles)): no source to check; a
   newer file of the app, opened later, updates it.
+- **A computer, over iroh** (planned): `kith share` serves the directory
+  to phones with the install secret
+  ([Sharing from your own machine](#sharing-from-your-own-machine-planned)).
 
 Which source a phone uses:
 
@@ -464,6 +468,139 @@ iroh app's is refused.
 Each check tells the source's host the phone's IP address, at most once a
 day per app from the background job, plus page loads. Publishers should
 know their host sees this; users see the host in app info.
+
+## Sharing from your own machine (planned)
+
+Not built yet; see the [roadmap](roadmap.md). For an app without a backend
+that you just want on your phone: build it, run one command, scan the code.
+To update it, run the same command again.
+
+```
+$ kith share ./dist
+New app. kith.toml has its id and install secret; commit it with the project.
+Signing key: kith-secret-key-…
+  Anyone with this key can update the app on every device that has it.
+  Without it you can never update the app: a new key is a new app.
+  Saved in ~/.config/kith/keys/<app id>.key. Keep a copy in your password manager.
+Signed version 1764444000 (12 files, 340 KB). Scan to install:
+█████████████████████████
+…
+kith://add?app=<app id>&share=<install secret>
+✓ A device installed version 1764444000.
+  Safe to stop (Ctrl+C), or scan the code on more devices.
+```
+
+It's a [signed app](#signed-apps) whose source is the computer running
+`kith share`, reached over iroh. Signed apps already do the rest: the
+key is the app and its origin, every run is a newer version, only changed
+files are downloaded, and the phone serves the app itself, so the computer
+can be off once the app is installed.
+
+### Two secrets
+
+| | What it allows | Default home |
+|---|---|---|
+| **Signing key** (the publisher key) | updating the app on every device that has it | the user's config directory, `keys/<app id>.key`, owner-only; printed once when made |
+| **Install secret** | getting the app's files: installing it, and checking for updates | `kith.toml`, in the project |
+
+- **The install secret keeps the source confidential.** The app's id isn't a
+  secret: iroh's relays and address lookup see it, as do the phones that
+  have the app. Without the secret, `kith share` answers nothing. Whoever
+  can read the project can read the source anyway, so keeping the secret in
+  `kith.toml` doesn't make it any less private than the source is. (A build
+  that bakes in something the repository doesn't have is the exception:
+  keep `kith.toml` out of a public repository then.)
+- **The install secret is random**, 16 bytes as 26 characters of lowercase
+  base32 (like an invite token), not derived from the signing key, so it
+  can be changed without changing the app.
+- **The signing key isn't in the project by default.** In the project, it
+  would be committed by mistake, and `git clean -fdx` deletes it even when
+  ignored. `kith.toml` may hold it (`signing-key`) for those who want one
+  file; `kith share` then warns if git tracks the file.
+- **The key is printed** with a prefix (`kith-secret-key-`) so that people,
+  password managers and secret scanners can tell what it is.
+
+### kith.toml
+
+```toml
+app = "<app id>"                  # the publisher key's public half
+dir = "dist"                      # what to share
+install-secret = "<install secret>"
+# signing-key = "kith-secret-key-…"  # optional; anyone with this file can update the app
+```
+
+- **Made on the first run**, with a new key. The only way to make a key is
+  a `kith share` without a `kith.toml`, so a missing key can't silently
+  start another app.
+- **Later runs** find the key in this order: `--key <file>`,
+  `KITH_PUBLISHER_KEY`, `signing-key`, the config directory, and otherwise
+  ask for it (without echo, when there's a terminal). A key whose public
+  half isn't `app` is refused.
+- **On another machine**, cloning the project and pasting the key from the
+  password manager is enough. Nothing about the devices is kept, so
+  sharing to another device never changes `kith.toml`.
+
+### Serving
+
+- **The endpoint's key is the signing key**, so the app's id is also where
+  its source is: the link needs no ticket, and the QR code is the same on
+  every run. The phone finds the endpoint by address lookup, as it does a
+  saved iroh app. This is the [same key, two sources](#same-key-two-sources)
+  case; the manifest signature's context prefix keeps the two uses apart.
+- **A protocol of its own** (ALPN `kith-share/0`): HTTP/1.1 on each QUIC
+  stream, without TLS (iroh authenticates both ends and encrypts). It
+  serves a directory source as https hosts do (`kith.manifest`, then
+  files by path), so the phone's fetching, checks and conditional requests
+  stay as they are and only the transport is new.
+- **Every request carries the install secret** (`Authorization: Bearer
+  <secret>`), compared in constant time; without it, `403`. The connection
+  is authenticated to the app's key, so the secret only ever goes to the
+  holder of the signing key.
+- **Signing happens in memory**; nothing is written to the build
+  directory. When no file changed since the last run (its manifest is kept
+  next to the key), the version stays, so running it again doesn't make
+  phones update for nothing.
+- **Devices have no identity here.** After installing or staging a
+  version, the phone sends `POST /done` with the version, so `kith share`
+  can say a device has it; it doesn't learn which one. Anyone with the
+  secret (or the link) can install, and revoking is changing the secret.
+- **One machine at a time**: two runs with the same key compete for the
+  same endpoint id.
+
+### On the phone
+
+The same on Android and the Mac: adding, checks and their state are
+`tunnel-ffi`'s.
+
+- **Adding**: `kith://add?app=<id>&share=<secret>` adds the app as any signed
+  app's link does (the fetch goes over iroh), and remembers the secret with
+  the source (`source.json`). App info shows the source as "Shared from a
+  computer". A share link for an app the phone has updates it from there
+  ([the escape hatch](#sources)), so scanning the code again after a run
+  is one way to update.
+- **Rendezvous on demand.** The computer is mostly off, so checks happen
+  when someone is likely to be there: on each top-level page load of the
+  app (not at most hourly, as for https: the dial goes to your own
+  machine, and nothing waits on it), on Check for updates and Try again,
+  and in the daily background check.
+- **Not reachable is normal**: it never counts towards "Updates failing".
+  App info says when the source last answered. Real failures still show:
+  a `403` ("The install secret changed: scan the new code"), a bad signature,
+  an incomplete download.
+- **Applying**: as for every signed app, a version found by a page load is
+  used from the next load, and the window offers to reload ("Version N is
+  ready"). Pages can reload themselves on `updateready`.
+- **Moving on**: a later version can name an https `source` (`kith sign
+  --src`), and phones follow it ([Sources](#sources)) with the same key
+  and data. `kith share` serves only while it runs, so publishing for
+  others is still GitHub Releases or any static host.
+
+### Changing the install secret
+
+`kith share --new-install-secret` writes a new one to `kith.toml`. New
+installs need the new link, and devices that have the app stop getting
+updates ("The install secret changed") until they scan the new code. That's
+the only way to revoke: there's no list of devices.
 
 ## The tunnel (phone side)
 
@@ -1039,6 +1176,7 @@ The SDK an app embeds (see [its README](../crates/kith-server/README.md)).
 | Allowed phones | server | id, label, added, last seen |
 | Invites | server | token hash (not the token), label, expiry, uses left; redeeming is one atomic check-and-consume; deleted a week after they expire or are used up |
 | Publisher key | publisher | **The key is the app**, as a server's is. Anyone with it can ship code to every phone that has the app. |
+| Install secret (planned) | publisher, phone | `kith share`'s: in `kith.toml`, and with the app's source on the phone ([Two secrets](#two-secrets)) |
 | Phone master secret | phone | encrypted with an Android Keystore key, not backed up; per-server identities are derived from it |
 | App list, manifests, icons, direct addresses, last seen | phone | app-private storage, not backed up |
 | Signed apps' files | phone | `no_backup/signed/<key>/`: `files/` by hash, `current.manifest`, `staged.manifest`, and `source.json` (the remembered source, validators, the last check); not backed up |
