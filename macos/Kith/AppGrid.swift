@@ -12,6 +12,10 @@ struct AppListView: View {
     @FocusState private var focused: Bool
     /// The grid's width, for how many tiles a row has (the arrow keys).
     @State private var width: CGFloat = 0
+    /// The tile under the pointer, which a right click selects (as in the
+    /// Finder) before its menu opens.
+    @State private var pointed: String?
+    @State private var rightClicks: Any?
 
     private static let tile = CGSize(width: 112, height: 124)
     private static let spacing: CGFloat = 8
@@ -38,11 +42,13 @@ struct AppListView: View {
                                     select: { list.selected = app.host; focused = true },
                                     open: { list.open(app) }, info: { list.info = app.host },
                                     showInFinder: { list.showInFinder(app) }, remove: { list.removing = app })
+                                .onHover { point(app.host, $0) }
                             }
                             AddTile(
                                 selected: list.selected == AppList.addTile,
                                 select: { list.selected = AppList.addTile; focused = true },
                                 open: list.startPaste, openFile: list.pickFile)
+                            .onHover { point(AppList.addTile, $0) }
                         }
                     }
                     if apps.isEmpty { EmptyHint() }
@@ -56,12 +62,23 @@ struct AppListView: View {
                 Color.clear.onAppear { width = geometry.size.width }.onChange(of: geometry.size.width) { width = $1 }
             })
         }
-        // A click on no app clears the selection.
-        .background(Color.clear.contentShape(Rectangle()).onTapGesture { list.selected = nil })
+        // A click on no tile clears the selection (a tile's own click wins).
+        .contentShape(Rectangle())
+        .onTapGesture { list.selected = nil }
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            rightClicks = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
+                if let pointed, event.type == .rightMouseDown || event.modifierFlags.contains(.control) {
+                    list.selected = pointed
+                    focused = true
+                }
+                return event
+            }
+        }
+        .onDisappear { rightClicks.map(NSEvent.removeMonitor) }
         .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
             move(press.key, open: press.key == .downArrow && press.modifiers.contains(.command))
         }
@@ -122,6 +139,10 @@ struct AppListView: View {
             }
         if tiles.indices.contains(next) { list.selected = tiles[next] }
         return .handled
+    }
+
+    private func point(_ tile: String, _ inside: Bool) {
+        if inside { pointed = tile } else if pointed == tile { pointed = nil }
     }
 
     /// `.kith` files from the Finder, `kith://` links from a browser.
