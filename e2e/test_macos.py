@@ -284,10 +284,13 @@ def test_kith_live(backend, added, step):
         return
     backend.kill_kith_server("app")
     killed = time.time()
-    down = report(lambda log: any(e["event"] == "offline" for e in log), 120)
-    print(f"offline after {time.time() - killed:.0f} s" if down else "no offline in 120 s")
+    # The page can't report while its server is down: the tunnel's log
+    # says when it gave up on it (its "connection state" lines).
+    down = tunnel_logged("state=unreachable", killed, 40)
+    step("killed: unreachable within 20 s (the tunnel's log)", down is not None and down <= 20,
+         f"after {down:.1f} s" if down is not None else "not in 40 s")
     backend.run_kith_server("app")
-    log = report(lambda log: any(e["event"] == "online" for e in log), 90) or down or loaded
+    log = report(lambda log: any(e["event"] == "online" for e in log), 90) or loaded
     events = [e["event"] for e in log]
     changes = [e["state"] for e in log if e["event"] == "change"]
     final = log[-1]
@@ -300,6 +303,24 @@ def test_kith_live(backend, added, step):
          f"events {' '.join(events)}; states at change: {' '.join(changes)}; "
          f"generation {first.get('generation')} -> {final.get('generation')}")
 
+
+
+def tunnel_logged(text, since, timeout):
+    """Seconds from `since` (a time.time()) to the agent's first tunnel log
+    line containing `text`, waiting up to `timeout`; None if none came."""
+    start = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(since))
+    predicate = (f'subsystem == "com.bukholm.kith" AND category == "tunnel" '
+                 f'AND eventMessage CONTAINS "{text}"')
+    deadline = since + timeout
+    while time.time() < deadline:
+        out = sh("/usr/bin/log", "show", "--start", start, "--style", "compact", "--predicate", predicate,
+                 check=False).stdout
+        for line in out.splitlines():
+            if text in line and line[:4].isdigit():
+                stamp = time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S")) + float("0" + line[19:23])
+                return max(0.0, stamp - since)
+        time.sleep(2)
+    return None
 
 
 def test_backend_request(args, backend, added, step):

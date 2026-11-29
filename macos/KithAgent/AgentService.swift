@@ -4,6 +4,7 @@
 // generated bundle.
 
 import Foundation
+import Network
 import TunnelFFI
 import os
 
@@ -26,10 +27,14 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
     /// The tunnel's plans for what the add sheet asks about, by token.
     private var plans: [String: PlannedAdd] = [:]
     private let queue = DispatchQueue(label: "agent")
+    /// The network as last seen (see `pathChanged`); nil before the first.
+    private let paths = NWPathMonitor()
+    private var network: String?
 
     init(storage: URL) throws {
         try FileManager.default.createDirectory(at: storage, withIntermediateDirectories: true)
         let master = try MasterSecret.load(storage.appendingPathComponent("master.key"))
+        TunnelLog.start()
         tunnel = try Tunnel(master: master, storageDir: storage.appendingPathComponent("tunnel").path)
         bundles = Bundles(kith: Bundle.main)
         super.init()
@@ -39,12 +44,29 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         tunnel.setStateListener(listener: self)
         tunnel.setSignedListener(listener: self)
         scheduleUpdates()
+        paths.pathUpdateHandler = { [weak self] path in self?.pathChanged(path) }
+        paths.start(queue: queue)
         let tunnel = tunnel
         Task.detached {
             await tunnel.restored()
             log.info("apps restored")
         }
         onApps(apps: tunnel.apps())
+    }
+
+    /// The network changed (another Wi-Fi, a cable, back from sleep or
+    /// airplane mode): the tunnel dials unreachable servers again at once
+    /// and its endpoints look for new paths, rather than waiting for their
+    /// backoff and silence timeouts, as on the phone. On the queue.
+    private func pathChanged(_ path: NWPath) {
+        let now =
+            "\(path.status) via \(path.availableInterfaces.map(\.name).joined(separator: ",")) "
+            + "gateways \(path.gateways.map { "\($0)" }.joined(separator: ","))"
+        defer { network = now }
+        // The first report is how things are, not a change.
+        guard let before = network, before != now else { return }
+        log.info("network changed: \(now, privacy: .public)")
+        if path.status == .satisfied { tunnel.networkChanged() }
     }
 
     // MARK: AppListListener

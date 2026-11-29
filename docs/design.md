@@ -494,7 +494,7 @@ see as `window.kith.connection`:
 | `Idle` | No connection and nothing failing: not used yet, or closed after five minutes without open streams. The next request dials. |
 | `Connecting` | A dial is in flight, or a lost connection is being dialled again. Requests wait for it. |
 | `Connected { path, rtt }` | `path` is `Direct` or `Relay` (the selected path), published again when it changes. |
-| `Unreachable { since, error }` | The last dial failed: no answer within 15 s, no path, or a connection that kept closing right after it opened. |
+| `Unreachable { since, error }` | The last dial failed: no answer within 15 s (5 s when dialling again after a lost connection), no path, or a connection that kept closing right after it opened. |
 | `NotPaired { since }` | The server answered and refused this phone, at connect or by closing a live connection. |
 
 - **Fail fast.** While a server is `Unreachable`, new requests fail at once
@@ -511,6 +511,15 @@ see as `window.kith.connection`:
   iroh's own limits are 15 s for a direct path and 30 s for the connection,
   which kept a crashed server looking alive and left streams on a lost path
   stuck. The cost: a stream survives a gap of at most 8 s.
+- **Lost connections.** Dialling again after a connection was lost (its
+  watcher's verdict, or the server closing it) counts the server as
+  unreachable after 5 s without an answer, and CONNECTs fail at once from
+  then on, while the dial itself goes on to the 15 s timeout. The endpoint
+  is warm then (relay connected, addresses known): a server that is up or
+  just restarted answers in well under a second, while a cold first dial,
+  which may have to set up the relay, keeps the whole 15 s. So a crashed
+  server shows as offline within about 3 to 13 s (the watcher, then 5 s)
+  rather than 18 to 23 s.
 - **Short-lived connections.** A connection that ends within 10 s of being
   established is dialled again at once the first time (a server restart
   looks like this); from the second in a row the server counts as
@@ -529,9 +538,10 @@ see as `window.kith.connection`:
   state stops being `Connected` or the generation changes, the connection
   before has been closed already, so every stream on it has failed by the
   time anyone hears about the change.
-- **Network changes.** The app passes Android's default-network changes to
-  every open endpoint (`Endpoint::network_change`) and to the background
-  dialler.
+- **Network changes.** The app passes Android's default-network changes
+  (the Mac's agent: `NWPathMonitor`'s, when interfaces or gateways
+  change) to every open endpoint (`Endpoint::network_change`) and to the
+  background dialler.
 - **Timeouts.** Dials give up after 15 s (iroh alone keeps trying for about
   a minute); the SOCKS `CONNECT` as a whole after 30 s.
 
@@ -848,6 +858,11 @@ builds (Debug) keep it in a file there instead, readable by the user only:
 their requirement is their code's hash, so the Keychain would ask after
 every build. A signed build moves that file into the Keychain; a new
 secret is made only when neither has one.
+
+The tunnel logs into the unified log with the agent (subsystem
+`com.bukholm.kith`, category `tunnel`; Rust's info as notice, its debug as
+info): launchd sends the agent's stderr nowhere. `log show --info
+--predicate 'subsystem == "com.bukholm.kith"'` has both.
 
 Signed apps are checked for updates about once a day, when the system
 finds it a good time (`NSBackgroundActivityScheduler`), as the phone's

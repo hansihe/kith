@@ -92,6 +92,14 @@ pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// up again).
 pub const DEFAULT_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long dialling a server again after its connection was lost may take
+/// before it counts as unreachable, while the dial goes on (up to the dial
+/// timeout) and its CONNECTs fail at once. The endpoint is warm then (its
+/// relay connected, the server's addresses known), so a server that is up,
+/// or just restarted, answers well within it; a cold first dial keeps the
+/// whole dial timeout.
+pub const DEFAULT_LOST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long a paired-mode connection may go without hearing anything on its
 /// selected path before it counts as dead, and is closed and dialled again.
 ///
@@ -379,6 +387,7 @@ struct Config {
     make_builder: Box<MakeBuilder>,
     idle_timeout: Duration,
     dial_timeout: Duration,
+    lost_timeout: Duration,
     silence_timeout: Duration,
     redial_backoff: (Duration, Duration),
     addrs: AddrBook,
@@ -413,6 +422,7 @@ impl IrohConnector {
                 make_builder: Box::new(make_builder),
                 idle_timeout: DEFAULT_IDLE_TIMEOUT,
                 dial_timeout: DEFAULT_DIAL_TIMEOUT,
+                lost_timeout: DEFAULT_LOST_TIMEOUT,
                 silence_timeout: DEFAULT_SILENCE_TIMEOUT,
                 redial_backoff: DEFAULT_REDIAL_BACKOFF,
                 addrs: AddrBook::default(),
@@ -452,6 +462,19 @@ impl IrohConnector {
     /// If targets have been added already.
     pub fn dial_timeout(mut self, timeout: Duration) -> Self {
         self.config_mut().dial_timeout = timeout;
+        self
+    }
+
+    /// How long dialling again after a lost connection may take before the
+    /// server counts as unreachable (the dial goes on). Default
+    /// [`DEFAULT_LOST_TIMEOUT`]; at or above the dial timeout, the dial
+    /// timeout decides.
+    ///
+    /// # Panics
+    ///
+    /// If targets have been added already.
+    pub fn lost_timeout(mut self, timeout: Duration) -> Self {
+        self.config_mut().lost_timeout = timeout;
         self
     }
 
@@ -1216,13 +1239,19 @@ impl Target {
         let mut state = self.state();
         match &state.session {
             Some(session) if session.is_usable() => session.clone(),
-            _ => self.start_dial(&mut state, lease.endpoint.clone()),
+            _ => self.start_dial(&mut state, lease.endpoint.clone(), false),
         }
     }
 
     /// Starts a connection attempt from `endpoint` in its own task and
-    /// makes it the current session.
-    fn start_dial(self: &Arc<Self>, state: &mut TargetState, endpoint: Endpoint) -> Arc<Session> {
+    /// makes it the current session. `lost`: the last connection was just
+    /// lost, so the target counts as unreachable after the lost timeout.
+    fn start_dial(
+        self: &Arc<Self>,
+        state: &mut TargetState,
+        endpoint: Endpoint,
+        lost: bool,
+    ) -> Arc<Session> {
         let (done, result) = watch::channel(None);
         let session = Arc::new(Session { result });
         if let Some(old) = state.session.replace(session.clone())
@@ -1250,6 +1279,13 @@ impl Target {
         let protocol = state.effective_protocol();
         debug!(remote = %self.id, hints = addr.addrs.len(), "dialling");
         let (target, attempt) = (self.clone(), session.clone());
+        if lost && self.config.lost_timeout < self.config.dial_timeout {
+            tokio::spawn(unreachable_after(
+                Arc::downgrade(self),
+                Arc::downgrade(&session),
+                self.config.lost_timeout,
+            ));
+        }
         tokio::spawn(async move {
             let result = target.dial(&lease.endpoint, addr, protocol).await;
             // Recorded before waiters wake, so they see the new state.
@@ -1425,7 +1461,7 @@ impl Target {
             Some(endpoint) => {
                 // Closed first, so iroh forgets the old connection's path
                 // and the new attempt goes to every address it knows.
-                self.start_dial(&mut state, endpoint);
+                self.start_dial(&mut state, endpoint, true);
             }
             None => self.set_phase(&mut state, Phase::Idle),
         }
@@ -1890,6 +1926,39 @@ async fn watch_connection(
         debug!(remote = %target.id, ?reason, "connection closed");
     }
     target.connection_ended(&session, reason, last_at);
+}
+
+/// The dial of `session`, after a lost connection, has had `after` without
+/// an answer: the target counts as unreachable (CONNECTs fail at once)
+/// while the dial goes on. Its outcome then decides as usual: connected,
+/// or failed, and the background dialler takes over.
+async fn unreachable_after(target: Weak<Target>, session: Weak<Session>, after: Duration) {
+    tokio::time::sleep(after).await;
+    let (Some(target), Some(session)) = (target.upgrade(), session.upgrade()) else {
+        return;
+    };
+    let mut state = target.state();
+    let current = state
+        .session
+        .as_ref()
+        .is_some_and(|s| Arc::ptr_eq(s, &session));
+    if !current || !matches!(state.phase, Phase::Connecting) {
+        return;
+    }
+    info!(remote = %target.id, "no answer within {}s of losing the connection", after.as_secs_f32());
+    let error = DialError::Unreachable(Arc::new(anyhow::anyhow!(
+        "no answer within {}s",
+        after.as_secs_f32()
+    )));
+    let checking = target.registered;
+    target.set_phase(
+        &mut state,
+        Phase::Unreachable {
+            since: SystemTime::now(),
+            error,
+            checking,
+        },
+    );
 }
 
 /// Dials an unreachable target again in the background: after 2 s, then

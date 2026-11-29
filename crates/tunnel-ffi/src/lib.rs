@@ -68,7 +68,7 @@ use tunnel_core::{
 };
 
 pub use apps::{AddedApp, SavedApp, SavedBackend, default_name, fingerprint, load_apps};
-pub use logging::init_logging;
+pub use logging::{LogLevel, LogSink, init_logging, init_logging_to};
 pub use navigation::{Navigation, frame_allowed, navigation};
 pub use web_manifest::{AppManifest, Display, ManifestIcon};
 

@@ -269,6 +269,58 @@ fn crash_unreachable_fail_fast_and_restart() {
 }
 
 #[test]
+fn a_lost_connection_counts_as_unreachable_before_the_dial_times_out() {
+    common::run(async {
+        let t = Server::start().await;
+        // A dial timeout far longer than the lost timeout: the state
+        // changes while the dial still goes on.
+        let connector = Arc::new(
+            IrohConnector::new(rand::random(), chatty_builder)
+                .dial_timeout(Duration::from_secs(20))
+                .lost_timeout(Duration::from_secs(1))
+                .silence_timeout(Duration::from_secs(1))
+                .redial_backoff(Duration::from_millis(200), Duration::from_secs(1)),
+        );
+        let mut events = connector.subscribe();
+        let host = connector.add_link(&t.invite_link().await).await.unwrap();
+        let id = t.id();
+        let proxy = spawn_proxy(connector.clone()).await;
+        round_trip(proxy, &host, b"before").await;
+        let wait = Duration::from_secs(5);
+        assert_eq!(kind(&next_state(&mut events, id, wait).await), "connecting");
+        assert_eq!(kind(&next_state(&mut events, id, wait).await), "direct");
+
+        let mut t = t;
+        t.crash();
+        let crashed = Instant::now();
+        assert_eq!(kind(&next_state(&mut events, id, wait).await), "connecting");
+        let state = next_state(&mut events, id, wait).await;
+        assert_eq!(kind(&state), "unreachable", "{state:?}");
+        let took = crashed.elapsed();
+        println!("unreachable {} ms after the crash", took.as_millis());
+        // Silence (1 s, checked every second) and the lost timeout (1 s).
+        assert!(took < Duration::from_millis(4000), "{took:?}");
+
+        // CONNECTs fail at once, though the dial hasn't given up.
+        let started = Instant::now();
+        let (_, reply) = socks_connect(proxy, &host).await;
+        assert_eq!(reply, 0x04);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            started.elapsed()
+        );
+
+        // Back: the dial still going on, or the dialler after it, finds it.
+        let t = t.restart().await;
+        let state = next_state(&mut events, id, Duration::from_secs(25)).await;
+        assert_eq!(kind(&state), "direct", "{state:?}");
+        round_trip(proxy, &host, b"after").await;
+        drop(t);
+    });
+}
+
+#[test]
 fn not_paired_is_cached_until_retry_or_pairing() {
     common::run(async {
         let t = Server::start().await;

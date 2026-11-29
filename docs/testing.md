@@ -180,7 +180,9 @@ once, `KITH_TEST_AUTO_ADD`: the sheet's buttons aren't clicked) and the debug bu
 check pages in them. Check 12 (more than six connections per host) is a
 known WebKit gap: reported, and failing only if it starts to pass. Then
 `window.kith` live, as `--network` does on the phone (the app's server
-killed and started again: `offline`, then `online` on a new connection),
+killed and started again: unreachable within 20 s by the tunnel's log,
+since the page can't report while its server is down, then `offline` and
+`online` on a new connection in the page's log),
 and `kith.addBackend`: a page of the other app asks for the app's server
 (a fresh invite), and the sheet is answered no and then yes with a name.
 Then the dialogs page, as `--ui` does on the phone but without the
