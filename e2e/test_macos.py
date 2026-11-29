@@ -5,7 +5,8 @@ Debug builds are an app of their own (`com.bukholm.kith.debug`, their own
 agent, data and "Kith Debug Apps" folder), so these runs never touch an
 installed Kith; each run starts from none of that.
 
-Apps are added by `kith://` links handed to Kith.app, as a browser would;
+Apps are added by `kith://` links handed to Kith.app, as a browser would
+(KITH_TEST_AUTO_ADD has it confirm each as the user would, and open none);
 backends by the debug build's `kith://debug-backend` link. Each app opens
 in its generated bundle, given the page's URL; the page posts its checks
 to the test app."""
@@ -105,7 +106,7 @@ def kith(args, out):
         if build.returncode:
             pytest.exit(f"macos/build.sh failed (see {out / 'build.log'})", returncode=2)
     reset()
-    sh("/usr/bin/open", str(KITH))
+    sh("/usr/bin/open", "--env", "KITH_TEST_AUTO_ADD=1", str(KITH))
     yield KITH
     if not args.keep_open:
         kill(f"{APPS}/")

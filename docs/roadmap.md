@@ -96,10 +96,10 @@ The agent, the per-app bundles and the windows' engine work
 - **In app windows:** the update bar, the leave confirmation
   for leaves no tap started, a list of downloads,
   `window.open` into new windows, `theme_color`, several windows per app.
-- **Kith.app's UI:** the add sheet (probe, pair, name), connection states,
-  app details (backends, signed-app updates), `.kith` files, adding an
-  unknown `.alt` app from a link.
-- **The agent:** the daily update check, the master secret in the Keychain.
+- **Kith.app's UI:** checking signed apps for updates (Get Info shows the
+  version only), removing a backend, adding an unknown `.alt` app from a
+  link.
+- **The agent:** the daily update check.
 - **Distribution:** releases are self-signed, not notarized (Gatekeeper
   asks on each download; see [releasing.md](releasing.md#the-mac-app)): a
   Developer ID and notarization would end that. An updater, Intel Macs

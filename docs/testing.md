@@ -174,7 +174,8 @@ The page checks in a Debug Kith.app's own app windows (WebKit), the agent
 hosting the tunnel, against the test app behind two paired `kith serve`.
 It starts from no debug Kith (agent unloaded, data, bundles and their
 WebKit data removed; an installed release Kith isn't touched), hands
-Kith.app the apps' `kith://add` links and the debug build's
+Kith.app the apps' `kith://add` links (which its add sheet confirms at
+once, `KITH_TEST_AUTO_ADD`: the sheet's buttons aren't clicked) and the debug build's
 `kith://debug-backend` links, waits for each app's bundle, and opens the
 check pages in them. Check 12 (more than six connections per host) is a
 known WebKit gap: reported, and failing only if it starts to pass. Then

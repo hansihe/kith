@@ -17,9 +17,18 @@ import Foundation
     /// The app list now (`[AppEntry]`); later changes go to
     /// `ClientProtocol.appsChanged` of a client that called this.
     func apps(reply: @escaping (Data) -> Void)
-    /// Adds and saves the app behind `link` (a `kith://add` link, ticket
-    /// or `.kith` file path): its host, or an error.
-    func addApp(link: String, reply: @escaping (String?, String?) -> Void)
+    /// What adding `link` (a `kith://add` link, ticket or `.kith` file
+    /// path) would do: an `Inspected`, or an error to show.
+    func inspect(link: String, reply: @escaping (Data?, String?) -> Void)
+    /// Whether the server behind `link` answers and knows this Mac: a
+    /// `ProbeAnswer`.
+    func probe(link: String, reply: @escaping (Data) -> Void)
+    /// Does what `plan` (an `AddPlan`, from `inspect`) says, naming a new
+    /// app `name` if not empty: the app's host, or an error to show.
+    func add(plan: Data, name: String, reply: @escaping (String?, String?) -> Void)
+    /// Dials the apps whose servers didn't answer last time now, rather
+    /// than at the next background attempt: the list shows their state.
+    func retryUnreachable()
     /// Adds and saves the server behind `link` as a backend of the app at
     /// `appHost`, named `name` (if not empty): the backend's host, or an
     /// error.
@@ -43,11 +52,88 @@ import Foundation
 
 /// One app on the list, as Kith.app shows it.
 struct AppEntry: Codable, Equatable, Identifiable {
+    /// The app's origin and its key on the list; never shown.
     var host: String
     var label: String
     /// Its generated bundle, once there.
     var bundle: String?
+    /// To compare with what the server (or the publisher) shows.
+    var fingerprint: String
+    /// A signed app: files this Mac keeps, checked against the
+    /// publisher's key, rather than a server.
+    var signed: Bool
+    /// A signed app's version, as served now.
+    var version: UInt64?
+    /// Where a signed app's updates come from (a host), if anywhere.
+    var source: String?
+    /// The server's connection now (not for signed apps).
+    var connection: Connection?
+    /// When a connection to the server last worked (ms since the epoch).
+    var lastSeenMs: Int64?
+    var backends: [BackendEntry]
     var id: String { host }
+}
+
+struct BackendEntry: Codable, Equatable {
+    var label: String
+    var fingerprint: String
+}
+
+/// An app's connection to its server, as the tunnel last said.
+enum Connection: Codable, Equatable {
+    /// Not used lately, nothing failing.
+    case idle
+    case connecting
+    case connected(relayed: Bool, rttMs: UInt32)
+    /// Didn't answer; the tunnel keeps trying.
+    case unreachable(sinceMs: Int64)
+    /// Answered, and doesn't know this Mac: needs a new invite.
+    case notPaired
+}
+
+/// What adding a link or file would do, for Kith.app to confirm.
+struct AddPlan: Codable, Equatable {
+    /// The link, or the `.kith` file's path, as given.
+    var link: String
+    var host: String
+    var fingerprint: String
+    var defaultName: String
+    /// Adding pairs with the server first.
+    var hasInvite: Bool
+    /// A signed app: no server to ask.
+    var signed: Bool
+    /// Where a signed app's files come from (a host).
+    var sourceHost: String?
+    /// The app's name, if it's on the list already.
+    var savedLabel: String?
+    /// The saved signed app is to get its updates from `sourceHost` from
+    /// now on.
+    var newSource: Bool
+    /// From a `.kith` file: its version and number of files, and the
+    /// version this Mac has, if any.
+    var bundle: BundleFacts?
+}
+
+struct BundleFacts: Codable, Equatable {
+    var version: UInt64
+    var files: UInt32
+    var installed: UInt64?
+}
+
+/// `AgentProtocol.inspect`'s answer.
+enum Inspected: Codable {
+    /// Ask the user.
+    case confirm(AddPlan)
+    /// On the list already, and nothing to add: open it.
+    case open(host: String)
+    /// Can't be added; why.
+    case refused(String)
+}
+
+enum ProbeAnswer: Codable, Equatable {
+    case reachable
+    case notPaired
+    case unreachable(reason: String)
 }
 
 /// What an app's window needs from the agent.

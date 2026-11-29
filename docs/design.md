@@ -807,7 +807,7 @@ the engine. Each Kith app is a Mac app of its own: its own name, icon, Dock
 tile, Cmd-Tab entry, notifications and storage.
 
 ```
-Kith.app                     the app list, adding apps, kith:// links
+Kith.app                     the app grid, adding apps, kith:// links, .kith files
  ├ Contents/MacOS/KithAgent  the tunnel and the app list (launchd agent)
  ├ Contents/MacOS/KithStub   copied into each app's bundle
  └ Contents/Frameworks/      KithWindow (an app's window), TunnelFFI
@@ -816,9 +816,9 @@ Kith.app                     the app list, adding apps, kith:// links
    Photos.app                from Kith.app, a window on https://<id>.alt
 ```
 
-Status: the agent, the bundles and the windows' engine work, with
-`window.kith`, the update bar, the app list's UI and Developer ID signing
-still to come; see [roadmap.md](roadmap.md).
+Status: the agent, the bundles, the windows' engine and Kith.app's app
+grid work, with the update bar and Developer ID signing still to come; see
+[roadmap.md](roadmap.md).
 
 ### The agent
 
@@ -831,10 +831,15 @@ Kith.app and the app windows talk to it over XPC
 extension messages have, so the interface stays narrow.
 
 Its data, the tunnel's storage as on the phone, is in `~/Library/
-Application Support/com.bukholm.kith/`. The master secret is a file there
-for now, readable by the user only; it moves to the Keychain once builds
-are signed with a stable identity (an ad-hoc signed agent is a new app to
-the Keychain after every build).
+Application Support/com.bukholm.kith/`. The master secret is in the login
+Keychain, a generic password whose access list names the agent's
+designated requirement: for a release, its identifier and the signing
+certificate ([releasing.md](releasing.md#the-mac-app)), the same from
+version to version, so updates read it without asking. Ad-hoc signed
+builds (Debug) keep it in a file there instead, readable by the user only:
+their requirement is their code's hash, so the Keychain would ask after
+every build. A signed build moves that file into the Keychain; a new
+secret is made only when neither has one.
 
 Kith.app sets the agent up on start: a plist in `~/Library/LaunchAgents/`
 naming the `KithAgent` inside it, loaded with `launchctl bootstrap`, and
