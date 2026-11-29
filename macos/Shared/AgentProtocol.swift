@@ -18,14 +18,16 @@ import Foundation
     /// `ClientProtocol.appsChanged` of a client that called this.
     func apps(reply: @escaping (Data) -> Void)
     /// What adding `link` (a `kith://add` link, ticket or `.kith` file
-    /// path) would do: an `Inspected`, or an error to show.
+    /// path) would do, as the tunnel plans it: an `Inspected`, or an error
+    /// to show.
     func inspect(link: String, reply: @escaping (Data?, String?) -> Void)
     /// Whether the server behind `link` answers and knows this Mac: a
     /// `ProbeAnswer`.
     func probe(link: String, reply: @escaping (Data) -> Void)
-    /// Does what `plan` (an `AddPlan`, from `inspect`) says, naming a new
-    /// app `name` if not empty: the app's host, or an error to show.
-    func add(plan: Data, name: String, reply: @escaping (String?, String?) -> Void)
+    /// Does what the plan behind `token` (an `AddPrompt`'s, from
+    /// `inspect`) says, with `name` from the name field: the app's host,
+    /// or an error to show.
+    func add(token: String, name: String, reply: @escaping (String?, String?) -> Void)
     /// Dials the apps whose servers didn't answer last time now, rather
     /// than at the next background attempt: the list shows their state.
     func retryUnreachable()
@@ -91,21 +93,25 @@ enum Connection: Codable, Equatable {
     case notPaired
 }
 
-/// What adding a link or file would do, for Kith.app to confirm.
-struct AddPlan: Codable, Equatable {
+/// What to ask the user about adding a link or file: the tunnel's plan
+/// (which the agent keeps, as `token`), as the add sheet shows it.
+struct AddPrompt: Codable, Equatable {
+    var token: String
     /// The link, or the `.kith` file's path, as given.
     var link: String
-    var host: String
     var fingerprint: String
-    var defaultName: String
+    /// What the name field starts with.
+    var name: String
     /// Adding pairs with the server first.
     var hasInvite: Bool
     /// A signed app: no server to ask.
     var signed: Bool
+    /// Ask the server whether it knows this Mac while asking the user.
+    var probe: Bool
     /// Where a signed app's files come from (a host).
     var sourceHost: String?
-    /// The app's name, if it's on the list already.
-    var savedLabel: String?
+    /// The app is on the list already.
+    var saved: Bool
     /// The saved signed app is to get its updates from `sourceHost` from
     /// now on.
     var newSource: Bool
@@ -123,7 +129,7 @@ struct BundleFacts: Codable, Equatable {
 /// `AgentProtocol.inspect`'s answer.
 enum Inspected: Codable {
     /// Ask the user.
-    case confirm(AddPlan)
+    case confirm(AddPrompt)
     /// On the list already, and nothing to add: open it.
     case open(host: String)
     /// Can't be added; why.

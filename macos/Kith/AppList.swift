@@ -189,13 +189,12 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
         }
     }
 
-    private func confirmStep(_ plan: AddPlan) {
-        // Without an invite, ask the server whether it knows this Mac (a
-        // signed app has no server: adding fetches and checks it).
-        let probe = !plan.hasInvite && !plan.signed
-        step = .confirm(AddConfirm(plan: plan, name: plan.savedLabel ?? plan.defaultName, probing: probe))
+    private func confirmStep(_ plan: AddPrompt) {
+        // Without an invite, the server is asked whether it knows this Mac
+        // (a signed app has no server: adding fetches and checks it).
+        step = .confirm(AddConfirm(plan: plan, name: plan.name, probing: plan.probe))
         if autoAdd { return confirm() }
-        guard probe else { return }
+        guard plan.probe else { return }
         agent?.probe(link: plan.link) { data in
             let answer = (try? JSONDecoder().decode(ProbeAnswer.self, from: data)) ?? .unreachable(reason: "no answer")
             Task { @MainActor in
@@ -218,13 +217,11 @@ final class AppList: NSObject, ObservableObject, ClientProtocol {
     }
 
     func confirm() {
-        guard case .confirm(var confirm) = step, !confirm.adding,
-            let plan = try? JSONEncoder().encode(confirm.plan)
-        else { return }
+        guard case .confirm(var confirm) = step, !confirm.adding else { return }
         confirm.adding = true
         confirm.error = nil
         step = .confirm(confirm)
-        agent?.add(plan: plan, name: confirm.name) { host, error in
+        agent?.add(token: confirm.plan.token, name: confirm.name) { host, error in
             Task { @MainActor in
                 if let host { return self.finish(opening: host) }
                 let error = error ?? "Something went wrong."
@@ -275,7 +272,7 @@ enum AddStep: Equatable {
 
 /// What's about to be added, and how that's going.
 struct AddConfirm: Equatable {
-    var plan: AddPlan
+    var plan: AddPrompt
     var name: String
     /// The server's answer, without an invite; nil while `probing`.
     var probe: ProbeAnswer?

@@ -22,6 +22,8 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
     private var views: [String: String] = [:]
     /// Each server's state, by host, as the tunnel last said.
     private var states: [String: ServerState] = [:]
+    /// The tunnel's plans for what the add sheet asks about, by token.
+    private var plans: [String: PlannedAdd] = [:]
     private let queue = DispatchQueue(label: "agent")
 
     init(storage: URL) throws {
@@ -155,59 +157,40 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
 
     func inspect(link: String, reply: @escaping (Data?, String?) -> Void) {
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        let file = link.hasPrefix("/")
+        let inspected: Inspected
         do {
-            let inspected = link.hasPrefix("/") ? try inspectBundle(link) : try inspectLink(link)
-            log.info("inspected \(link.prefix(40), privacy: .public): \(String(describing: inspected), privacy: .public)")
-            reply(try JSONEncoder().encode(inspected), nil)
-        } catch {
-            log.warning("can't add \(link.prefix(40), privacy: .public): \(String(describing: error), privacy: .public)")
-            reply(nil, Self.describe(error, file: link.hasPrefix("/")))
-        }
-    }
-
-    /// A link: confirm it, or open the app if it's on the list and the
-    /// link adds nothing (no invite, no other source).
-    private func inspectLink(_ link: String) throws -> Inspected {
-        let info = try TunnelFFI.inspectLink(link: link)
-        let saved = tunnel.apps().first { $0.host == info.host }
-        var plan = AddPlan(
-            link: link, host: info.host, fingerprint: info.fingerprint, defaultName: info.defaultName,
-            hasInvite: info.hasInvite, signed: info.signed, sourceHost: info.source.flatMap { URL(string: $0)?.host },
-            savedLabel: saved?.label, newSource: false)
-        if let saved {
-            // A signed app's link with another source than the app has:
-            // the way out when a source stops working.
-            if saved.signed, let source = info.source, source != signedSource(saved) {
-                plan.newSource = true
-                return .confirm(plan)
+            switch try tunnel.planAdd(link: link) {
+            case .confirm(let plan):
+                let token = UUID().uuidString
+                queue.sync {
+                    // The last few: the sheet asks about one at a time.
+                    if plans.count >= 8 { plans.removeAll() }
+                    plans[token] = plan
+                }
+                inspected = .confirm(Self.prompt(plan, token: token))
+            case .open(let app):
+                inspected = .open(host: app.host)
+            case .refused(.serverAppAsFile(let label)):
+                inspected = .refused(
+                    "This file has \(label), which is on your list as an app its server serves. "
+                        + "Kith can't switch an app from its server to a file yet.")
             }
-            if !info.hasInvite { return .open(host: saved.host) }
+        } catch {
+            log.warning("can't add \(file ? "a file" : String(link.prefix(40)), privacy: .public): \(String(describing: error), privacy: .public)")
+            return reply(nil, Self.describe(error, file: file))
         }
-        return .confirm(plan)
+        log.info("planned \(file ? "a file" : String(link.prefix(40)), privacy: .public): \(String(describing: inspected), privacy: .public)")
+        reply(try? JSONEncoder().encode(inspected), nil)
     }
 
-    private func signedSource(_ app: SavedApp) -> String? {
-        tunnel.signedApp(host: app.host)?.source ?? (try? TunnelFFI.inspectLink(link: app.link))?.source
-    }
-
-    /// A `.kith` file: confirm it, or open the app if this Mac has this
-    /// version already.
-    private func inspectBundle(_ path: String) throws -> Inspected {
-        let bundle = try TunnelFFI.inspectBundle(path: path)
-        let info = bundle.app
-        let saved = tunnel.apps().first { $0.host == info.host }
-        if let saved, !saved.signed {
-            return .refused(
-                "This file has \(saved.label), which is on your list as an app its server serves. "
-                    + "Kith can't switch an app from its server to a file yet.")
-        }
-        let installed = saved.flatMap { tunnel.signedApp(host: $0.host)?.version }
-        if let saved, let installed, bundle.version <= installed { return .open(host: saved.host) }
-        return .confirm(
-            AddPlan(
-                link: path, host: info.host, fingerprint: info.fingerprint, defaultName: info.defaultName,
-                hasInvite: false, signed: true, sourceHost: nil, savedLabel: saved?.label, newSource: false,
-                bundle: BundleFacts(version: bundle.version, files: bundle.files, installed: installed)))
+    private static func prompt(_ plan: PlannedAdd, token: String) -> AddPrompt {
+        AddPrompt(
+            token: token, link: plan.link, fingerprint: plan.info.fingerprint, name: plan.name,
+            hasInvite: plan.info.hasInvite, signed: plan.info.signed, probe: plan.probe,
+            sourceHost: plan.info.source.flatMap { URL(string: $0)?.host }, saved: plan.saved != nil,
+            newSource: plan.newSource,
+            bundle: plan.bundle.map { BundleFacts(version: $0.version, files: $0.files, installed: $0.installed) })
     }
 
     func probe(link: String, reply: @escaping (Data) -> Void) {
@@ -228,26 +211,18 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         }
     }
 
-    func add(plan data: Data, name: String, reply: @escaping (String?, String?) -> Void) {
-        guard let plan = try? JSONDecoder().decode(AddPlan.self, from: data) else {
-            return reply(nil, "Something went wrong: an unreadable request")
+    func add(token: String, name: String, reply: @escaping (String?, String?) -> Void) {
+        guard let plan = queue.sync(execute: { plans[token] }) else {
+            return reply(nil, "Something went wrong: Kith forgot what it asked about. Open the link again.")
         }
-        // Named only if the user typed a name of their own: otherwise the
-        // manifest's name shows once known.
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let typed = name.isEmpty || name == plan.defaultName ? nil : name
         let tunnel = tunnel
         Task.detached {
             do {
-                if plan.newSource {
-                    _ = try await tunnel.updateFrom(host: plan.host, link: plan.link)
-                } else if plan.bundle != nil {
-                    _ = try await tunnel.addAppBundle(path: plan.link, name: typed)
-                } else {
-                    _ = try await tunnel.addApp(link: plan.link, name: typed)
-                }
-                log.info("added \(plan.host, privacy: .public)")
-                reply(plan.host, nil)
+                let outcome = try await tunnel.addPlanned(plan: plan, name: name)
+                // Kept until it worked: a failed one can be tried again.
+                self.queue.sync { _ = self.plans.removeValue(forKey: token) }
+                log.info("added \(outcome.app.host, privacy: .public) new=\(outcome.added) staged=\(outcome.staged)")
+                reply(outcome.app.host, nil)
             } catch {
                 log.error("adding failed: \(String(describing: error), privacy: .public)")
                 reply(nil, Self.describe(error, file: plan.bundle != nil))

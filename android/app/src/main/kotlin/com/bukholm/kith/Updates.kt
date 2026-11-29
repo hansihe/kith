@@ -77,12 +77,6 @@ object Updates {
             .build()
         work.enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, request)
     }
-
-    /**
-     * How long a source may not answer, or have a release that isn't
-     * complete, before the list says so.
-     */
-    const val FAILING_GRACE_MS = 3 * 24 * 60 * 60_000L
 }
 
 /**
@@ -139,9 +133,8 @@ object Bundles {
 }
 
 /**
- * The list's line for a signed app: "Update ready", "Updates failing" (a
- * check failed, other than for no answer or a release still uploading, or
- * no check has worked for [Updates.FAILING_GRACE_MS]), else null.
+ * The list's line for a signed app: "Update ready", "Updates failing"
+ * (from when the tunnel says they count as failing), else null.
  */
 fun SignedAppInfo.listText(now: Long): String? = when {
     stagedVersion != null -> "Update ready"
@@ -149,13 +142,8 @@ fun SignedAppInfo.listText(now: Long): String? = when {
     else -> null
 }
 
-fun SignedAppInfo.failing(now: Long): Boolean {
-    val failed = lastCheck?.result as? CheckResult.Failed ?: return false
-    // Both usually pass: the phone is offline, the publisher is uploading.
-    if (failed.reason != UpdateFailure.UNREACHABLE && failed.reason != UpdateFailure.INCOMPLETE) return true
-    val ok = lastOkMs ?: return true
-    return now - ok > Updates.FAILING_GRACE_MS
-}
+/** Whether updates count as failing at [now] ([SignedAppInfo.failingFromMs], the tunnel's rule). */
+fun SignedAppInfo.failing(now: Long): Boolean = failingFromMs?.let { now >= it } ?: false
 
 /** App info's "Last check": "5 min ago: up to date", or why it failed. */
 fun LastCheckInfo.text(now: Long): String = "${ago(atMs, now)}: " + when (val r = result) {

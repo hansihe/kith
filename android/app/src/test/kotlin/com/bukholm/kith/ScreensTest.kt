@@ -64,9 +64,9 @@ class ScreensTest {
     @Test
     fun theConfirmSheetIsArmedAgainWhenALinkReplacesIt() {
         val kith = FakeAddBackend(
-            links = mapOf(
-                Sample.INVITE_LINK to Sample.irohInfo(invite = true),
-                "kith://add?ticket=t" to Sample.irohInfo(invite = false),
+            plans = mapOf(
+                Sample.INVITE_LINK to Sample.confirm(Sample.INVITE_LINK, Sample.irohInfo(invite = true)),
+                "kith://add?ticket=t" to Sample.confirm("kith://add?ticket=t", Sample.irohInfo(invite = false)),
             ),
         )
         val model = HomeModel(kith)
@@ -85,7 +85,7 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithTag("confirm_add").assertIsEnabled().performClick()
         compose.waitForIdle()
-        assertEquals(listOf("kith://add?ticket=t"), kith.added.map { it.first })
+        assertEquals(listOf("kith://add?ticket=t"), kith.added.map { it.first.link })
         compose.onNodeWithTag("confirm_add").assertIsNotEnabled()
     }
 

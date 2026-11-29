@@ -73,8 +73,8 @@ struct AddSheet: View {
 private struct ConfirmView: View {
     @ObservedObject var list: AppList
     let confirm: AddConfirm
-    private var plan: AddPlan { confirm.plan }
-    private var saved: Bool { plan.savedLabel != nil }
+    private var plan: AddPrompt { confirm.plan }
+    private var saved: Bool { plan.saved }
     private var updating: Bool { saved && (plan.bundle != nil || plan.newSource) }
 
     var body: some View {
@@ -84,7 +84,7 @@ private struct ConfirmView: View {
             Text(plan.fingerprint).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
         }
         Text(explanation).fixedSize(horizontal: false, vertical: true)
-        if !plan.hasInvite && !plan.signed { probe }
+        if plan.probe { probe }
         TextField("Name", text: Binding(get: { confirm.name }, set: list.rename))
             .textFieldStyle(.roundedBorder)
             .disabled(confirm.adding || saved)
