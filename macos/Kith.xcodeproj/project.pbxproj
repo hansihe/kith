@@ -77,13 +77,6 @@
 			remoteGlobalIDString = 8500245C23F74B4E06043ED4 /* KithWindow */;
 			remoteInfo = KithWindow;
 		};
-		0138A0FB07C3A0792A812116 /* PBXContainerItemProxy */ = {
-			isa = PBXContainerItemProxy;
-			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
-			proxyType = 1;
-			remoteGlobalIDString = 7524A79722A3B456023A3FB4 /* Kith */;
-			remoteInfo = Kith;
-		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -121,7 +114,6 @@
 		AB9A7415218DE6722875AD43 /* Kith.app */ = {isa = PBXFileReference; explicitFileType = "wrapper.application"; includeInIndex = 0; path = "Kith.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		DC60FB721B3DA6CB75A55435 /* KithWindow.framework */ = {isa = PBXFileReference; explicitFileType = "wrapper.framework"; includeInIndex = 0; path = "KithWindow.framework"; sourceTree = BUILT_PRODUCTS_DIR; };
 		DCBDA2138C1767205DBD5A6A /* tunnel_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.swift"; path = "Generated/tunnel_ffi.swift"; sourceTree = "<group>"; };
-		462E8B0EB72ED56DD021F830 /* KithUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = KithUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -161,11 +153,6 @@
 		8F7BB81581B553C72CB73829 /* KithWindow */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = KithWindow;
-			sourceTree = "<group>";
-		};
-		BDD6A15DCA2BFB2FCD7A08D7 /* KithUITests */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = KithUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -208,13 +195,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		4FBE24198981C19A9A2CB8BF /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -226,7 +206,6 @@
 				473642D81DD3DAA2DEEF337D /* KithStub */,
 				DC60FB721B3DA6CB75A55435 /* KithWindow.framework */,
 				8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */,
-				462E8B0EB72ED56DD021F830 /* KithUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -240,7 +219,6 @@
 				4BFEBD2B3A5DCD4C7E3693F7 /* KithStub */,
 				19AA90C05D5E51C61B554CC6 /* Shared */,
 				9CFF1FD7B70C7032030F782D /* TunnelFFI */,
-				BDD6A15DCA2BFB2FCD7A08D7 /* KithUITests */,
 				2F3A6B1E78F896718625FF06 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -363,27 +341,6 @@
 			productReference = 8EDF91067E9C206A137CFDDB /* TunnelFFI.framework */;
 			productType = "com.apple.product-type.framework";
 		};
-		A1024347491E55A99C598096 /* KithUITests */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 4375073E0C8991B718597046 /* Build configuration list for PBXNativeTarget "KithUITests" */;
-			buildPhases = (
-				196F6C94D8BFBDBF68B580DD /* Sources */,
-				4FBE24198981C19A9A2CB8BF /* Frameworks */,
-				2DB80068426FBC80AB2D6B8E /* Resources */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-				5502C8AB47EAC2A1E7D66A21 /* PBXTargetDependency */,
-			);
-			fileSystemSynchronizedGroups = (
-				BDD6A15DCA2BFB2FCD7A08D7 /* KithUITests */,
-			);
-			name = KithUITests;
-			productName = KithUITests;
-			productReference = 462E8B0EB72ED56DD021F830 /* KithUITests.xctest */;
-			productType = "com.apple.product-type.bundle.ui-testing";
-		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -413,7 +370,6 @@
 				8500245C23F74B4E06043ED4 /* KithWindow */,
 				0ABA38B6EFC50686B4E50B11 /* KithStub */,
 				E9CC3987F8A4F867DE0969BC /* TunnelFFI */,
-				A1024347491E55A99C598096 /* KithUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -427,13 +383,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		DBB79F41BC844A128A2C2A7E /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		2DB80068426FBC80AB2D6B8E /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -504,13 +453,6 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		196F6C94D8BFBDBF68B580DD /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -543,11 +485,6 @@
 			isa = PBXTargetDependency;
 			target = 8500245C23F74B4E06043ED4 /* KithWindow */;
 			targetProxy = F9862B985728365260B846B6 /* PBXContainerItemProxy */;
-		};
-		5502C8AB47EAC2A1E7D66A21 /* PBXTargetDependency */ = {
-			isa = PBXTargetDependency;
-			target = 7524A79722A3B456023A3FB4 /* Kith */;
-			targetProxy = 0138A0FB07C3A0792A812116 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -775,26 +712,6 @@
 			};
 			name = Release;
 		};
-		7E9E32E9BD8BBBD883F2EDEF /* Debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithUITests";
-				PRODUCT_NAME = KithUITests;
-				TEST_TARGET_NAME = Kith;
-			};
-			name = Debug;
-		};
-		41FBC32932235D948908D476 /* Release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = "com.bukholm.kith.KithUITests";
-				PRODUCT_NAME = KithUITests;
-				TEST_TARGET_NAME = Kith;
-			};
-			name = Release;
-		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -848,15 +765,6 @@
 			buildConfigurations = (
 				7CFDC8631D606609E2F8EBBF /* Debug */,
 				914821A0E0524C6764A083D5 /* Release */,
-			);
-			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
-		};
-		4375073E0C8991B718597046 /* Build configuration list for PBXNativeTarget "KithUITests" */ = {
-			isa = XCConfigurationList;
-			buildConfigurations = (
-				7E9E32E9BD8BBBD883F2EDEF /* Debug */,
-				41FBC32932235D948908D476 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

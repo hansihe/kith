@@ -181,13 +181,17 @@ known WebKit gap: reported, and failing only if it starts to pass. Then
 `window.kith` live, as `--network` does on the phone (the app's server
 killed and started again: `offline`, then `online` on a new connection),
 and `kith.addBackend`: a page of the other app asks for the app's server
-(a fresh invite), and a UI test (`macos/KithUITests`, run by
-`macos/ui-test.sh`) answers the sheet, no and then yes with a name. Needs
-Xcode; not in the flake.
+(a fresh invite), and the sheet is answered no and then yes with a name.
+Needs Xcode; not in the flake.
 
-UI tests run in Automation Mode, which asks for an admin password on the
-first run after a restart unless turned off once:
-`sudo automationmodetool enable-automationmode-without-authentication`.
+The runner drives app windows from inside their process, not with the
+pointer and keyboard: a debug build's window launched with
+`KITH_TEST_CONTROL=<dir>` takes requests on a Unix socket there (find,
+click or fill a control by its accessibility identifier, run a script in
+the page; see `macos/KithWindow/TestControl.swift`). Windows come to the
+front without taking focus, and nothing needs Accessibility or Automation
+permissions. XCUITest would take over the desktop instead: keep it for a
+VM, if ever.
 
 ### device-check
 

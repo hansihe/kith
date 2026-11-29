@@ -11,11 +11,11 @@ in its generated bundle, given the page's URL; the page posts its checks
 to the test app."""
 
 import json
-import os
 import plistlib
-import re
 import shutil
+import socket
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -99,6 +99,7 @@ def kith(args, out):
     if not args.keep_open:
         kill(f"{APPS}/")
         kill(f"{KITH}/Contents/MacOS/Kith")
+        shutil.rmtree(CONTROL, ignore_errors=True)
     log = sh("/usr/bin/log", "show", "--last", "10m", "--info", "--style", "compact", "--predicate",
              'subsystem == "com.bukholm.kith"', check=False).stdout
     (out / "kith.log").write_text(log)
@@ -128,10 +129,50 @@ def added(backend):
     return bundles()
 
 
+# Where app windows listen for test control (KithWindow/TestControl.swift),
+# short enough for a socket path.
+CONTROL = Path(tempfile.mkdtemp(prefix="kith-"))
+
+
 def open_in(bundle, url):
     """Opens `url` in the app `bundle`. The window opens behind whatever
-    has focus: a debug build's page then runs unthrottled when told so."""
-    sh("/usr/bin/open", "--env", "KITH_TEST_UNTHROTTLED=1", "-a", str(bundle), url)
+    has focus: a debug build's page then runs unthrottled when told so.
+    Its test control listens in CONTROL."""
+    sh("/usr/bin/open", "--env", "KITH_TEST_UNTHROTTLED=1", "--env", f"KITH_TEST_CONTROL={CONTROL}",
+       "-a", str(bundle), url)
+
+
+def control(host, op, timeout=30, **request):
+    """One request to the test control of `host`'s window (waiting up to
+    `timeout` for the window to listen); its answer."""
+    path = CONTROL / f"{host[:16]}.sock"
+    deadline = time.time() + timeout
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.connect(str(path))
+                s.sendall(json.dumps({"op": op, **request}).encode() + b"\n")
+                answer = b""
+                while not answer.endswith(b"\n"):
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        break
+                    answer += chunk
+                return json.loads(answer)
+        except (FileNotFoundError, ConnectionRefusedError):
+            if time.time() > deadline:
+                raise TimeoutError(f"{host}'s window has no test control")
+            time.sleep(0.5)
+
+
+def wait_control(host, what, check, op, timeout=30, **request):
+    """Asks `host`'s window `op` until `check(answer)` holds; the answer,
+    or TimeoutError(what)."""
+    def once():
+        answer = control(host, op, **request)
+        return answer if check(answer) else None
+
+    return wait_for(what, once, timeout)
 
 
 def open_page(backend, bundle, url, timeout=240):
@@ -244,43 +285,51 @@ def test_kith_live(backend, added, step):
          f"generation {first.get('generation')} -> {final.get('generation')}")
 
 
-def ui_test(name, out, **env):
-    """Runs the UI test `name` (macos/KithUITests) with `env` as its
-    settings; returns why it failed, or None."""
-    run = subprocess.run([str(ROOT / "macos/ui-test.sh"), name], capture_output=True, text=True,
-                         env={**os.environ, **{f"TEST_RUNNER_{k}": v for k, v in env.items()}})
-    (out / f"ui-test-{name}.log").write_text(run.stdout + run.stderr)
-    if run.returncode == 0:
-        return None
-    results = sorted((ROOT / "macos/build/Logs/Test").glob("*.xcresult"), key=lambda p: p.stat().st_mtime)
-    if not results:
-        return f"failed, no results (see ui-test-{name}.log)"
-    tests = subprocess.run(
-        ["/usr/bin/xcrun", "xcresulttool", "get", "test-results", "tests", "--path", str(results[-1])],
-        capture_output=True, text=True,
-        env={"HOME": str(HOME), "PATH": "/usr/bin:/bin",
-             "DEVELOPER_DIR": os.environ.get("KITH_DEVELOPER_DIR", "/Applications/Xcode.app/Contents/Developer")})
-    messages = re.findall(r'"name" : "(.*)",\s*"nodeType" : "Failure Message"', tests.stdout)
-    return "; ".join(messages) or f"failed (see ui-test-{name}.log)"
 
-
-def test_backend_request(args, out, backend, added, step):
+def test_backend_request(args, backend, added, step):
     """kith.addBackend: a page of the other app asks to add the app's
-    server (a fresh invite) as its backend. The sheet's "Don't Allow"
-    gives the page null; "Allow", named, the backend, listed. A second
-    request while one waits is refused."""
-    if backend.other_host not in added:
+    server (a fresh invite) as its backend, and the sheet is answered
+    through the window's test control. "Don't Allow" gives the page null;
+    "Allow", named, the backend, listed. A second request while one waits
+    is refused, and Allow is off for a moment after the sheet appears."""
+    host = backend.other_host
+    if host not in added:
         pytest.skip("no bundle")
     if args.transport != "paired":
         pytest.skip("needs an invite (paired transport)")
-    bundle = added[backend.other_host]
-    with open(bundle / "Contents/Info.plist", "rb") as f:
-        bundle_id = plistlib.load(f)["CFBundleIdentifier"]
     testapp(backend, "/reports/addbackend", method="DELETE")
     link = backend.invite("app")
-    open_in(bundle, f"https://{backend.other_host}/add-backend?link={quote(link, safe='')}")
-    failed = ui_test("BackendRequestTests", out, KITH_BUNDLE_ID=bundle_id)
-    step("the sheet, answered no and then yes", failed is None, failed or bundle_id)
+    open_in(added[host], f"https://{host}/add-backend?link={quote(link, safe='')}")
+    status = "return document.getElementById('status')?.textContent ?? null"
+
+    def ask(n):
+        """Clicks the page's Ask (the n-th time), and waits for the sheet."""
+        control(host, "front")
+        control(host, "js", script="document.getElementById('ask').click()")
+        return wait_control(host, f"sheet {n}", lambda a: a.get("found"), "find", id="backend_request_deny",
+                            timeout=20)
+
+    def answered(n, timeout):
+        wait_control(host, f"answer {n}", lambda a: a.get("value") == f"answered {n}", "js", script=status,
+                     timeout=timeout)
+
+    try:
+        wait_control(host, "the page", lambda a: a.get("value") == "asked 0", "js", script=status, timeout=60)
+        ask(1)
+        early = control(host, "click", id="backend_request_allow")
+        control(host, "click", id="backend_request_deny")
+        answered(1, 20)
+        ask(2)
+        control(host, "set", id="backend_request_name", value="Extra")
+        wait_control(host, "Allow enabled", lambda a: a.get("enabled"), "find", id="backend_request_allow",
+                     timeout=5)
+        clicked = control(host, "click", id="backend_request_allow")
+        answered(2, 90)
+        failed = None if clicked.get("ok") else f"Allow: {clicked}"
+    except TimeoutError as e:
+        failed, early = f"timed out waiting for {e}", {}
+    step("the sheet, answered no and then yes", failed is None, failed or "")
+    step("Allow off at first", early.get("error") == "disabled", json.dumps(early))
     answers = {a["click"]: a for a in testapp(backend, "/reports/addbackend")}
 
     no = answers.get(1, {})
@@ -291,7 +340,7 @@ def test_backend_request(args, out, backend, added, step):
     added_backend = yes.get("first", {}).get("value") or {}
     app_id = backend.app_host.removesuffix(".alt")
     step("yes: the backend, named, on kith.backends, backendschange fired",
-         added_backend.get("id") == app_id and added_backend.get("url") == f"https://{app_id}.{backend.other_host}"
+         added_backend.get("id") == app_id and added_backend.get("url") == f"https://{app_id}.{host}"
          and added_backend.get("name") == "Extra" and added_backend.get("listed") is True
          and yes.get("backendschange", 0) >= 1 and yes.get("backends") == [app_id],
          json.dumps(yes))

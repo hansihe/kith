@@ -56,6 +56,9 @@ final class AppWindow: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavi
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        #if DEBUG
+            TestControl.start(self)
+        #endif
         agent = AgentXPC.connect(exporting: self)
         guard let proxy = agentProxy({ error in self.fail("Kith isn't running: \(error)") }) else {
             return fail("This app's bundle names no Kith agent.")
