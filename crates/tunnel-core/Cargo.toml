@@ -16,7 +16,7 @@ bytes = "1.12.1"
 http-body-util = "0.1.5"
 # The file server of signed apps. hyper and reqwest are in the tree through
 # iroh already.
-hyper = { version = "1.12.0", features = ["server", "http1"] }
+hyper = { version = "1.12.0", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }
 iroh = "1.3.0"
 iroh-tickets = "1.0.0"
@@ -49,7 +49,7 @@ hyper = { version = "1.12.0", features = ["client", "server", "http1"] }
 tempfile = "3.27.0"
 # A local relay, for testing remembered addresses without internet.
 iroh = { version = "1.3.0", features = ["test-utils"] }
-kith-server = { version = "0.1.0", path = "../kith-server" }
+kith-server = { version = "0.1.0", path = "../kith-server", features = ["share"] }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros"] }
 # Logs of a failing test, with RUST_LOG set.
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

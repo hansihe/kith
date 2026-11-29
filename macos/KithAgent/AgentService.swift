@@ -178,6 +178,7 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
                 case .incomplete: "the source's new release isn't complete yet"
                 case .invalid: "the source has files that aren't this app's"
                 case .noSource: "no source to check"
+                case .secretRefused: "the install secret changed: scan the new code"
                 case .other: "something went wrong"
                 }
             }

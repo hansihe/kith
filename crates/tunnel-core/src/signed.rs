@@ -2,7 +2,8 @@
 //! [`SignedManifest`]), not from an iroh server.
 //!
 //! [`SignedApps`] fetches the files a `kith.manifest` lists from the app's
-//! source (an [`AppLink`]'s `src`), or takes them from a `.kith` bundle
+//! source (a [`Source`]: an [`AppLink`]'s `src`, or the computer sharing
+//! the app, its `share`), or takes them from a `.kith` bundle
 //! ([`Bundle`]), checks each against its hash, keeps them on disk and
 //! serves them itself at the app's origin, `<publisher key>.alt`, with a
 //! small HTTP server on each SOCKS connection. Nothing is proxied to the
@@ -11,7 +12,9 @@
 //!
 //! Updates: on a top-level page load ([`is_page_load`]) an update that is
 //! ready is switched to, and at most every [`UPDATE_INTERVAL`] the
-//! manifest is fetched again in the background (for apps with a source).
+//! manifest is fetched again in the background (for apps with a source;
+//! for one shared from a computer, on every page load, as the computer is
+//! mostly off).
 //! A validly signed manifest with a higher version, from the source or
 //! from a bundle opened later, has its new files fetched or extracted, and
 //! is applied at the next page load once all of them are verified. Old
@@ -27,6 +30,12 @@
 //! whose manifest names a [`bundle`](kith_proto::Manifest::bundle) has
 //! the files as that one `.kith` file (GitHub Releases), not one by one.
 //!
+//! Shared apps: the computer running `kith share` is reached over iroh, at
+//! the app's id, with the install secret (see [`ShareClient`]), on an
+//! endpoint made for the check and closed after it: devices have no
+//! identity there. After installing or staging a version from it, the
+//! phone tells it so (`POST /done`).
+//!
 //! [`AppRouter`] puts this in front of an [`IrohConnector`]: `<id>.alt` of
 //! a signed app is served here, everything else (backends,
 //! `<backend>.<app>.alt`, included) goes over iroh.
@@ -37,11 +46,14 @@
 //! <app z-base-32>/current.manifest   the version served
 //! <app z-base-32>/staged.manifest    the next one, all its files present
 //! <app z-base-32>/files/<sha256>     every file of both, by hash
-//! <app z-base-32>/source.json        the remembered source, validators
+//! <app z-base-32>/source.json        the remembered source (with a
+//!                                    shared app's install secret),
+//!                                    validators, the last check
 //! ```
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -55,9 +67,11 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use iroh::PublicKey;
+use iroh::endpoint::{Builder, presets};
+use iroh::{Endpoint, PublicKey};
 use kith_proto::{
-    AppLink, FileEntry, MANIFEST_FILE, MAX_MANIFEST_LEN, ManifestError, SignedManifest,
+    AppLink, FileEntry, InstallSecret, MANIFEST_FILE, MAX_MANIFEST_LEN, ManifestError,
+    SignedManifest,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Semaphore, broadcast};
@@ -68,9 +82,12 @@ use url::Url;
 use crate::bundle::{self, Bundle};
 use crate::connector::{BoxStream, ConnectError, Connector};
 use crate::ranged;
+use crate::share::ShareClient;
 use crate::{IrohConnector, host_for, id_from_host};
 
-/// How often a page load checks for an update, at most.
+/// How often a page load checks for an update, at most. An app shared
+/// from a computer is checked on every page load instead (one check at a
+/// time).
 pub const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// Largest file a manifest may list.
@@ -86,6 +103,95 @@ const CURRENT: &str = "current.manifest";
 const STAGED: &str = "staged.manifest";
 const FILES: &str = "files";
 const SOURCE: &str = "source.json";
+
+/// The key of a shared app's validators in `source.json`.
+const SHARED_KEY: &str = "kith-share:/kith.manifest";
+
+/// Where a signed app's files come from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A directory, or a bundle, over https: a base URL (an add link's
+    /// `src`).
+    Url(Url),
+    /// The computer sharing the app (`kith share`), over iroh: the
+    /// endpoint with the app's key, which wants this install secret (an
+    /// add link's `share`).
+    Shared(InstallSecret),
+}
+
+impl Source {
+    /// An add link's source, if it has one.
+    pub fn of(link: &AppLink) -> Option<Self> {
+        match (&link.src, link.share) {
+            (_, Some(secret)) => Some(Self::Shared(secret)),
+            (Some(src), None) => Some(Self::Url(src.clone())),
+            (None, None) => None,
+        }
+    }
+
+    /// The add link of app `id` with this source.
+    pub fn link(&self, id: PublicKey) -> AppLink {
+        match self {
+            Self::Url(src) => AppLink {
+                publisher: id,
+                src: Some(src.clone()),
+                share: None,
+            },
+            Self::Shared(secret) => AppLink::shared(id, *secret),
+        }
+    }
+
+    /// The base URL of an https source.
+    pub fn url(&self) -> Option<&Url> {
+        match self {
+            Self::Url(src) => Some(src),
+            Self::Shared(_) => None,
+        }
+    }
+
+    pub fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared(_))
+    }
+
+    /// Where its validators are kept in `source.json`.
+    fn key(&self) -> String {
+        match self {
+            Self::Url(src) => manifest_url(src).to_string(),
+            Self::Shared(_) => SHARED_KEY.to_owned(),
+        }
+    }
+}
+
+impl From<Url> for Source {
+    fn from(src: Url) -> Self {
+        Self::Url(src)
+    }
+}
+
+impl From<&Url> for Source {
+    fn from(src: &Url) -> Self {
+        Self::Url(src.clone())
+    }
+}
+
+/// The URL, or for a shared app, words: the secret isn't for logs.
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url(src) => src.fmt(f),
+            Self::Shared(_) => f.write_str("the computer sharing it"),
+        }
+    }
+}
+
+impl fmt::Debug for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Url(src) => f.debug_tuple("Url").field(&src.as_str()).finish(),
+            Self::Shared(secret) => f.debug_tuple("Shared").field(secret).finish(),
+        }
+    }
+}
 
 /// Why installing or updating a signed app failed.
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +237,11 @@ pub enum SignedAppError {
         version: u64,
         have: u64,
     },
+    /// The computer sharing the app refused the install secret: it was
+    /// changed (`kith share --new-install-secret`), so this device needs
+    /// the new code.
+    #[error("{from} refused the install secret: it changed, scan the new code")]
+    SecretRefused { from: String },
     #[error("storage: {0}")]
     Io(#[from] io::Error),
 }
@@ -164,7 +275,7 @@ pub struct AppInfo {
     pub staged: Option<u64>,
     /// Where updates come from: the remembered source, else the one the
     /// manifest declares. `None` for an app from a bundle without one.
-    pub src: Option<Url>,
+    pub source: Option<Source>,
     /// The last update check's result (kept across restarts).
     pub last_check: Option<LastCheck>,
     /// When a check last worked, or the app was installed (ms since the
@@ -204,6 +315,9 @@ pub enum FailureKind {
     /// match, a broken bundle.
     Invalid,
     NoSource,
+    /// The computer sharing the app refused its install secret
+    /// ([`SignedAppError::SecretRefused`]): the device needs the new code.
+    SecretRefused,
     Other,
 }
 
@@ -217,6 +331,7 @@ impl SignedAppError {
             | Self::Hash { .. }
             | Self::TooLarge { .. } => FailureKind::Invalid,
             Self::NoSource(_) => FailureKind::NoSource,
+            Self::SecretRefused { .. } => FailureKind::SecretRefused,
             Self::NotAdded(_) | Self::Older { .. } | Self::Io(_) => FailureKind::Other,
         }
     }
@@ -226,6 +341,8 @@ impl SignedAppError {
 pub struct SignedApps {
     dir: PathBuf,
     http: reqwest::Client,
+    /// Makes the endpoints that dial a computer sharing an app.
+    dial: Box<dyn Fn() -> Builder + Send + Sync>,
     apps: Mutex<HashMap<PublicKey, Arc<App>>>,
     /// One [`add`](Self::add) at a time.
     adding: tokio::sync::Mutex<()>,
@@ -246,7 +363,7 @@ struct App {
 struct AppState {
     /// The source this phone knows: the add link's, or the last one a
     /// newer version came from. Kept in `source.json`.
-    src: Option<Url>,
+    src: Option<Source>,
     /// Per manifest URL, the validators of the last manifest processed
     /// from it. Kept in `source.json`.
     validators: HashMap<String, Validators>,
@@ -254,6 +371,8 @@ struct AppState {
     staged: Option<Arc<SignedManifest>>,
     /// When the last update check started (for [`UPDATE_INTERVAL`]).
     check_started: Option<Instant>,
+    /// An update check is running.
+    checking: bool,
     /// Kept in `source.json`.
     last_check: Option<LastCheck>,
     last_ok_ms: Option<u64>,
@@ -275,6 +394,9 @@ struct Validators {
 struct SourceFile {
     #[serde(default)]
     src: Option<Url>,
+    /// A shared app's install secret: its source is the computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share: Option<InstallSecret>,
     #[serde(default)]
     validators: HashMap<String, Validators>,
     #[serde(default)]
@@ -301,10 +423,19 @@ impl SignedApps {
         Ok(Self {
             dir,
             http: http_client(),
+            dial: Box::new(|| Endpoint::builder(presets::N0)),
             apps: Mutex::default(),
             adding: tokio::sync::Mutex::new(()),
             changes: broadcast::channel(64).0,
         })
+    }
+
+    /// Where the endpoints that dial a computer sharing an app come from
+    /// (each is bound with a fresh key). Default: n0's relays and address
+    /// lookup, which find the computer by the app's id.
+    pub fn dial_with(mut self, make_builder: impl Fn() -> Builder + Send + Sync + 'static) -> Self {
+        self.dial = Box::new(make_builder);
+        self
     }
 
     /// Hears of every change to an app's [`info`](Self::info): a check
@@ -320,7 +451,8 @@ impl SignedApps {
     /// must be signed by the link's key, and every file is fetched and
     /// verified before the app is added. A link without a source only
     /// adds an app that is installed ([`SignedAppError::NoSource`]
-    /// otherwise).
+    /// otherwise). From a computer sharing the app, the device then says
+    /// it has it.
     ///
     /// An app that is added already is left as it is: another source is
     /// [`update_from`](Self::update_from)'s, which checks it first.
@@ -331,36 +463,34 @@ impl SignedApps {
             return Ok(host_for(id));
         }
         let dir = self.dir.join(id.to_z32());
-        let app = match load(&dir, id, link.src.clone(), self.changes.clone())? {
+        let source = Source::of(link);
+        let app = match load(&dir, id, source.clone(), self.changes.clone())? {
             Some(app) => {
                 info!(app = %id.fmt_short(), version = app.state().current.version(), "signed app loaded");
                 app
             }
             None => {
-                let src = link
-                    .src
-                    .as_ref()
-                    .ok_or_else(|| SignedAppError::NoSource(id.fmt_short().to_string()))?;
-                let (manifest, validators) =
-                    fetch_manifest_with(&self.http, src, Some(id), None).await?;
+                let source =
+                    source.ok_or_else(|| SignedAppError::NoSource(id.fmt_short().to_string()))?;
+                let fetcher = self.open(id, &source).await?;
+                let (manifest, validators) = fetcher.manifest(&self.http, id, None).await?;
                 let manifest = manifest.expect("no validators sent");
                 fs::create_dir_all(dir.join(FILES))?;
-                self.fetch_files(id, src, &manifest, &dir).await?;
+                self.fetch_files(id, &fetcher, &manifest, &dir).await?;
                 write_atomic(&dir.join(CURRENT), manifest.as_bytes())?;
                 info!(app = %id.fmt_short(), version = manifest.version(), "signed app installed");
+                fetcher.done(manifest.version());
                 let app = App::new(
                     id,
                     dir,
                     self.changes.clone(),
-                    link.src.clone(),
+                    Some(source.clone()),
                     Arc::new(manifest),
                     None,
                 );
                 {
                     let mut state = app.state();
-                    state
-                        .validators
-                        .insert(manifest_url(src).to_string(), validators);
+                    state.validators.insert(source.key(), validators);
                     state.last_ok_ms = Some(now_ms());
                     app.save_source(&state);
                 }
@@ -374,46 +504,50 @@ impl SignedApps {
         Ok(host_for(id))
     }
 
-    /// The escape hatch: fetches the app's manifest from `src`, a source
+    /// The escape hatch: fetches the app's manifest from `source`, one
     /// the user gives (an add link's, for an app the phone has). If it is
     /// signed by the app's key and its version is at least the app's
-    /// newest, `src` becomes the remembered source, and a newer version is
-    /// staged. Otherwise nothing changes: an old release (a stale mirror,
-    /// say) would hold the app back ([`SignedAppError::Older`]).
+    /// newest, `source` becomes the remembered source, and a newer version
+    /// is staged. Otherwise nothing changes: an old release (a stale
+    /// mirror, say) would hold the app back ([`SignedAppError::Older`]).
+    ///
+    /// A computer sharing the app is told the device has its version, so
+    /// scanning its code again on a device that has the app says so there.
     pub async fn update_from(
         &self,
         id: PublicKey,
-        src: &Url,
+        source: impl Into<Source>,
     ) -> Result<UpdateCheck, SignedAppError> {
+        let source = source.into();
         let app = self
             .app(id)
             .ok_or_else(|| SignedAppError::NotAdded(id.fmt_short().to_string()))?;
         let result = async {
-            let (manifest, validators) =
-                fetch_manifest_with(&self.http, src, Some(id), None).await?;
+            let fetcher = self.open(id, &source).await?;
+            let (manifest, validators) = fetcher.manifest(&self.http, id, None).await?;
             let manifest = manifest.expect("no validators sent");
             let have = app.state().newest();
-            if manifest.version() < have {
+            let version = manifest.version();
+            if version < have {
                 return Err(SignedAppError::Older {
-                    from: src.to_string(),
-                    version: manifest.version(),
+                    from: source.to_string(),
+                    version,
                     have,
                 });
             }
-            let check = if manifest.version() > have {
-                self.stage(&app, manifest, Files::Fetch(src.clone()))
+            let check = if version > have {
+                self.stage(&app, manifest, Files::Fetch(fetcher.clone()))
                     .await?
             } else {
                 UpdateCheck::UpToDate {
                     version: app.state().newest(),
                 }
             };
+            fetcher.done(version);
             let mut state = app.state();
-            info!(app = %id.fmt_short(), %src, "source given");
-            state.src = Some(src.clone());
-            state
-                .validators
-                .insert(manifest_url(src).to_string(), validators);
+            info!(app = %id.fmt_short(), %source, "source given");
+            state.validators.insert(source.key(), validators);
+            state.src = Some(source);
             Ok(check)
         }
         .await;
@@ -513,7 +647,7 @@ impl SignedApps {
         Some(AppInfo {
             version: state.current.version(),
             staged: state.staged.as_ref().map(|m| m.version()),
-            src: state.sources().into_iter().next_back(),
+            source: state.sources().into_iter().next_back(),
             last_check: state.last_check.clone(),
             last_ok_ms: state.last_ok_ms,
         })
@@ -528,7 +662,11 @@ impl SignedApps {
             .app(id)
             .ok_or_else(|| SignedAppError::NotAdded(id.fmt_short().to_string()))?;
         let mut warnings = Vec::new();
-        let result = self.update(&app, &mut warnings).await;
+        let result = {
+            app.state().checking = true;
+            let _checking = Checking(&app);
+            self.update(&app, &mut warnings).await
+        };
         match &result {
             Ok(check) => debug!(app = %id.fmt_short(), ?check, "update check"),
             Err(e) => warn!(app = %id.fmt_short(), "update check failed: {e}"),
@@ -590,12 +728,18 @@ impl SignedApps {
         let mut answers = Vec::new();
         let mut errors = Vec::new();
         for src in sources {
-            let url = manifest_url(&src).to_string();
             // Not for a version above what the app has: that one wasn't
             // kept after all (its files went missing).
-            let sent = validators.get(&url).filter(|v| v.version <= newest);
-            match fetch_manifest_with(&self.http, &src, Some(app.id), sent).await {
-                Ok((manifest, validators)) => answers.push((src, manifest, validators)),
+            let sent = validators.get(&src.key()).filter(|v| v.version <= newest);
+            let answer = async {
+                let fetcher = self.open(app.id, &src).await?;
+                let (manifest, validators) = fetcher.manifest(&self.http, app.id, sent).await?;
+                Ok::<_, SignedAppError>((manifest, validators, fetcher))
+            };
+            match answer.await {
+                Ok((manifest, validators, fetcher)) => {
+                    answers.push((src, manifest, validators, fetcher));
+                }
                 Err(e) => {
                     warn!(app = %app.id.fmt_short(), %src, "source: {e}");
                     warnings.push(format!("{src}: {e}"));
@@ -605,7 +749,7 @@ impl SignedApps {
         }
         // The newest answer; the declared source's on a tie.
         let mut best: Option<usize> = None;
-        for (i, (_, _, v)) in answers.iter().enumerate() {
+        for (i, (_, _, v, _)) in answers.iter().enumerate() {
             if best.is_none_or(|b| v.version > answers[b].2.version) {
                 best = Some(i);
             }
@@ -614,19 +758,23 @@ impl SignedApps {
             warnings.clear();
             return Err(errors.remove(0));
         };
-        let (src, manifest, _) = answers[best].clone();
+        let (src, manifest, _, fetcher) = answers[best].clone();
         let check = match manifest {
             Some(manifest) if manifest.version() > newest => {
-                self.stage(app, manifest, Files::Fetch(src.clone())).await?
+                let check = self
+                    .stage(app, manifest, Files::Fetch(fetcher.clone()))
+                    .await?;
+                if let UpdateCheck::Staged { version } = check {
+                    fetcher.done(version);
+                }
+                check
             }
             _ => UpdateCheck::UpToDate { version: newest },
         };
         // Done with every answer: an unchanged one is a 304 next time.
         let mut state = app.state();
-        for (src, _, validators) in &answers {
-            state
-                .validators
-                .insert(manifest_url(src).to_string(), validators.clone());
+        for (src, _, validators, _) in &answers {
+            state.validators.insert(src.key(), validators.clone());
         }
         if answers[best].2.version >= state.newest() && state.src.as_ref() != Some(&src) {
             info!(app = %app.id.fmt_short(), %src, "source switched");
@@ -654,7 +802,10 @@ impl SignedApps {
             return Ok(UpdateCheck::UpToDate { version: newest });
         }
         let fetched = match from {
-            Files::Fetch(src) => self.fetch_files(app.id, &src, &manifest, &app.dir).await,
+            Files::Fetch(fetcher) => {
+                self.fetch_files(app.id, &fetcher, &manifest, &app.dir)
+                    .await
+            }
             Files::Bundle(mut bundle) => {
                 let files = app.dir.join(FILES);
                 blocking(move || bundle.extract(&files)).await
@@ -759,19 +910,25 @@ impl SignedApps {
         }
     }
 
-    /// Starts an update check if none started within [`UPDATE_INTERVAL`]
-    /// and the app has a source.
+    /// Starts an update check if the app has a source and none started
+    /// within [`UPDATE_INTERVAL`], or for an app shared from a computer,
+    /// if none is running.
     fn check_in_background(self: &Arc<Self>, app: &Arc<App>) {
         {
             let mut state = app.state();
-            if state.sources().is_empty()
-                || state
+            let sources = state.sources();
+            let due = if sources.iter().any(Source::is_shared) {
+                !state.checking
+            } else {
+                state
                     .check_started
-                    .is_some_and(|t| t.elapsed() < UPDATE_INTERVAL)
-            {
+                    .is_none_or(|t| t.elapsed() >= UPDATE_INTERVAL)
+            };
+            if sources.is_empty() || !due {
                 return;
             }
             state.check_started = Some(Instant::now());
+            state.checking = true;
         }
         let (apps, id) = (self.clone(), app.id);
         tokio::spawn(async move {
@@ -779,18 +936,41 @@ impl SignedApps {
         });
     }
 
-    /// Fetches every file of `manifest` that isn't in `dir` yet from
-    /// `src`, verified.
+    /// Ready to fetch from `source`: for a computer sharing app `id`,
+    /// connected to it, on an endpoint of its own.
+    async fn open(&self, id: PublicKey, source: &Source) -> Result<Fetcher, SignedAppError> {
+        let secret = match source {
+            Source::Url(src) => return Ok(Fetcher::Url(src.clone())),
+            Source::Shared(secret) => *secret,
+        };
+        let endpoint = (self.dial)()
+            .bind()
+            .await
+            .map_err(|e| SignedAppError::Fetch {
+                url: format!("{} (shared)", host_for(id)),
+                error: format!("{e:#}"),
+            })?;
+        let closing = Arc::new(CloseOnDrop(endpoint.clone()));
+        let client = ShareClient::connect(&endpoint, id, secret).await?;
+        Ok(Fetcher::Shared {
+            client,
+            _closing: closing,
+        })
+    }
+
+    /// Fetches every file of `manifest` that isn't in `dir` yet, verified.
     async fn fetch_files(
         &self,
         id: PublicKey,
-        src: &Url,
+        from: &Fetcher,
         manifest: &SignedManifest,
         dir: &Path,
     ) -> Result<(), SignedAppError> {
         let files = dir.join(FILES);
         fs::create_dir_all(&files)?;
-        if let Some(name) = &manifest.manifest().bundle {
+        // A computer sharing the app serves each file (a bundle it names
+        // would be its own business).
+        if let (Some(name), Fetcher::Url(src)) = (&manifest.manifest().bundle, from) {
             return self.fetch_bundle(id, src, name, manifest, dir).await;
         }
         let mut wanted: HashMap<FileEntry, &str> = HashMap::new();
@@ -806,16 +986,8 @@ impl SignedApps {
         let limit = Arc::new(Semaphore::new(PARALLEL_FETCHES));
         let mut tasks = JoinSet::new();
         for (file, path) in wanted {
-            let url = AppLink {
-                publisher: id,
-                src: Some(src.clone()),
-            }
-            .file_url(path)
-            .ok_or_else(|| SignedAppError::Fetch {
-                url: format!("{src}{path}"),
-                error: "not a base URL".into(),
-            })?;
-            let (http, limit, files, path) = (
+            let (from, http, limit, files, path) = (
+                from.clone(),
                 self.http.clone(),
                 limit.clone(),
                 files.clone(),
@@ -823,7 +995,7 @@ impl SignedApps {
             );
             tasks.spawn(async move {
                 let _permit = limit.acquire_owned().await.expect("never closed");
-                fetch_file(&http, &url, &path, file, &files).await
+                fetch_file(&from, &http, id, &path, file, &files).await
             });
         }
         while let Some(result) = tasks.join_next().await {
@@ -927,8 +1099,109 @@ async fn fetch_manifest_with(
 
 /// Where [`SignedApps::stage`] gets a new version's files.
 enum Files {
-    Fetch(Url),
+    Fetch(Fetcher),
     Bundle(Bundle),
+}
+
+/// A [`Source`] being fetched from, see [`SignedApps::open`]. Cheap to
+/// clone.
+#[derive(Clone)]
+enum Fetcher {
+    Url(Url),
+    Shared {
+        client: ShareClient,
+        /// Closes the endpoint once every clone is done with it.
+        _closing: Arc<CloseOnDrop>,
+    },
+}
+
+impl Fetcher {
+    /// The app's manifest, verified to be `id`'s, and its validators; with
+    /// `validators` sent, `None` if it is unchanged since.
+    async fn manifest(
+        &self,
+        http: &reqwest::Client,
+        id: PublicKey,
+        validators: Option<&Validators>,
+    ) -> Result<(Option<SignedManifest>, Validators), SignedAppError> {
+        let client = match self {
+            Self::Url(src) => return fetch_manifest_with(http, src, Some(id), validators).await,
+            Self::Shared { client, .. } => client,
+        };
+        let sent = validators.and_then(|v| v.etag.as_deref());
+        let (manifest, etag) = client.manifest_unless(sent).await?;
+        let version = match &manifest {
+            Some(manifest) => manifest.version(),
+            None => validators.expect("a 304 answers an ETag").version,
+        };
+        let validators = Validators {
+            etag,
+            last_modified: None,
+            version,
+        };
+        Ok((manifest, validators))
+    }
+
+    /// Hands the body of app `id`'s file at `path` to `sink`.
+    async fn file(
+        &self,
+        http: &reqwest::Client,
+        id: PublicKey,
+        path: &str,
+        sink: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> Result<(), SignedAppError> {
+        let src = match self {
+            Self::Url(src) => src,
+            Self::Shared { client, .. } => return client.file(path, MAX_FILE_LEN, sink).await,
+        };
+        let url = Source::Url(src.clone())
+            .link(id)
+            .file_url(path)
+            .ok_or_else(|| SignedAppError::Fetch {
+                url: format!("{src}{path}"),
+                error: "not a base URL".into(),
+            })?;
+        fetch(http, &url, MAX_FILE_LEN, None, sink)
+            .await
+            .map_err(|e| e.for_path(path))?;
+        Ok(())
+    }
+
+    /// Tells a computer sharing the app that this device has `version`
+    /// now, in the background: it only shows there.
+    fn done(&self, version: u64) {
+        let Self::Shared { client, .. } = self else {
+            return;
+        };
+        let (client, keep) = (client.clone(), self.clone());
+        tokio::spawn(async move {
+            if let Err(e) = client.done(version).await {
+                debug!("telling the computer sharing the app: {e}");
+            }
+            drop(keep);
+        });
+    }
+}
+
+/// Closes an endpoint when dropped.
+struct CloseOnDrop(Endpoint);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        let endpoint = self.0.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
+/// Clears [`AppState::checking`] when a check ends, however it does.
+struct Checking<'a>(&'a App);
+
+impl Drop for Checking<'_> {
+    fn drop(&mut self) {
+        self.0.state().checking = false;
+    }
 }
 
 /// Runs blocking file work (zip reading) off the runtime's threads.
@@ -945,7 +1218,7 @@ impl App {
         id: PublicKey,
         dir: PathBuf,
         changes: broadcast::Sender<PublicKey>,
-        src: Option<Url>,
+        src: Option<Source>,
         current: Arc<SignedManifest>,
         staged: Option<Arc<SignedManifest>>,
     ) -> Self {
@@ -959,6 +1232,7 @@ impl App {
                 current,
                 staged,
                 check_started: None,
+                checking: false,
                 last_check: None,
                 last_ok_ms: None,
             }),
@@ -978,7 +1252,11 @@ impl App {
     /// costs a full check, or a source switch done again).
     fn save_source(&self, state: &AppState) {
         let file = SourceFile {
-            src: state.src.clone(),
+            src: state.src.as_ref().and_then(Source::url).cloned(),
+            share: match state.src {
+                Some(Source::Shared(secret)) => Some(secret),
+                _ => None,
+            },
             validators: state.validators.clone(),
             last_check: state.last_check.clone(),
             last_ok_ms: state.last_ok_ms,
@@ -1046,14 +1324,14 @@ impl AppState {
 
     /// The sources to ask, at most two: the one the newest manifest
     /// declares, then the remembered one if it differs.
-    fn sources(&self) -> Vec<Url> {
+    fn sources(&self) -> Vec<Source> {
         let declared = self
             .staged
             .as_ref()
             .unwrap_or(&self.current)
             .manifest()
             .source_url();
-        let mut sources: Vec<Url> = declared.into_iter().collect();
+        let mut sources: Vec<Source> = declared.into_iter().map(Source::Url).collect();
         if let Some(src) = &self.src
             && !sources.contains(src)
         {
@@ -1068,7 +1346,7 @@ impl AppState {
 fn load(
     dir: &Path,
     id: PublicKey,
-    src: Option<Url>,
+    src: Option<Source>,
     changes: broadcast::Sender<PublicKey>,
 ) -> Result<Option<App>, SignedAppError> {
     let read = |name: &str| -> Result<Option<SignedManifest>, SignedAppError> {
@@ -1110,7 +1388,11 @@ fn load(
         id,
         dir.to_owned(),
         changes,
-        source.src.or(src),
+        source
+            .share
+            .map(Source::Shared)
+            .or(source.src.map(Source::Url))
+            .or(src),
         Arc::new(current),
         staged.map(Arc::new),
     );
@@ -1240,11 +1522,12 @@ pub(crate) async fn read_body(
     Ok(())
 }
 
-/// Fetches one file into `files/<hash>`, written to a temporary file and
-/// renamed into place only if the hash matches.
+/// Fetches app `id`'s file at `path` into `files/<hash>`, written to a
+/// temporary file and renamed into place only if the hash matches.
 async fn fetch_file(
+    from: &Fetcher,
     http: &reqwest::Client,
-    url: &Url,
+    id: PublicKey,
     path: &str,
     file: FileEntry,
     files: &Path,
@@ -1254,12 +1537,11 @@ async fn fetch_file(
     let result = async {
         let mut out = fs::File::create(&tmp)?;
         let mut hash = Sha256::new();
-        fetch(http, url, MAX_FILE_LEN, None, |chunk| {
+        from.file(http, id, path, |chunk| {
             hash.update(chunk);
             out.write_all(chunk)
         })
-        .await
-        .map_err(|e| e.for_path(path))?;
+        .await?;
         if <[u8; 32]>::from(hash.finalize()) != file.sha256 {
             return Err(SignedAppError::Hash {
                 path: path.to_owned(),

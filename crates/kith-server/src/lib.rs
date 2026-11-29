@@ -14,6 +14,8 @@
 //!   local TCP port with [`proxy_to_tcp`].
 //! - Feature `qr`: invite links as terminal QR codes (`Invite::qr`,
 //!   `render_qr`).
+//! - Feature `share`: a signed app's files for holders of its install
+//!   secret, over iroh (`ShareServer`, what `kith share` runs).
 //!
 //! The server's identity is its key: see [`load_or_create_secret_key`].
 //!
@@ -38,6 +40,8 @@ mod proxy;
 #[cfg(feature = "qr")]
 mod qr;
 mod server;
+#[cfg(feature = "share")]
+mod share;
 mod store;
 mod stream;
 
@@ -46,15 +50,17 @@ pub use invite::{
     DEFAULT_INVITE_EXPIRY, Invite, InviteOptions, LinkStyle, REACHABLE_TIMEOUT, create_invite,
     invite_link,
 };
-pub use key::load_or_create_secret_key;
+pub use key::{load_or_create_secret_key, save_new_secret_key};
 pub use proxy::proxy_to_tcp;
 #[cfg(feature = "qr")]
 pub use qr::{QrStyle, render_qr};
 pub use server::{Hooks, KithProtocol, KithServer, PairProtocol};
+#[cfg(feature = "share")]
+pub use share::{ShareEvent, ShareProtocol, ShareServer};
 pub use store::{ClientRecord, InviteRecord, MemoryStore, SPENT_INVITE_RETENTION, Store, UnixTime};
 pub use stream::{ClientInfo, KithListener, KithStream};
 
 // Re-exported so apps use the exact versions this crate was built with.
 pub use iroh;
 pub use kith_proto;
-pub use kith_proto::{AddLink, InviteToken, PairError};
+pub use kith_proto::{AddLink, InstallSecret, InviteToken, PairError};

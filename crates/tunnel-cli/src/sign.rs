@@ -11,9 +11,11 @@ use anyhow::Context;
 use kith_server::iroh::SecretKey;
 use kith_server::load_or_create_secret_key;
 use tunnel_core::bundle::{self, BUNDLE_EXTENSION, Bundle};
-use tunnel_core::host_for;
+use tunnel_core::iroh::Endpoint;
+use tunnel_core::iroh::endpoint::presets;
 use tunnel_core::kith_proto::{AppLink, FileEntry, MANIFEST_FILE, Manifest, SignedManifest};
 use tunnel_core::signed::fetch_manifest;
+use tunnel_core::{ShareClient, host_for};
 
 pub struct Sign {
     pub dir: PathBuf,
@@ -167,7 +169,7 @@ pub fn sign(args: Sign) -> anyhow::Result<()> {
 /// first). `kith.manifest` at the root is skipped, and so are hidden files
 /// and directories (`.git`, `.env`; added to `hidden`) other than
 /// `.well-known`. Symlinks are followed if they point inside `root`.
-fn collect(
+pub(crate) fn collect(
     root: &Path,
     dir: &Path,
     files: &mut BTreeMap<String, FileEntry>,
@@ -255,10 +257,40 @@ pub fn bundle(dir: &Path, out: &Path) -> anyhow::Result<()> {
 }
 
 /// Verifies the manifest at `source` (a file, a directory holding one, a
-/// `.kith` bundle, or a source's base URL) and prints it. A bundle's files
-/// are checked too.
+/// `.kith` bundle, a source's base URL, or an app's link) and prints it. A
+/// bundle's files are checked too.
 pub async fn show(source: &str, list: bool) -> anyhow::Result<()> {
-    let manifest = if source.starts_with("https://") || source.starts_with("http://") {
+    let manifest = if source
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("kith:"))
+    {
+        let link: AppLink = source.parse()?;
+        if let Some(secret) = link.share {
+            let endpoint = Endpoint::builder(presets::N0)
+                .bind()
+                .await
+                .context("binding iroh endpoint")?;
+            let manifest = async {
+                ShareClient::connect(&endpoint, link.publisher, secret)
+                    .await?
+                    .manifest()
+                    .await
+            }
+            .await;
+            endpoint.close().await;
+            manifest?
+        } else if let Some(src) = &link.src {
+            let manifest = fetch_manifest(src).await?;
+            anyhow::ensure!(
+                manifest.publisher() == link.publisher,
+                "{src} has app {}'s manifest, not the link's",
+                manifest.publisher().to_z32()
+            );
+            manifest
+        } else {
+            anyhow::bail!("the link has no source (src or share) to fetch from");
+        }
+    } else if source.starts_with("https://") || source.starts_with("http://") {
         // Any URL: the checks on an add link's source are for phones.
         let mut url = url::Url::parse(source)?;
         if url.path().ends_with(&format!("/{MANIFEST_FILE}")) {

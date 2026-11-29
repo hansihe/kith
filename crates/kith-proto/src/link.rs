@@ -7,7 +7,7 @@ use iroh::{EndpointAddr, PublicKey};
 use iroh_tickets::endpoint::EndpointTicket;
 use url::{Host, Url};
 
-use crate::{InviteToken, LINK_SCHEME, TokenParseError};
+use crate::{InstallSecret, InviteToken, LINK_SCHEME, SecretParseError, TokenParseError};
 
 /// `kith://add?ticket=<ticket>[&invite=<token>]`, shown as a QR code or
 /// pasted.
@@ -62,10 +62,14 @@ pub enum LinkParseError {
     AppKey(String),
     #[error("invalid app source: {0}")]
     Source(String),
+    #[error("a link has either src or share, not both")]
+    TwoSources,
     #[error("invalid ticket: {0}")]
     Ticket(#[from] iroh_tickets::ParseError),
     #[error(transparent)]
     Invite(#[from] TokenParseError),
+    #[error(transparent)]
+    Share(#[from] SecretParseError),
 }
 
 impl FromStr for AddLink {
@@ -121,7 +125,12 @@ fn add_url(s: &str) -> Result<Url, LinkParseError> {
 /// (`https://<key>.alt`); the link is the trust anchor, as a ticket is for
 /// a server.
 ///
-/// Without `src` (`kith://add?app=<key>`), the link names an app
+/// `kith://add?app=<key>&share=<install secret>` names an app shared from
+/// a computer (`kith share`): its source is the endpoint with the app's
+/// key, over [`SHARE_ALPN`](crate::SHARE_ALPN), for holders of the
+/// secret.
+///
+/// Without either (`kith://add?app=<key>`), the link names an app
 /// installed from a bundle file: it can only be added where that is on
 /// the phone already, and has no source to update from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +139,9 @@ pub struct AppLink {
     /// Where the files are: an `https://` URL ending in `/` (or `http://`
     /// on a loopback host, for testing). No query or fragment.
     pub src: Option<Url>,
+    /// The install secret of an app shared from a computer. Never with
+    /// [`src`](Self::src).
+    pub share: Option<InstallSecret>,
 }
 
 impl AppLink {
@@ -138,7 +150,18 @@ impl AppLink {
         Ok(Self {
             publisher,
             src: Some(check_src(src)?),
+            share: None,
         })
+    }
+
+    /// The link of an app shared from a computer, see
+    /// [`share`](Self::share).
+    pub fn shared(publisher: PublicKey, secret: InstallSecret) -> Self {
+        Self {
+            publisher,
+            src: None,
+            share: Some(secret),
+        }
     }
 
     /// The link of an app without a source: one installed from a bundle.
@@ -146,6 +169,7 @@ impl AppLink {
         Self {
             publisher,
             src: None,
+            share: None,
         }
     }
 
@@ -208,6 +232,9 @@ impl fmt::Display for AppLink {
                 url::form_urlencoded::byte_serialize(src.as_str().as_bytes()).collect();
             write!(f, "&src={src}")?;
         }
+        if let Some(secret) = &self.share {
+            write!(f, "&share={secret}")?;
+        }
         Ok(())
     }
 }
@@ -221,6 +248,7 @@ impl FromStr for AppLink {
         let url = add_url(s.trim())?;
         let mut publisher = None;
         let mut src = None;
+        let mut share = None;
         for (key, value) in url.query_pairs() {
             match &*key {
                 "app" => {
@@ -231,13 +259,16 @@ impl FromStr for AppLink {
                     )
                 }
                 "src" => src = Some(value.into_owned()),
+                "share" => share = Some(value.parse()?),
                 _ => {}
             }
         }
         let publisher = publisher.ok_or(LinkParseError::AppKey("missing".into()))?;
-        match src {
-            Some(src) => Self::new(publisher, &src),
-            None => Ok(Self::local(publisher)),
+        match (src, share) {
+            (Some(_), Some(_)) => Err(LinkParseError::TwoSources),
+            (Some(src), None) => Self::new(publisher, &src),
+            (None, Some(secret)) => Ok(Self::shared(publisher, secret)),
+            (None, None) => Ok(Self::local(publisher)),
         }
     }
 }
@@ -386,6 +417,27 @@ mod tests {
             server.to_string().parse::<Link>().unwrap(),
             Link::Server(server)
         );
+
+        // Shared from a computer.
+        let secret = InstallSecret::generate();
+        let shared = AppLink::shared(key, secret);
+        assert_eq!(
+            shared.to_string(),
+            format!("kith://add?app={}&share={secret}", key.to_z32())
+        );
+        assert_eq!(
+            shared.to_string().parse::<Link>().unwrap(),
+            Link::App(shared.clone())
+        );
+        assert_eq!(shared.file_url("/index.html"), None);
+        assert!(matches!(
+            format!("{shared}&src=https://example.com/").parse::<AppLink>(),
+            Err(LinkParseError::TwoSources)
+        ));
+        assert!(matches!(
+            format!("kith://add?app={}&share=nope", key.to_z32()).parse::<AppLink>(),
+            Err(LinkParseError::Share(_))
+        ));
     }
 
     #[test]

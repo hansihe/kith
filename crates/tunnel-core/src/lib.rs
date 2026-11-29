@@ -8,6 +8,7 @@ pub mod bundle;
 pub mod connector;
 pub mod iroh_connector;
 mod ranged;
+pub mod share;
 pub mod signed;
 pub mod socks;
 pub mod tls;
@@ -18,9 +19,10 @@ pub use iroh_connector::{
     AddLinkError, ConnectionState, IrohConnector, PathKind, Probe, Protocol, ServerStatus,
     TargetId, host_for, id_from_host,
 };
+pub use share::ShareClient;
 pub use signed::{
     AppInfo, AppRouter, BundleAdded, CheckOutcome, FailureKind, LastCheck, SignedAppError,
-    SignedApps, UpdateCheck,
+    SignedApps, Source, UpdateCheck,
 };
 pub use socks::{Auth, Credentials, Password, SocksServer};
 pub use tls::LocalCa;

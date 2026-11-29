@@ -285,7 +285,7 @@ kith sign dist --key ~/keys/notes.key --new-key --fallback /index.html \
   app's own. `kith.backends` and `kith.addBackend` work as for any app.
 - Upload files before `kith.manifest`: a manifest whose files aren't there
   yet just fails to install, and phones keep the version they have.
-- `kith manifest show <dir|url|file.kith>` verifies a manifest and prints
+- `kith manifest show <dir|url|file.kith|link>` verifies a manifest and prints
   it.
 - **What `kith sign` leaves out**: hidden files and directories (`.git`,
   `.env`), except `.well-known`. It refuses a key file inside the

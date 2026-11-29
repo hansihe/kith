@@ -13,13 +13,19 @@ publish = false
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
 data-encoding = "2.11.1"
-kith-server = { version = "0.1.0", path = "../kith-server", default-features = false, features = ["qr"] }
+kith-server = { version = "0.1.0", path = "../kith-server", default-features = false, features = ["qr", "share"] }
 serde_json = "1.0.154"
+# kith.toml, edited without losing comments.
+toml_edit = "0.25.17"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "signal"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 tunnel-core = { version = "0.1.0", path = "../tunnel-core" }
 url = "2.5.8"
+
+[target.'cfg(unix)'.dependencies]
+# Reading the signing key without echo.
+libc = "0.2.191"
 
 [[bin]]
 name = "kith"

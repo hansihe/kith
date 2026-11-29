@@ -19,7 +19,8 @@
 //!
 //! Adding an app is a link, [`AddLink`]: `kith://add?ticket=<ticket>&invite=<token>`.
 //! A signed app ([`SignedManifest`]) is added with an [`AppLink`]:
-//! `kith://add?app=<publisher key>&src=<https base URL>`.
+//! `kith://add?app=<publisher key>&src=<https base URL>`, or for one shared
+//! from a computer ([`SHARE_ALPN`]) `kith://add?app=<key>&share=<secret>`.
 
 mod client;
 mod frame;
@@ -27,6 +28,7 @@ mod key;
 mod link;
 mod manifest;
 mod messages;
+mod share;
 mod token;
 
 pub use client::{
@@ -41,6 +43,7 @@ pub use manifest::{
     Resolved, SIGNING_CONTEXT, SignedManifest,
 };
 pub use messages::{PROTOCOL_VERSION, PairError, PairRequest, PairResponse, StreamHeader, Welcome};
+pub use share::{DONE_PATH, Done, InstallSecret, SHARE_ALPN, SecretParseError};
 pub use token::{InviteToken, TokenParseError};
 
 // Re-exported so both sides use the exact versions this crate was built with.

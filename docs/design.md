@@ -34,7 +34,7 @@ An app has one origin, `https://<app id>.alt`, and a source for its pages:
 | an iroh server | the server's endpoint id | the server, through the tunnel |
 | signed, https | the publisher's key | files a signed manifest lists, fetched over https and verified ([Signed apps](#signed-apps)) |
 | signed, a file | the publisher's key | the same, from a `.kith` bundle opened on the phone |
-| signed, shared (planned) | the publisher's key | the same, fetched over iroh from `kith share` on your computer ([Sharing from your own machine](#sharing-from-your-own-machine-planned)) |
+| signed, shared | the publisher's key | the same, fetched over iroh from `kith share` on your computer ([Sharing from your own machine](#sharing-from-your-own-machine-planned)) |
 
 Its pages can also talk to **backends**: iroh servers the user added to
 that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
@@ -410,7 +410,7 @@ kith://add?app=<id>&share=<install secret>              pages shared from a comp
   release's file (and `latest` is the newest non-prerelease).
 - **A file** on the phone ([Bundles](#bundles)): no source to check; a
   newer file of the app, opened later, updates it.
-- **A computer, over iroh** (planned): `kith share` serves the directory
+- **A computer, over iroh**: `kith share` serves the directory
   to phones with the install secret
   ([Sharing from your own machine](#sharing-from-your-own-machine-planned)).
 
@@ -439,7 +439,8 @@ Which source a phone uses:
 ### Updates
 
 - **Installing** fetches every listed file before the app is added.
-- **Checks** run when a top-level page of the app loads (at most hourly),
+- **Checks** run when a top-level page of the app loads (at most hourly;
+  every load for an app shared from a computer, one check at a time),
   on Try again, from Check for updates, and daily in the background
   ([on the phone](#updates-on-the-phone)).
 - **A check is cheap**: it fetches only `kith.manifest`, with the `ETag`
@@ -559,7 +560,9 @@ know their host sees this; users see the host in app info.
 
 ## Sharing from your own machine (planned)
 
-Not built yet; see the [roadmap](roadmap.md). For an app you just want on
+Both sides are built (`kith share`, and phones adding and updating from
+it), except `--upstream`; the app screens don't name shared apps yet (see
+the [roadmap](roadmap.md)). For an app you just want on
 your phone: build it, run one command, scan the code. To update it, run
 the same command again. With `--upstream`, the same command also serves
 its [default backend](#the-default-backend-planned)
@@ -567,12 +570,13 @@ its [default backend](#the-default-backend-planned)
 
 ```
 $ kith share ./dist
-New app. kith.toml has its id and install secret; commit it with the project.
+New app <app id>.
 Signing key: kith-secret-key-…
   Anyone with this key can update the app on every device that has it.
   Without it you can never update the app: a new key is a new app.
   Saved in ~/.config/kith/keys/<app id>.key. Keep a copy in your password manager.
-Signed version 1764444000 (12 files, 340 KB). Scan to install:
+kith.toml has the app's id and install secret: commit it with the project.
+Signed version 1764444000 (12 files, 340 KB). Scan to install or update:
 █████████████████████████
 …
 kith://add?app=<app id>&share=<install secret>
@@ -616,6 +620,7 @@ can be off once the app is installed.
 app = "<app id>"                  # the publisher key's public half
 dir = "dist"                      # what to share
 install-secret = "<install secret>"
+# fallback = "/index.html"  # for page loads of other paths (client-side routing)
 # signing-key = "kith-secret-key-…"  # optional; anyone with this file can update the app
 ```
 
@@ -624,8 +629,9 @@ install-secret = "<install secret>"
   start another app.
 - **Later runs** find the key in this order: `--key <file>`,
   `KITH_PUBLISHER_KEY`, `signing-key`, the config directory, and otherwise
-  ask for it (without echo, when there's a terminal). A key whose public
-  half isn't `app` is refused.
+  ask for it (without echo, when there's a terminal; a key given there is
+  then kept in the config directory). A key whose public half isn't `app`
+  is refused.
 - **On another machine**, cloning the project and pasting the key from the
   password manager is enough. Nothing about the devices is kept, so
   sharing to another device never changes `kith.toml`.
@@ -649,7 +655,9 @@ install-secret = "<install secret>"
 - **Signing happens in memory**; nothing is written to the build
   directory. When no file changed since the last run (its manifest is kept
   next to the key), the version stays, so running it again doesn't make
-  phones update for nothing.
+  phones update for nothing. Files are read when asked for and checked
+  against the manifest: one changed since is refused (`409`), so a
+  rebuild while it runs means running it again.
 - **Devices have no identity for the pages.** After installing or staging
   a version, the phone sends `POST /done` with the version, so `kith
   share` can say a device has it; it doesn't learn which one. Anyone with

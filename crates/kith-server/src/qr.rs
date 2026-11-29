@@ -1,7 +1,8 @@
 //! Terminal QR codes for add links.
 
+use std::fmt;
+
 use anyhow::Context;
-use kith_proto::AddLink;
 use qrcode::QrCode;
 use qrcode::render::unicode::Dense1x2;
 
@@ -22,7 +23,7 @@ pub enum QrStyle {
 /// character cell), with a quiet zone, for printing to a terminal of the
 /// given style. Fails for a link too long for a QR code (a full link with
 /// very many addresses).
-pub fn render_qr(link: &AddLink, style: QrStyle) -> anyhow::Result<String> {
+pub fn render_qr(link: &impl fmt::Display, style: QrStyle) -> anyhow::Result<String> {
     let code = QrCode::new(link.to_string()).context("the link doesn't fit in a QR code")?;
     let (dark, light) = match style {
         QrStyle::Dark => (Dense1x2::Light, Dense1x2::Dark),
@@ -39,7 +40,7 @@ pub fn render_qr(link: &AddLink, style: QrStyle) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use iroh::{EndpointAddr, SecretKey};
-    use kith_proto::InviteToken;
+    use kith_proto::{AddLink, InviteToken};
 
     use super::*;
 

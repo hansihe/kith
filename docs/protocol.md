@@ -16,6 +16,7 @@ it goes direct or through a relay.
 | `kith-pair/0` | Redeeming an invite: one bi stream, then the connection closes. |
 | `kith/0` | Normal traffic from allowed phones: one long-lived connection per app, a bi stream per browser connection. |
 | `DUMBPIPEV0` | Open mode: `dumbpipe listen-tcp`'s protocol. Not Kith's; the phone speaks it as a client. |
+| `kith-share/0` | A signed app's files, from the computer sharing it (`kith share`): HTTP/1.1 on each bi stream. |
 
 Pairing has its own ALPN so `kith/0` never deals with phones that aren't
 allowed yet.
@@ -109,9 +110,16 @@ kith://add?app=<publisher key, z-base-32 (or hex)>&src=<base URL, percent-encode
 query or fragment; a missing trailing `/` is added. The manifest is
 `<src>kith.manifest`.
 
-Without `src`, `kith://add?app=<key>` names a signed app installed from a
-bundle (below): the phone saves it that way, and it only adds an app whose
-files are on the phone already.
+An app shared from a computer ([below](#shared-apps-kith-share0)) has
+the install secret instead of `src` (never both):
+
+```
+kith://add?app=<publisher key>&share=<install secret>
+```
+
+Without `src` or `share`, `kith://add?app=<key>` names a signed app
+installed from a bundle (below): the phone saves it that way, and it only
+adds an app whose files are on the phone already.
 
 ## Signed app manifests
 
@@ -154,6 +162,26 @@ against the manifest's hash as it is extracted, and stored by hash: entry
 names are never used as file system paths. `kith bundle` writes the
 manifest first, then the files in the manifest's order, with no
 timestamps, so the same directory gives the same bytes.
+
+## Shared apps (`kith-share/0`)
+
+`kith share` serves a signed app from the computer it runs on. Its
+endpoint's key is the publisher key, so a phone dials the app's id (found
+by address lookup) with `kith-share/0`.
+
+- **HTTP/1.1 on each bi stream**, without TLS (iroh authenticates and
+  encrypts). Requests as to an https directory source: `GET
+  /kith.manifest` (with `ETag`, and `304` for a matching `If-None-Match`),
+  then `GET <path>` for each listed file, percent-encoded. Unlisted paths
+  are `404`; a file whose bytes no longer match the manifest (changed
+  since signing) is `409`.
+- **Every request carries the install secret**: `Authorization: Bearer
+  <secret>`, compared in constant time; without it, or with another,
+  `403`. The secret is 16 random bytes as 26 characters of lowercase base32
+  without padding, like an invite token.
+- **`POST /done`** with `{"version": N}` (JSON) after the phone installed
+  or staged version `N`: `204`. The computer only learns that a device has
+  it, not which.
 
 ## Hostnames
 

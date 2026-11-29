@@ -54,6 +54,19 @@ pub fn load_or_create_secret_key(path: impl AsRef<Path>) -> io::Result<SecretKey
     Ok(key)
 }
 
+/// Writes `key` to a new file at `path`, in hex as
+/// [`load_or_create_secret_key`] reads it: owner-only on unix, as are any
+/// parent directories this creates. Fails with `AlreadyExists` rather than
+/// replace a file that is there.
+pub fn save_new_secret_key(path: impl AsRef<Path>, key: &SecretKey) -> io::Result<()> {
+    let path = path.as_ref();
+    if let Some(dir) = path.parent() {
+        create_private_dir(dir)?;
+    }
+    let hex = data_encoding::HEXLOWER.encode(&key.to_bytes());
+    write_new(path, format!("{hex}\n").as_bytes())
+}
+
 /// Creates `path` with `contents`, all or nothing: written to a private
 /// temporary file next to it, then hard-linked into place, which fails
 /// with `AlreadyExists` rather than replace a file that is there.
@@ -137,6 +150,24 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o700);
         }
+    }
+
+    #[test]
+    fn saves_a_new_key_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys/app.key");
+        let key = SecretKey::generate();
+        save_new_secret_key(&path, &key).unwrap();
+        assert_eq!(
+            load_or_create_secret_key(&path).unwrap().public(),
+            key.public()
+        );
+        let err = save_new_secret_key(&path, &SecretKey::generate()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            load_or_create_secret_key(&path).unwrap().public(),
+            key.public()
+        );
     }
 
     #[test]

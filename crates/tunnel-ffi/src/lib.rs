@@ -64,8 +64,8 @@ use tunnel_core::iroh_connector::DEFAULT_DIAL_TIMEOUT;
 use tunnel_core::kith_proto::{AddLink, AppLink, Link, LinkParseError, PairClientError, PairError};
 use tunnel_core::{
     AddLinkError, AppRouter, Auth, Bundle, BundleAdded, CheckOutcome, FailureKind, IrohConnector,
-    PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer, TargetId, UpdateCheck,
-    host_for, id_from_host,
+    PathKind, Probe, ServerStatus, SignedAppError, SignedApps, SocksServer, Source, TargetId,
+    UpdateCheck, host_for, id_from_host,
 };
 
 pub use apps::{AddedApp, SavedApp, SavedBackend, default_name, fingerprint, load_apps};
@@ -138,8 +138,14 @@ pub struct LinkInfo {
     /// A signed app's link (or bundle): no server to probe or pair with.
     pub signed: bool,
     /// For a signed app's link: the base URL its files come from. `None`
-    /// for a server's, and for a signed app installed from a bundle.
+    /// for a server's, for a signed app installed from a bundle, and for
+    /// one shared from a computer (`shared`).
     pub source: Option<String>,
+    /// A signed app's link from `kith share`: its files come from the
+    /// computer sharing it, over iroh, with the install secret the link
+    /// carries.
+    #[uniffi(default)]
+    pub shared: bool,
 }
 
 /// Parses a link (anything [`Tunnel::add_link`] accepts) without adding it.
@@ -158,6 +164,7 @@ pub fn inspect_link(link: String) -> Result<LinkInfo, TunnelError> {
                 saved_link: link.to_string(),
                 signed: false,
                 source: None,
+                shared: false,
             })
         }
         Link::App(link) => Ok(app_link_info(&link)),
@@ -174,6 +181,7 @@ fn app_link_info(link: &AppLink) -> LinkInfo {
         saved_link: link.to_string(),
         signed: true,
         source: link.src.as_ref().map(|s| s.to_string()),
+        shared: link.share.is_some(),
     }
 }
 
@@ -212,8 +220,13 @@ pub struct SignedAppInfo {
     pub staged_version: Option<u64>,
     /// Where updates come from: the source the phone knows, else the one
     /// its manifest declares. `None` for an app from a bundle whose
-    /// manifest declares none.
+    /// manifest declares none, and for one shared from a computer
+    /// (`shared`).
     pub source: Option<String>,
+    /// Updates come from the computer sharing the app (`kith share`),
+    /// when it is on: no answer is normal, and doesn't count as failing.
+    #[uniffi(default)]
+    pub shared: bool,
     /// The last update check (kept across restarts).
     pub last_check: Option<LastCheckInfo>,
     /// When a check last worked, or the app was installed (ms since the
@@ -267,6 +280,10 @@ pub enum UpdateFailure {
     Invalid,
     /// No source to check.
     NoSource,
+    /// The computer sharing the app refused its install secret: it
+    /// changed, so the device needs the new code (scanning it updates
+    /// the app from there).
+    SecretRefused,
     Other,
 }
 
@@ -534,7 +551,9 @@ impl From<SignedAppError> for TunnelError {
             | SignedAppError::TooLarge { .. } => Self::InvalidApp { detail },
             SignedAppError::NoSource(_) => Self::NoSource { detail },
             SignedAppError::Older { version, have, .. } => Self::OlderVersion { version, have },
-            SignedAppError::NotAdded(_) | SignedAppError::Io(_) => Self::Other { detail },
+            SignedAppError::NotAdded(_)
+            | SignedAppError::SecretRefused { .. }
+            | SignedAppError::Io(_) => Self::Other { detail },
         }
     }
 }
@@ -779,7 +798,8 @@ impl Tunnel {
     /// fetches its manifest from `link`'s source (a `kith://add?app=…&src=…`
     /// link with the app's key, or just an https URL) and, if it is the
     /// app's, makes that its source and stages a newer version. Nothing
-    /// changes otherwise.
+    /// changes otherwise. A share link (`&share=…`) updates the app from
+    /// the computer sharing it, and makes that its source.
     pub async fn update_from(
         &self,
         host: String,
@@ -801,25 +821,24 @@ impl Tunnel {
                     id.fmt_short()
                 )));
             }
-            link.src
-                .ok_or_else(|| invalid("the link has no source".into()))?
+            Source::of(&link).ok_or_else(|| invalid("the link has no source".into()))?
         } else {
-            AppLink::new(id, link)
-                .map_err(|e| invalid(e.to_string()))?
-                .src
-                .expect("new sets it")
+            Source::Url(
+                AppLink::new(id, link)
+                    .map_err(|e| invalid(e.to_string()))?
+                    .src
+                    .expect("new sets it"),
+            )
         };
         let signed = self.signed.clone();
         let check = self
             .handle
-            .spawn(async move { signed.update_from(id, &src).await })
+            .spawn(async move { signed.update_from(id, src).await })
             .await
             .map_err(|e| TunnelError::other(format!("tunnel stopped ({e})")))??;
         // The saved link names the source that worked.
-        if let Some(src) = self.signed.info(id).and_then(|i| i.src)
-            && let Ok(link) = AppLink::new(id, src.as_str())
-        {
-            self.apps.source_changed(&host, &link);
+        if let Some(source) = self.signed.info(id).and_then(|i| i.source) {
+            self.apps.source_changed(&host, &source.link(id));
         }
         Ok(match check {
             UpdateCheck::UpToDate { version } => UpdateResult::UpToDate { version },
@@ -1470,6 +1489,7 @@ fn signed_info(signed: &SignedApps, id: EndpointId) -> Option<SignedAppInfo> {
                     FailureKind::Incomplete => UpdateFailure::Incomplete,
                     FailureKind::Invalid => UpdateFailure::Invalid,
                     FailureKind::NoSource => UpdateFailure::NoSource,
+                    FailureKind::SecretRefused => UpdateFailure::SecretRefused,
                     FailureKind::Other => UpdateFailure::Other,
                 },
                 detail,
@@ -1478,11 +1498,17 @@ fn signed_info(signed: &SignedApps, id: EndpointId) -> Option<SignedAppInfo> {
         warning: c.warning,
     });
     let last_ok_ms = info.last_ok_ms.map(|t| t as i64);
+    let shared = info.source.as_ref().is_some_and(Source::is_shared);
     Some(SignedAppInfo {
         version: info.version,
         staged_version: info.staged,
-        source: info.src.map(|s| s.to_string()),
-        failing_from_ms: adding::failing_from(last_check.as_ref(), last_ok_ms),
+        source: info
+            .source
+            .as_ref()
+            .and_then(Source::url)
+            .map(|u| u.to_string()),
+        shared,
+        failing_from_ms: adding::failing_from(last_check.as_ref(), last_ok_ms, shared),
         last_check,
         last_ok_ms,
     })

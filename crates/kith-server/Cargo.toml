@@ -16,14 +16,23 @@ default = ["axum"]
 axum = ["dep:axum"]
 # Terminal QR codes for add links.
 qr = ["dep:qrcode"]
+# Serving a signed app's files to holders of its install secret, as `kith
+# share` does (`ShareServer`).
+share = ["dep:bytes", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:percent-encoding"]
 
 [dependencies]
 anyhow = "1.0.104"
 async-trait = "0.1.92"
+bytes = { version = "1.12.1", optional = true }
+http-body-util = { version = "0.1.5", optional = true }
+# hyper is in the tree through iroh already.
+hyper = { version = "1.12.0", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1.21", features = ["tokio"], optional = true }
 axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"], optional = true }
 data-encoding = "2.11.1"
 iroh = "1.3.0"
 kith-proto = { version = "0.1.0", path = "../kith-proto" }
+percent-encoding = { version = "2.3.2", optional = true }
 qrcode = { version = "0.14.1", default-features = false, optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

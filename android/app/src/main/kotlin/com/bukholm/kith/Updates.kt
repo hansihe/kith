@@ -157,6 +157,7 @@ fun UpdateFailure.text(): String = when (this) {
     UpdateFailure.INCOMPLETE -> "the source's new release isn't complete yet"
     UpdateFailure.INVALID -> "the source has files that aren't this app's"
     UpdateFailure.NO_SOURCE -> "no source to check"
+    UpdateFailure.SECRET_REFUSED -> "the install secret changed: scan the new code"
     UpdateFailure.OTHER -> "something went wrong"
 }
 
