@@ -20,6 +20,19 @@ in no particular order within each group.
 
 ## Signed apps and backends
 
+- **Sharing from your own machine** (`kith share`): an app onto your
+  phone by scanning a code, and updated by running the same command
+  again. Signed apps with the computer as their source, over iroh,
+  behind an install secret; with `--upstream`, its default backend too
+  ([design.md](design.md#sharing-from-your-own-machine)). The
+  computer's side and the phones' are built; `--upstream` is next, after
+  the default backend.
+- **A default backend for signed apps**: one server at the app's own
+  origin, for data only, chosen by the user and switched from app info,
+  so a signed app with one server needs no Kith API; links that carry
+  pages and default backend in one
+  ([design.md](design.md#the-default-backend-planned)).
+
 - **Open-mode (dumbpipe) servers as backends.** Probably possible; they
   have no phone identity to derive.
 - **Response headers from the manifest** (`Content-Security-Policy` and

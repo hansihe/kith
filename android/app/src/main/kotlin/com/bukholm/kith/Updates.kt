@@ -145,11 +145,18 @@ fun SignedAppInfo.listText(now: Long): String? = when {
 /** Whether updates count as failing at [now] ([SignedAppInfo.failingFromMs], the tunnel's rule). */
 fun SignedAppInfo.failing(now: Long): Boolean = failingFromMs?.let { now >= it } ?: false
 
-/** App info's "Last check": "5 min ago: up to date", or why it failed. */
-fun LastCheckInfo.text(now: Long): String = "${ago(atMs, now)}: " + when (val r = result) {
+/** Whether the app has somewhere to check for updates: a source, or the computer sharing it. */
+val SignedAppInfo.checks: Boolean get() = source != null || shared
+
+/**
+ * App info's "Last check": "5 min ago: up to date", or why it failed. For
+ * an app [shared] from a computer, no answer is the usual: the computer isn't sharing it now.
+ */
+fun LastCheckInfo.text(now: Long, shared: Boolean = false): String = "${ago(atMs, now)}: " + when (val r = result) {
     is CheckResult.UpToDate -> "up to date"
     is CheckResult.Staged -> "version ${r.version} downloaded"
-    is CheckResult.Failed -> r.reason.text()
+    is CheckResult.Failed ->
+        if (shared && r.reason == UpdateFailure.UNREACHABLE) "the computer isn't sharing it now" else r.reason.text()
 }
 
 fun UpdateFailure.text(): String = when (this) {
@@ -157,6 +164,7 @@ fun UpdateFailure.text(): String = when (this) {
     UpdateFailure.INCOMPLETE -> "the source's new release isn't complete yet"
     UpdateFailure.INVALID -> "the source has files that aren't this app's"
     UpdateFailure.NO_SOURCE -> "no source to check"
+    UpdateFailure.SECRET_REFUSED -> "the install secret changed: scan the new code"
     UpdateFailure.OTHER -> "something went wrong"
 }
 

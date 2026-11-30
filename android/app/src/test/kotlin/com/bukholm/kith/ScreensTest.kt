@@ -124,6 +124,31 @@ class ScreensTest {
         captureScreenRoboImage()
     }
 
+    /** A shared app whose computer is off: normal, so no "Updates failing". */
+    @Test
+    fun appInfoForASharedApp() {
+        val app = Sample.signedApp("Sketches")
+        val info = signedInfo().copy(
+            source = null,
+            shared = true,
+            lastCheck = LastCheckInfo(
+                atMs = now - 10 * minute,
+                result = CheckResult.Failed(UpdateFailure.UNREACHABLE, "no answer"),
+                warning = null,
+            ),
+            lastOkMs = now - 2 * 24 * 60 * minute,
+        )
+        Kith.showForTests(listOf(app), signed = mapOf(Sample.SIGNED to info))
+        val model = HomeModel(FakeAddBackend())
+        model.dialog = AppDialog.Info(app.host)
+        compose.setContent { KithTheme { HomeScreen(listOf(app), model) { _, _ -> } } }
+        compose.onNodeWithTag("info_source").assertTextContains("Shared from a computer", substring = true)
+        compose.onNodeWithTag("info_last_check").assertTextContains("isn't sharing it now", substring = true)
+        compose.onNodeWithTag("info_last_reached").assertTextContains("ago", substring = true)
+        compose.onNodeWithTag("check_update").assertExists()
+        captureScreenRoboImage()
+    }
+
     private fun signedInfo(staged: ULong? = null) = SignedAppInfo(
         version = 2u,
         stagedVersion = staged,

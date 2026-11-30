@@ -35,7 +35,7 @@ struct KithApp: App {
                     .disabled(list.selectedApp == nil)
                 Divider()
                 Button("Check Apps for Updates") { list.checkUpdates(nil) }
-                    .disabled(!(list.apps ?? []).contains { $0.update?.source != nil } || list.checking.contains(""))
+                    .disabled(!(list.apps ?? []).contains { $0.update?.checks == true } || list.checking.contains(""))
             }
         }
     }

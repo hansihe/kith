@@ -653,7 +653,7 @@ async fn installs_from_a_bundle_without_a_source() {
     assert_eq!(host, host_for(id));
     assert_eq!(added, BundleAdded::Installed { version: 1 });
     let info = apps.info(id).unwrap();
-    assert_eq!((info.version, info.src), (1, None));
+    assert_eq!((info.version, info.source), (1, None));
     // The bundle isn't needed any more.
     std::fs::remove_file(&v1).unwrap();
     assert_eq!(get(&apps, id, "/", PAGE).await.text(), "<p>v1");
@@ -716,7 +716,10 @@ async fn bundles_update_apps_from_either_source() {
     );
     assert_eq!(get(&apps, other.public(), "/", PAGE).await.text(), "<p>v11");
     let info = apps.info(other.public()).unwrap();
-    assert_eq!(info.src, source.link(other.public()).src);
+    assert_eq!(
+        info.source,
+        tunnel_core::Source::of(&source.link(other.public()))
+    );
     // Its source's older version doesn't go back.
     assert_eq!(
         apps.check_update(other.public()).await.unwrap(),
@@ -729,7 +732,10 @@ async fn bundles_update_apps_from_either_source() {
         apps.update_from(id, &src).await.unwrap(),
         UpdateCheck::Staged { version: 3 }
     );
-    assert_eq!(apps.info(id).unwrap().src, Some(src));
+    assert_eq!(
+        apps.info(id).unwrap().source,
+        Some(tunnel_core::Source::Url(src))
+    );
 }
 
 #[tokio::test]
@@ -1044,22 +1050,22 @@ async fn declared_sources_take_over_once_they_work() {
         apps.check_update(id).await.unwrap(),
         UpdateCheck::Staged { version: 2 }
     );
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), old);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), old);
     assert_eq!(
         apps.check_update(id).await.unwrap(),
         UpdateCheck::UpToDate { version: 2 }
     );
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), old);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), old);
 
     // /new comes up, at the same version: it takes over.
     source.release(dir.path(), "/new", &key, 2, Some(new.clone()), V2);
     apps.check_update(id).await.unwrap();
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), new);
     // ...also after a restart, and /old isn't asked any more.
     drop(apps);
     let apps = Arc::new(SignedApps::new(&store).unwrap());
     apps.add(&source.link_at(id, "/old")).await.unwrap();
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), new);
     source.take_hits();
     source.release(dir.path(), "/new", &key, 3, Some(new.clone()), V1);
     assert_eq!(
@@ -1078,7 +1084,7 @@ async fn declared_sources_take_over_once_they_work() {
         apps.check_update(id).await.unwrap(),
         UpdateCheck::Staged { version: 5 }
     );
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), new);
 }
 
 #[tokio::test]
@@ -1108,7 +1114,7 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
     let err = apps.update_from(id, &elsewhere).await.unwrap_err();
     assert!(matches!(err, SignedAppError::Manifest { .. }), "{err}");
     assert_eq!(
-        apps.info(id).unwrap().src.unwrap().as_str(),
+        apps.info(id).unwrap().source.unwrap().to_string(),
         source.url("/old")
     );
     // A mirror of an older release, signed by the app's key, is refused
@@ -1128,7 +1134,7 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
         "{err}"
     );
     assert_eq!(
-        apps.info(id).unwrap().src.unwrap().as_str(),
+        apps.info(id).unwrap().source.unwrap().to_string(),
         source.url("/old")
     );
     let given = source.link_at(id, "/new").src.unwrap();
@@ -1136,7 +1142,7 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
         apps.update_from(id, &given).await.unwrap(),
         UpdateCheck::Staged { version: 2 }
     );
-    assert_eq!(apps.info(id).unwrap().src.unwrap().as_str(), new);
+    assert_eq!(apps.info(id).unwrap().source.unwrap().to_string(), new);
 
     // An app from a file whose manifest declares a source updates from it.
     let other = SecretKey::generate();
@@ -1149,7 +1155,14 @@ async fn a_link_or_a_file_rescues_a_stranded_app() {
     };
     let (_, file) = bundle_of(dir.path(), &other, manifest, &[("/index.html", b"<p>v1")]);
     apps.add_bundle(&file).await.unwrap();
-    assert_eq!(apps.info(other.public()).unwrap().src.unwrap().as_str(), at);
+    assert_eq!(
+        apps.info(other.public())
+            .unwrap()
+            .source
+            .unwrap()
+            .to_string(),
+        at
+    );
     source.release(dir.path(), "/other", &other, 2, Some(at), V2);
     assert_eq!(
         apps.check_update(other.public()).await.unwrap(),

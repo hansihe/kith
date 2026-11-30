@@ -234,7 +234,8 @@ window.kith.addEventListener("backendschange", () => render(window.kith.backends
 An app's pages don't have to come from an iroh server. A **signed app** is
 a directory of static files (a build output) with a `kith.manifest` that
 lists each file's hash, signed with the publisher's key. Kith fetches the
-files from an https host (or takes them from a `.kith` file, below),
+files from an https host (or from your computer with `kith share`, or
+takes them from a `.kith` file, below),
 checks them, keeps them on the phone and serves them itself at
 `https://<publisher key>.alt`. The pages then talk to iroh servers as
 [backends](#other-servers-backends). See
@@ -285,12 +286,75 @@ kith sign dist --key ~/keys/notes.key --new-key --fallback /index.html \
   app's own. `kith.backends` and `kith.addBackend` work as for any app.
 - Upload files before `kith.manifest`: a manifest whose files aren't there
   yet just fails to install, and phones keep the version they have.
-- `kith manifest show <dir|url|file.kith>` verifies a manifest and prints
+- `kith manifest show <dir|url|file.kith|link>` verifies a manifest and prints
   it.
 - **What `kith sign` leaves out**: hidden files and directories (`.git`,
   `.env`), except `.well-known`. It refuses a key file inside the
   directory, symlinks that point out of it, and a `kith.manifest` there
   that another key signed (a new key is a new app).
+
+### From your own machine: `kith share`
+
+For an app you just want on your own devices, there's no host to set up:
+
+```sh
+npm run build
+kith share dist
+```
+
+It signs `dist` and prints a QR code. Scan it with your phone's camera (or open the
+`kith://add?app=…&share=…` link on the device) and the app installs.
+`kith share` then prints `✓ A device installed version N`; stop it
+(Ctrl+C), or scan the code on more devices first. To update, build and
+run `kith share` again. Devices that have the app check for a newer
+version each time it's opened, and take it from the next time it's
+opened after that (or right away, from the window's Reload). The code is
+the same on every run, so scanning it again also updates.
+
+- **The computer is only needed for installs and updates.** It serves
+  the files only while `kith share` runs; devices keep the app and work
+  without it. While it's off, update checks just find nothing, and Kith
+  doesn't count that as updates failing.
+- **The first run makes the app.** It makes a signing key and prints it
+  once: anyone with it can update the app on every device that has it,
+  and without it you can never update the app (a new key is a new app,
+  with empty storage). It's kept in `~/.config/kith/keys/<app id>.key`;
+  keep a copy in your password manager too. It also writes `kith.toml` in
+  the current directory:
+
+  ```toml
+  app = "<app id>"
+  dir = "dist"
+  install-secret = "<install secret>"
+  # fallback = "/index.html"  # for page loads of other paths (client-side routing)
+  # signing-key = "kith-secret-key-…"  # optional; anyone with this file can update the app
+  ```
+
+  Commit it with the project. Later runs in that directory find it, and
+  `dir` means a plain `kith share` is enough.
+- **The install secret keeps your code private.** Every request for the
+  app's files must carry it, so only devices that got the code or link
+  can install the app or get updates. The app's id isn't secret, but the
+  secret is, so treat the code like the source itself. To shut devices
+  out, `kith share --new-install-secret`: devices that have the app stop
+  getting updates (app info says the install secret changed) until they
+  scan the new code.
+- **On another machine**, clone the project and run `kith share`. It
+  finds the key from `--key <file>`, `KITH_PUBLISHER_KEY`, `signing-key`
+  in `kith.toml` (it warns if git tracks the file), or the config
+  directory, and otherwise asks for it (paste it from your password
+  manager; it's then kept in the config directory). Run it on one machine
+  at a time: both would answer for the same app.
+- **Versions**: a run with no changed files keeps the version, so
+  running it again doesn't make devices update for nothing. Signing
+  happens in memory; nothing is written to `dist`. Rebuilding while it
+  runs needs a new run: a file that changed since signing isn't served.
+- **Moving to a host** later is a normal signed app: `kith sign dist
+  --key ~/.config/kith/keys/<app id>.key --src https://…`, uploaded as
+  above. Devices follow the `source` the new version names, with the same
+  app and data.
+- `kith manifest show <link>` fetches the manifest from a running `kith
+  share`, as a device would.
 
 ### From CI, as GitHub releases
 
@@ -447,6 +511,8 @@ fixed to the bottom of the page must stay visible.
 ## Trying it
 
 Serve your app with `kith serve --upstream 127.0.0.1:<port> --state ./state
---invite` and scan the code (see the [README](../README.md#quick-start)).
+--invite` and scan the code (see the [README](../README.md#getting-started)).
+For static pages, `kith share <build dir>` and scan its code
+([above](#from-your-own-machine-kith-share)).
 Without a phone, `kith socks` runs the phone's proxy on your machine; see
 [testing.md](testing.md#by-hand).

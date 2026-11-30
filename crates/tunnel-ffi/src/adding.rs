@@ -86,15 +86,21 @@ pub const FAILING_GRACE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 /// for [`SignedAppInfo::failing_from_ms`](crate::SignedAppInfo::failing_from_ms): from a failed last check at once,
 /// unless it failed for no answer or a release still uploading; those count
 /// from [`FAILING_GRACE`] after the last check that worked (at once if none
-/// did). `None` while the last check worked, or before the first.
+/// did). `None` while the last check worked, or before the first. For an
+/// app `shared` from a computer, no answer never counts: the computer is
+/// mostly off.
 pub(crate) fn failing_from(
     last_check: Option<&LastCheckInfo>,
     last_ok_ms: Option<i64>,
+    shared: bool,
 ) -> Option<i64> {
     let check = last_check?;
     let CheckResult::Failed { reason, .. } = &check.result else {
         return None;
     };
+    if shared && *reason == UpdateFailure::Unreachable {
+        return None;
+    }
     let passing = matches!(
         reason,
         UpdateFailure::Unreachable | UpdateFailure::Incomplete
@@ -170,7 +176,7 @@ impl Tunnel {
             .filter(|app| app.signed)
             .filter(|app| {
                 self.signed_app(app.host.clone())
-                    .is_some_and(|s| s.source.is_some())
+                    .is_some_and(|s| s.source.is_some() || s.shared)
             })
             .map(|app| app.host)
             .collect();
@@ -194,7 +200,12 @@ impl Tunnel {
         let saved = self.saved(&info.host);
         let mut new_source = false;
         if let Some(saved) = &saved {
-            if saved.signed && info.source.is_some() && info.source != self.signed_source(saved) {
+            // A share link always: scanning the code again is how a device
+            // that has the app updates from the computer.
+            if saved.signed
+                && (info.shared
+                    || info.source.is_some() && info.source != self.signed_source(saved))
+            {
                 new_source = true;
             } else if !info.has_invite {
                 return Ok(AddPlan::Open { app: saved.clone() });
@@ -288,16 +299,29 @@ mod tests {
                 detail: String::new(),
             })
         };
-        assert_eq!(failing_from(None, None), None);
+        assert_eq!(failing_from(None, None, false), None);
         let up = check(CheckResult::UpToDate { version: 1 });
-        assert_eq!(failing_from(Some(&up), Some(day)), None);
+        assert_eq!(failing_from(Some(&up), Some(day), false), None);
         // Something that isn't the app: from that check on.
         let invalid = failed(UpdateFailure::Invalid);
-        assert_eq!(failing_from(Some(&invalid), Some(9 * day)), Some(10 * day));
+        assert_eq!(
+            failing_from(Some(&invalid), Some(9 * day), false),
+            Some(10 * day)
+        );
         // No answer: three days after the last that worked, if one did.
         let offline = failed(UpdateFailure::Unreachable);
-        assert_eq!(failing_from(Some(&offline), Some(9 * day)), Some(12 * day));
-        assert_eq!(failing_from(Some(&offline), None), Some(10 * day));
+        assert_eq!(
+            failing_from(Some(&offline), Some(9 * day), false),
+            Some(12 * day)
+        );
+        assert_eq!(failing_from(Some(&offline), None, false), Some(10 * day));
+        // Shared from a computer: no answer never counts, the rest does.
+        assert_eq!(failing_from(Some(&offline), Some(day), true), None);
+        let refused = failed(UpdateFailure::SecretRefused);
+        assert_eq!(
+            failing_from(Some(&refused), Some(9 * day), true),
+            Some(10 * day)
+        );
     }
 
     #[test]

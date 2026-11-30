@@ -393,6 +393,13 @@ private fun ConfirmDialog(step: Step.Confirm, model: HomeModel) {
                 val bundle = step.bundle
                 Text(
                     when {
+                        step.newSource && step.info.shared ->
+                            "Updates this app from the computer sharing it, which becomes where it gets " +
+                                "updates. A newer version is used from the app's next page load."
+                        step.info.shared ->
+                            "A signed app, shared from a computer. Its files come from that computer and " +
+                                "are checked against the publisher's signature, then kept on this phone. It " +
+                                "gets updates when the computer shares a newer version."
                         step.newSource && source != null ->
                             "Gets this app from ${Uri.parse(source).host} from now on, if it has the app " +
                                 "signed by the same key, in this version or newer. A newer version there is " +

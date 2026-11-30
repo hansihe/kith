@@ -1,4 +1,5 @@
 mod serve;
+mod share;
 mod sign;
 
 use std::fs;
@@ -135,6 +136,39 @@ enum Command {
         #[command(subcommand)]
         command: ManifestCommand,
     },
+    /// Share a built web app to your devices: scan the code to install it,
+    /// and run the same command again to update it.
+    ///
+    /// The app is signed in memory and served from this computer over
+    /// iroh, to devices with the install secret, while this runs. Devices
+    /// keep the app, and check for a newer version when it is opened.
+    ///
+    /// The first run (without a kith.toml here) makes a new app: a signing
+    /// key, kept in ~/.config/kith/keys/ and printed once (keep a copy in
+    /// your password manager), and kith.toml with the app's id, DIR and
+    /// the install secret, to commit with the project. Later runs find the
+    /// key with --key, KITH_PUBLISHER_KEY, kith.toml's signing-key, the
+    /// config directory, or ask for it.
+    ///
+    /// Prints one JSON line with the app's id, hostname, version and link
+    /// on stdout; the code and what devices do on stderr.
+    Share {
+        /// The build output to share. Default: kith.toml's `dir`.
+        dir: Option<PathBuf>,
+        /// File with the signing key (hex). Without it: KITH_PUBLISHER_KEY,
+        /// kith.toml's signing-key, the config directory, or a prompt.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Make a new install secret (in kith.toml). Devices that have the
+        /// app stop getting updates until they scan the new code: the only
+        /// way to shut a device out.
+        #[arg(long)]
+        new_install_secret: bool,
+        /// Print the QR code for dark text on a light background (default:
+        /// light text on dark).
+        #[arg(long)]
+        light: bool,
+    },
     /// Serve a local TCP app in paired mode: only phones that redeemed an
     /// invite get in.
     ///
@@ -146,7 +180,8 @@ enum Command {
 #[derive(Subcommand)]
 enum ManifestCommand {
     /// Verify a kith.manifest and print what it says: a file, a directory
-    /// with one, a .kith bundle, or a source's base URL.
+    /// with one, a .kith bundle, a source's base URL, or an app's
+    /// `kith://add?app=...` link (with `src` or `share`).
     Show {
         source: String,
         /// List every file and its hash.
@@ -360,6 +395,20 @@ async fn main() -> anyhow::Result<()> {
             bundle,
         }),
         Command::Bundle { dir, out } => sign::bundle(&dir, &out),
+        Command::Share {
+            dir,
+            key,
+            new_install_secret,
+            light,
+        } => {
+            share::run(share::Share {
+                dir,
+                key,
+                new_install_secret,
+                light,
+            })
+            .await
+        }
         Command::Manifest {
             command: ManifestCommand::Show { source, files },
         } => sign::show(&source, files).await,

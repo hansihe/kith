@@ -174,16 +174,19 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
             case .staged(let version): "version \(version) downloaded"
             case .failed(let reason, _):
                 switch reason {
+                case .unreachable where info.shared: "the computer isn't sharing it now"
                 case .unreachable: "no answer from the source"
                 case .incomplete: "the source's new release isn't complete yet"
                 case .invalid: "the source has files that aren't this app's"
                 case .noSource: "no source to check"
+                case .secretRefused: "the install secret changed: scan the new code"
                 case .other: "something went wrong"
                 }
             }
         }
         return UpdateEntry(
             version: info.version, ready: info.stagedVersion, source: info.source.flatMap { URL(string: $0)?.host },
+            shared: info.shared, lastOkMs: info.lastOkMs,
             failingFromMs: info.failingFromMs, lastCheckMs: info.lastCheck?.atMs, lastCheck: found)
     }
 
@@ -300,7 +303,8 @@ final class AgentService: NSObject, NSXPCListenerDelegate, AgentProtocol, AppLis
         AddPrompt(
             token: token, link: plan.link, fingerprint: plan.info.fingerprint, name: plan.name,
             hasInvite: plan.info.hasInvite, signed: plan.info.signed, probe: plan.probe,
-            sourceHost: plan.info.source.flatMap { URL(string: $0)?.host }, saved: plan.saved != nil,
+            sourceHost: plan.info.source.flatMap { URL(string: $0)?.host }, shared: plan.info.shared,
+            saved: plan.saved != nil,
             newSource: plan.newSource,
             bundle: plan.bundle.map { BundleFacts(version: $0.version, files: $0.files, installed: $0.installed) })
     }

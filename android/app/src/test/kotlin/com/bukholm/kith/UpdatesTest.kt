@@ -56,4 +56,18 @@ class UpdatesTest {
             LastCheckInfo(now, failed(UpdateFailure.INCOMPLETE), null).text(now),
         )
     }
+
+    @Test
+    fun sharedAppsExpectNoAnswer() {
+        val offline = LastCheckInfo(now, failed(UpdateFailure.UNREACHABLE), null)
+        assertEquals("just now: no answer from the source", offline.text(now))
+        assertEquals("just now: the computer isn't sharing it now", offline.text(now, shared = true))
+        assertEquals(
+            "just now: the install secret changed: scan the new code",
+            LastCheckInfo(now, failed(UpdateFailure.SECRET_REFUSED), null).text(now, shared = true),
+        )
+        val shared = app(null).copy(source = null, shared = true)
+        assertTrue(shared.checks)
+        assertFalse(shared.copy(shared = false).checks)
+    }
 }

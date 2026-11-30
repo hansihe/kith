@@ -292,6 +292,7 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                         "Source",
                         when {
                             info == null -> if (app.local) "A file" else "…"
+                            info.shared -> "Shared from a computer"
                             // An app from a file has one if its manifest names one.
                             else -> info.source?.let { Uri.parse(it).host } ?: "A file"
                         },
@@ -307,8 +308,12 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
                         },
                         tag = "info_version",
                     )
-                    if (info?.source != null) {
-                        InfoRow("Last check", info.lastCheck?.text(now) ?: "Not yet", tag = "info_last_check")
+                    if (info != null && info.checks) {
+                        InfoRow("Last check", info.lastCheck?.text(now, info.shared) ?: "Not yet", tag = "info_last_check")
+                    }
+                    // The computer is mostly off: when it last answered says more than one check.
+                    if (info != null && info.shared) {
+                        InfoRow("Last reached", info.lastOkMs?.let { ago(it, now) } ?: "Never", tag = "info_last_reached")
                     }
                     (info?.lastCheck?.result as? CheckResult.Failed)?.let {
                         InfoRow("Details", it.detail, small = true, tag = "info_check_detail")
@@ -349,7 +354,7 @@ private fun AppInfoDialog(app: SavedApp, dismiss: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Close") } },
         // Without a source, an app updates when a newer file is opened.
-        dismissButton = if (app.signed && signed?.source != null) {
+        dismissButton = if (app.signed && signed?.checks == true) {
             {
                 TextButton(
                     onClick = {
