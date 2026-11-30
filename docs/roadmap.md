@@ -24,10 +24,9 @@ in no particular order within each group.
   phone by scanning a code, and updated by running the same command
   again. Signed apps with the computer as their source, over iroh,
   behind an install secret; with `--upstream`, its default backend too
-  ([design.md](design.md#sharing-from-your-own-machine-planned)). The
-  computer's side is built (without `--upstream`), and so is the phones'
-  (adding, update checks on every page load, a changed secret); the app
-  screens don't name shared apps yet.
+  ([design.md](design.md#sharing-from-your-own-machine)). The
+  computer's side and the phones' are built; `--upstream` is next, after
+  the default backend.
 - **A default backend for signed apps**: one server at the app's own
   origin, for data only, chosen by the user and switched from app info,
   so a signed app with one server needs no Kith API; links that carry

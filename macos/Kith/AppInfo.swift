@@ -24,9 +24,15 @@ struct AppInfoView: View {
                         row("Version") {
                             Text(update.ready.map { "\(update.version), \($0) ready: reload the app to use it" } ?? "\(update.version)")
                         }
-                        row("Updates from") { Text(update.source ?? "Its file: open a newer one to update") }
+                        row("Updates from") {
+                            Text(update.shared ? "A computer sharing it" : update.source ?? "Its file: open a newer one to update")
+                        }
                         if let at = update.lastCheckMs, let found = update.lastCheck {
                             row("Last check") { Text("\(ago(at, now: timeline.date)): \(found)") }
+                        }
+                        // The computer is mostly off: when it last answered says more than one check.
+                        if update.shared {
+                            row("Last reached") { Text(update.lastOkMs.map { ago($0, now: timeline.date) } ?? "Never") }
                         }
                     } else {
                         row("Connection") { Text(app.stateText) }
@@ -54,7 +60,7 @@ struct AppInfoView: View {
             HStack {
                 Button("Remove…", role: .destructive, action: remove)
                 Spacer()
-                if app.update?.source != nil {
+                if app.update?.checks == true {
                     if list.checking.contains(app.host) { ProgressView().controlSize(.small) }
                     Button("Check for Updates") { list.checkUpdates(app) }
                         .disabled(list.checking.contains(app.host))

@@ -96,14 +96,24 @@ struct UpdateEntry: Codable, Equatable {
     var version: UInt64
     /// A newer version, ready for the next page load.
     var ready: UInt64?
-    /// Where updates come from (a host); nil for an app from a file.
+    /// Where updates come from (a host); nil for an app from a file, and
+    /// for one shared from a computer (`shared`).
     var source: String?
+    /// Updates come from the computer sharing the app (`kith share`),
+    /// when it is on: no answer is normal there.
+    var shared: Bool
+    /// When a check last worked, or the app was installed (ms since the
+    /// epoch): for a shared app, when the computer last answered.
+    var lastOkMs: Int64?
     /// From when updates count as failing (ms since the epoch).
     var failingFromMs: Int64?
     /// The last check: when (ms since the epoch), and what it found, in
     /// words ("up to date", "version 3 downloaded", why it failed).
     var lastCheckMs: Int64?
     var lastCheck: String?
+
+    /// Whether there is somewhere to check for updates.
+    var checks: Bool { source != nil || shared }
 }
 
 struct BackendEntry: Codable, Equatable {
@@ -140,6 +150,9 @@ struct AddPrompt: Codable, Equatable {
     var probe: Bool
     /// Where a signed app's files come from (a host).
     var sourceHost: String?
+    /// A signed app shared from a computer (`kith share`): its files come
+    /// from there.
+    var shared: Bool
     /// The app is on the list already.
     var saved: Bool
     /// The saved signed app is to get its updates from `sourceHost` from

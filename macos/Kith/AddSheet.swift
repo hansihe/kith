@@ -109,6 +109,15 @@ private struct ConfirmView: View {
     }
 
     private var explanation: String {
+        if plan.shared {
+            if plan.newSource {
+                return "Updates this app from the computer sharing it, which becomes where it gets updates. A newer "
+                    + "version is used from the app's next page load."
+            }
+            return "A signed app, shared from a computer. Its files come from that computer and are checked against "
+                + "the publisher's signature, then kept on this Mac. It gets updates when the computer shares a "
+                + "newer version."
+        }
         if plan.newSource, let source = plan.sourceHost {
             return "Gets this app from \(source) from now on, if it has the app signed by the same key, in this "
                 + "version or newer. A newer version there is used from the app's next page load."

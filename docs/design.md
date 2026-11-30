@@ -34,7 +34,7 @@ An app has one origin, `https://<app id>.alt`, and a source for its pages:
 | an iroh server | the server's endpoint id | the server, through the tunnel |
 | signed, https | the publisher's key | files a signed manifest lists, fetched over https and verified ([Signed apps](#signed-apps)) |
 | signed, a file | the publisher's key | the same, from a `.kith` bundle opened on the phone |
-| signed, shared | the publisher's key | the same, fetched over iroh from `kith share` on your computer ([Sharing from your own machine](#sharing-from-your-own-machine-planned)) |
+| signed, shared | the publisher's key | the same, fetched over iroh from `kith share` on your computer ([Sharing from your own machine](#sharing-from-your-own-machine)) |
 
 Its pages can also talk to **backends**: iroh servers the user added to
 that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
@@ -380,7 +380,7 @@ kith://add?app=<id>&share=<install secret>              pages shared from a comp
 ```
 
 - **Pages**: `src=`, `share=` ([Sharing from your own
-  machine](#sharing-from-your-own-machine-planned)), or none for an app
+  machine](#sharing-from-your-own-machine)), or none for an app
   from a file. An iroh app's link (`ticket=`) stays as it is: its server
   is its pages and its default backend at once.
 - **The default backend** (`backend=`, an endpoint ticket, with an invite
@@ -412,7 +412,7 @@ kith://add?app=<id>&share=<install secret>              pages shared from a comp
   newer file of the app, opened later, updates it.
 - **A computer, over iroh**: `kith share` serves the directory
   to phones with the install secret
-  ([Sharing from your own machine](#sharing-from-your-own-machine-planned)).
+  ([Sharing from your own machine](#sharing-from-your-own-machine)).
 
 Which source a phone uses:
 
@@ -558,12 +558,10 @@ Each check tells the source's host the phone's IP address, at most once a
 day per app from the background job, plus page loads. Publishers should
 know their host sees this; users see the host in app info.
 
-## Sharing from your own machine (planned)
+## Sharing from your own machine
 
-Both sides are built (`kith share`, and phones adding and updating from
-it), except `--upstream`; the app screens don't name shared apps yet (see
-the [roadmap](roadmap.md)). For an app you just want on
-your phone: build it, run one command, scan the code. To update it, run
+Built, except `--upstream` (see the [roadmap](roadmap.md)). For an app
+you just want on your phone: build it, run one command, scan the code. To update it, run
 the same command again. With `--upstream`, the same command also serves
 its [default backend](#the-default-backend-planned)
 ([With a backend](#with-a-backend)).
@@ -1020,8 +1018,9 @@ looks for them.
 - **The list** says "Update ready" for an app with a staged version, and
   "Updates failing" when a check failed for any reason but no answer or a
   release still uploading, or when no check has worked for three days.
-- **App info** shows the source ("A file" for none), the version and one
-  waiting, the last check and what it found, a failure's details and a
+- **App info** shows the source ("A file" for none, "Shared from a
+  computer" and when it was last reached for a shared app), the version
+  and one waiting, the last check and what it found, a failure's details and a
   source's warning, with Check for updates, Update from a link (a link or
   the https address) and From a file. The saved link follows a new source,
   for installing again.
@@ -1319,7 +1318,7 @@ The SDK an app embeds (see [its README](../crates/kith-server/README.md)).
 | Allowed phones | server | id, label, added, last seen |
 | Invites | server | token hash (not the token), label, expiry, uses left; redeeming is one atomic check-and-consume; deleted a week after they expire or are used up |
 | Publisher key | publisher | **The key is the app**, as a server's is. Anyone with it can ship code to every phone that has the app. |
-| Install secret (planned) | publisher, phone | `kith share`'s: in `kith.toml`, and with the app's source on the phone ([Two secrets](#two-secrets)) |
+| Install secret | publisher, phone | `kith share`'s: in `kith.toml`, and with the app's source on the phone ([Two secrets](#two-secrets)) |
 | Phone master secret | phone | encrypted with an Android Keystore key, not backed up; per-server identities are derived from it |
 | App list, manifests, icons, direct addresses, last seen | phone | app-private storage, not backed up |
 | Signed apps' files | phone | `no_backup/signed/<key>/`: `files/` by hash, `current.manifest`, `staged.manifest`, and `source.json` (the remembered source, validators, the last check); not backed up |
