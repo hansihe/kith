@@ -126,6 +126,7 @@ final class AppProcess: NSObject, NSApplicationDelegate, WKScriptMessageHandlerW
         state = config.state
         ca = SecCertificateCreateWithData(nil, config.ca as CFData)
 
+        Self.makeNetworkContext()
         let store = WKWebsiteDataStore.default()
         var proxy = ProxyConfiguration(
             socksv5Proxy: .hostPort(host: "127.0.0.1", port: .init(rawValue: config.port)!))
@@ -155,6 +156,21 @@ final class AppProcess: NSObject, NSApplicationDelegate, WKScriptMessageHandlerW
         NSApp.activate()
         first.load(pending ?? URL(string: config.startUrl) ?? URL(string: "https://\(host)/")!)
         pending = nil
+    }
+
+    /// Network.framework's implicit context, made now. The proxy
+    /// configuration makes Network watch the system's network settings
+    /// (`com.apple.system.networkd.settings`) but makes no context, and this
+    /// process does no networking of its own (WebKit's is in its own
+    /// process). The first settings change (a VPN going up) then makes the
+    /// context in the watch's handler, which holds the settings lock, and
+    /// the context reads a setting: "Trying to recursively lock an
+    /// os_unfair_lock", and the app dies (macOS 26.7). A path monitor makes
+    /// the context, outside the lock.
+    private static func makeNetworkContext() {
+        let monitor = NWPathMonitor()
+        monitor.start(queue: .main)
+        monitor.cancel()
     }
 
     /// The agent, calling `failed` on the main queue if a call can't be
