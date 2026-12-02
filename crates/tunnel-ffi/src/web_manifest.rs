@@ -419,6 +419,8 @@ fn display_list(raw: Option<&Value>) -> Vec<Display> {
 struct IconCandidate {
     src: String,
     size: Option<u32>,
+    /// SVG: as good at any size.
+    scalable: bool,
     purposes: Vec<String>,
 }
 
@@ -463,11 +465,11 @@ fn icon_candidates(raw: Option<&Value>, base: Option<&Url>, host: &str) -> Vec<I
             let svg_type = str_of(entry, "type")
                 .is_some_and(|t| t.trim().eq_ignore_ascii_case("image/svg+xml"));
             let path = src.split('?').next().unwrap_or_default();
-            if svg_type || path.to_ascii_lowercase().ends_with(".svg") {
-                return None;
-            }
-            // "any" in sizes means scalable (SVG): no pixel size to rank by.
-            let size = tokens(entry.get("sizes"))
+            let sizes = tokens(entry.get("sizes"));
+            let scalable = svg_type
+                || path.to_ascii_lowercase().ends_with(".svg")
+                || sizes.iter().any(|t| t == "any");
+            let size = sizes
                 .iter()
                 .filter_map(|t| icon_size(t))
                 .max()
@@ -479,6 +481,7 @@ fn icon_candidates(raw: Option<&Value>, base: Option<&Url>, host: &str) -> Vec<I
             Some(IconCandidate {
                 src,
                 size,
+                scalable,
                 purposes,
             })
         })
@@ -486,14 +489,15 @@ fn icon_candidates(raw: Option<&Value>, base: Option<&Url>, host: &str) -> Vec<I
 }
 
 /// Among icons with `kind`'s purpose: the smallest declared size of at
-/// least [`PREFERRED_ICON_SIZE`], else the largest; icons without a
-/// declared size come last.
+/// least [`PREFERRED_ICON_SIZE`], else the largest; a scalable icon (SVG)
+/// counts as larger than any, and icons without a declared size come last.
 fn choose_icon(icons: &[IconCandidate], kind: IconKind) -> Option<ManifestIcon> {
     let matching: Vec<_> = icons
         .iter()
         .filter(|i| i.purposes.iter().any(|p| p == kind.purpose()))
         .collect();
-    let sized = || matching.iter().filter_map(|i| Some((i.size?, *i)));
+    let rank = |i: &IconCandidate| if i.scalable { Some(u32::MAX) } else { i.size };
+    let sized = || matching.iter().filter_map(|i| Some((rank(i)?, *i)));
     let pick = sized()
         .filter(|(s, _)| *s >= PREFERRED_ICON_SIZE)
         .min_by_key(|(s, _)| *s)
@@ -739,6 +743,21 @@ mod tests {
         let small = json!({"icons": [{"src": "a.png", "sizes": "48x48"}, {"src": "b.png", "sizes": "96x96"}]});
         let icon = AppManifest::from_raw(&small, &base(), HOST).icon.unwrap();
         assert_eq!(icon.src, format!("https://{HOST}/app/b.png"));
+
+        // An SVG beats rasters too small, whatever size it declares.
+        for svg in [
+            json!({"src": "logo.svg"}),
+            json!({"src": "logo", "type": "image/svg+xml", "sizes": "48x48"}),
+            json!({"src": "logo", "sizes": "any"}),
+        ] {
+            let json = json!({"icons": [{"src": "a.png", "sizes": "96x96"}, svg]});
+            let icon = AppManifest::from_raw(&json, &base(), HOST).icon.unwrap();
+            assert!(
+                icon.src.starts_with(&format!("https://{HOST}/app/logo")),
+                "{}",
+                icon.src
+            );
+        }
         let unsized_ = json!({"icons": [{"src": "a.png"}, {"src": "b.png"}]});
         let icon = AppManifest::from_raw(&unsized_, &base(), HOST)
             .icon

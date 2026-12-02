@@ -935,7 +935,12 @@ signed app is saved.
 Names: the name the user typed when adding (if they changed the default),
 else the manifest's `name`, else `short_name`, else "App" plus a
 fingerprint of the app's id. Without a manifest icon, the app gets a
-generated monogram.
+generated one, the same in every shell (tunnel-ffi's `monogram.rs` decides
+it; each shell draws it in its own shape): the label's first letter,
+uppercased, or its leading emoji, on the manifest's `theme_color` (unless
+that's almost white or black), else on one of 13 colours picked by the
+app's id, so it doesn't change when the app is renamed. The letter is
+white or near-black, whichever reads better.
 
 Removing an app deletes its entry and icons, clears the site's data
 (`StorageController.clearDataFromHost`), disables its pinned shortcuts (Android can't remove them) and drops
@@ -1050,6 +1055,9 @@ the manifest Gecko reports for a page (`onWebAppManifest`) changes. Our
 fetch sends no cookies; if it finds no manifest, Gecko's processed one is
 kept instead (it lacks `display_override`). Icons are decoded in Rust
 (PNG, JPEG, WebP, GIF, ICO), scaled to at most 256 px and stored as PNG.
+SVG icons are rendered to 256 px with resvg, without text (there are no
+fonts) or files outside the SVG (an `<image>` only loads from a data URL);
+one that draws nothing is ignored.
 What Kith uses and how it validates it is in
 [web-apps.md](web-apps.md#manifests).
 
@@ -1057,7 +1065,7 @@ What Kith uses and how it validates it is in
 
 - **Pinned shortcuts** (Add to home screen) open the app's window directly.
   Their icons are adaptive: the maskable icon, else the "any" icon on
-  `background_color`, else the monogram.
+  `background_color`, else the generated icon.
 - **Recent apps** are dynamic shortcuts, shown on long-press of Kith's icon.
 - Label or icon changes update both. A removed app's pinned shortcut is
   disabled ("Removed from Kith"); a stale launch shows "This app was
@@ -1175,7 +1183,7 @@ named after the app's label (made unique), with bundle id
   to `KithWindow.framework`, and an App Transport Security exception for
   `.alt` (see below).
 - **The icon**: the manifest's, on the macOS icon grid, or the app's
-  initial on a colour of its own.
+  generated icon (see [App list](#app-list)).
 - **The executable is `KithStub`**, 34 KB of C that loads
   `KithWindow.framework` from Kith.app and runs it, as Chrome's app shims
   load Chrome. The process keeps the bundle's identity (macOS takes it from

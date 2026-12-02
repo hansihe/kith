@@ -208,7 +208,8 @@ object Kith {
         // Shortcuts follow the label and icons.
         for (app in next) {
             val old = before.find { it.host == app.host } ?: continue
-            if (old.label != app.label || old.shortLabel != app.shortLabel || icons(old) != icons(app)) {
+            val iconChanged = icons(old) != icons(app) || old.generatedIcon != app.generatedIcon
+            if (old.label != app.label || old.shortLabel != app.shortLabel || iconChanged) {
                 background("SHORTCUT_FAILED ${app.host}") { withContext(Dispatchers.IO) { Shortcuts.update(context, app) } }
             }
         }

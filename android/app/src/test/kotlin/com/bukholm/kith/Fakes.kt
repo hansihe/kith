@@ -5,6 +5,7 @@ import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import uniffi.tunnel_ffi.AddOutcome
 import uniffi.tunnel_ffi.AddPlan
+import uniffi.tunnel_ffi.GeneratedIcon
 import uniffi.tunnel_ffi.LinkInfo
 import uniffi.tunnel_ffi.PlannedAdd
 import uniffi.tunnel_ffi.ProbeResult
@@ -44,6 +45,11 @@ object Sample {
             endpointId = endpointId, fingerprint = fingerprint(endpointId), signed = signed,
             local = signed && "&src=" !in link, label = name, shortLabel = name, display = Display.BROWSER,
             barShown = true, startUrl = "https://$host/",
+            generatedIcon = GeneratedIcon(
+                text = name.take(1).uppercase(),
+                background = PALETTE[Math.floorMod(endpointId.hashCode(), PALETTE.size)],
+                foreground = 0xFFFFFFFFu,
+            ),
         )
     }
 
@@ -57,6 +63,9 @@ object Sample {
             probe = !info.hasInvite && !info.signed, name = saved?.label ?: info.defaultName,
         ),
     )
+
+    /** Some of the tunnel's generated icon colours. */
+    private val PALETTE = listOf(0xFF3F51B5u, 0xFF00796Bu, 0xFFC2185Bu)
 
     /** The tunnel's (tests don't load it). */
     fun fingerprint(endpointId: String) = endpointId.take(8).chunked(4).joinToString("-")

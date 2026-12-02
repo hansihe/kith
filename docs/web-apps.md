@@ -164,7 +164,7 @@ load, and on the app's first page load after Kith starts.
 | `short_name` | Shortcut labels; the name if `name` is missing. At most 30 characters. |
 | `icons` | List, shortcuts and Recents. See below. |
 | `display`, `display_override` | The window's chrome: `fullscreen` (system bars hidden), `standalone` (no chrome), `minimal-ui` and `browser` (a bar with back, forward, reload, title and menu). The first supported entry of `display_override` wins, then `display`, then `browser`. Other modes are ignored. The user can override the bar per app. |
-| `theme_color` | Status bar area, the bar, the Recents card. |
+| `theme_color` | Status bar area, the bar, the Recents card, and the generated icon's colour when there's no icon. |
 | `background_color` | Behind the connecting and offline screens, the navigation bar area, and behind an "any" icon on a shortcut. |
 | `start_url` | Where the window opens (else `/`). |
 | `orientation` | The window's orientation (the spec's values). |
@@ -179,10 +179,15 @@ Rules, since the manifest comes from the server:
   (`https://<id>.alt`, port 443), or they are ignored.
 - Colours must be hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`); alpha is
   dropped, and fully transparent counts as absent.
-- Icons: SVG is skipped, so provide PNG (or WebP). For each purpose (`any`
-  and `maskable`), Kith takes the smallest declared size of at least 192 px,
-  else the largest. At most 1 MB and 4096 px per side; stored scaled to
-  256 px. Provide a `maskable` icon for good-looking launcher shortcuts.
+- Icons: PNG, WebP, JPEG, GIF, ICO or SVG. For each purpose (`any` and
+  `maskable`), Kith takes the smallest declared size of at least 192 px,
+  else the largest; an SVG (or `"sizes": "any"`) counts as larger than any.
+  At most 1 MB and 4096 px per side; stored scaled to 256 px. An SVG's text
+  isn't drawn (convert it to paths), nor images it links to (embed them as
+  data URLs). Provide a `maskable` icon for good-looking launcher
+  shortcuts.
+- Without an icon, Kith makes one: your name's first letter (or leading
+  emoji) on your `theme_color`, else on a colour of its own.
 - **Change an icon's URL when you change the icon.** Kith keeps the
   downloaded file as long as the URL stays the same.
 - Kith's own fetch sends no cookies, follows at most three redirects on your
