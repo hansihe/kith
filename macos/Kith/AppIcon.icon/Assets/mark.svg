@@ -1,7 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="18 18 72 72">
-  <path d="M41.3,35.6 L41.3,72.4" fill="none" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="round"/>
-  <path d="M41.3,60.618 L56.272,43.605" fill="none" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="butt"/>
-  <path d="M49.3,51.6 L57.064,63.801" fill="none" stroke="#FFFFFF" stroke-width="6.4" stroke-linecap="butt"/>
-  <path d="M54.1,38.8 a6.4,6.4 0 1,0 12.8,0 a6.4,6.4 0 1,0 -12.8,0" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="butt"/>
-  <path d="M54.1,69.2 a6.4,6.4 0 1,0 12.8,0 a6.4,6.4 0 1,0 -12.8,0" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="butt"/>
+  <!-- Fills, not strokes: the icon compiler clips a shape to its path, without the stroke's width. -->
+  <g fill="#FFFFFF">
+    <path d="M38.1,35.6 a3.2,3.2 0 0,1 6.4,0 L44.5,72.4 a3.2,3.2 0 0,1 -6.4,0 Z"/>
+    <path d="M43.702,62.732 L58.674,45.719 L53.87,41.491 L38.898,58.504 Z"/>
+    <path d="M46.6,53.318 L54.364,65.519 L59.764,62.083 L52,49.882 Z"/>
+    <path fill-rule="evenodd" d="M51.1,38.8 a9.4,9.4 0 1,1 18.8,0 a9.4,9.4 0 1,1 -18.8,0 Z M57.1,38.8 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0 Z"/>
+    <path fill-rule="evenodd" d="M51.1,69.2 a9.4,9.4 0 1,1 18.8,0 a9.4,9.4 0 1,1 -18.8,0 Z M57.1,69.2 a3.4,3.4 0 1,0 6.8,0 a3.4,3.4 0 1,0 -6.8,0 Z"/>
+  </g>
 </svg>
