@@ -1,7 +1,9 @@
 //! App icons on disk: a manifest's icon, decoded with bounds, scaled down
 //! to at most [`MAX_STORED`] px and stored as PNG under
-//! `<storage>/icons/<host>/`. Re-encoding drops anything but the pixels,
-//! and the decoders are memory-safe Rust: the image comes from the server.
+//! `<storage>/icons/<host>/`. SVGs are rendered to fit [`MAX_STORED`] px
+//! (resvg, without text or external files). Re-encoding drops anything
+//! but the pixels, and the decoders are memory-safe Rust: the image comes
+//! from the server.
 //!
 //! Blocking: call from a blocking thread.
 
@@ -10,7 +12,8 @@ use std::io::{self, Cursor, Write};
 use std::path::Path;
 
 use image::imageops::FilterType;
-use image::{ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageFormat, ImageReader, Limits, RgbaImage};
+use resvg::{tiny_skia, usvg};
 use sha2::{Digest, Sha256};
 
 use crate::web_manifest::IconKind;
@@ -43,7 +46,8 @@ pub fn file_name(kind: IconKind, src: &str) -> String {
 
 /// Decodes `bytes`, scales and stores them in `dir` as `kind`'s icon for
 /// `src`. Returns the file name, or `None` if they aren't an image we
-/// take (PNG, JPEG, WebP, GIF or ICO, at most [`MAX_SOURCE`] px a side).
+/// take (PNG, JPEG, WebP, GIF or ICO, at most [`MAX_SOURCE`] px a side,
+/// or an SVG that draws something).
 pub fn store(dir: &Path, kind: IconKind, src: &str, bytes: &[u8]) -> io::Result<Option<String>> {
     let Some(png) = to_png(bytes) else {
         return Ok(None);
@@ -63,6 +67,9 @@ fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+    if reader.format().is_none() {
+        return encode(render_svg(bytes)?.into());
+    }
     if !matches!(
         reader.format(),
         Some(
@@ -89,12 +96,52 @@ fn to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     } else {
         image
     };
+    encode(image)
+}
+
+fn encode(image: DynamicImage) -> Option<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     image
         .into_rgba8()
         .write_to(&mut out, ImageFormat::Png)
         .ok()?;
     Some(out.into_inner())
+}
+
+/// An SVG in `bytes`, rendered so its longer side is [`MAX_STORED`] px.
+/// `None` if it doesn't parse or draws nothing (its text, say: there are
+/// no fonts). `<image>`s only load from data URLs, never from files.
+fn render_svg(bytes: &[u8]) -> Option<RgbaImage> {
+    let options = usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
+    if !tree.root().has_children() {
+        return None;
+    }
+    let size = tree.size();
+    let scale = MAX_STORED as f32 / size.width().max(size.height());
+    let width = ((size.width() * scale).round() as u32).clamp(1, MAX_STORED);
+    let height = ((size.height() * scale).round() as u32).clamp(1, MAX_STORED);
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    RgbaImage::from_raw(width, height, pixels)
 }
 
 /// Deletes the files in `dir` that aren't in `keep`.
@@ -179,6 +226,37 @@ mod tests {
             .map(|e| e.file_name())
             .collect();
         assert_eq!(left, vec![std::ffi::OsString::from(&name)]);
+    }
+
+    #[test]
+    fn renders_svgs() {
+        let dir = tempfile::tempdir().unwrap();
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12">
+            <rect width="12" height="12" fill="#1b5e20"/></svg>"##;
+        let name = store(dir.path(), IconKind::Any, "s", svg).unwrap().unwrap();
+        let stored = image::open(dir.path().join(&name)).unwrap().into_rgba8();
+        assert_eq!(stored.dimensions(), (MAX_STORED, MAX_STORED / 2));
+        assert_eq!(stored.get_pixel(10, 10).0, [0x1b, 0x5e, 0x20, 0xff]);
+        assert_eq!(stored.get_pixel(MAX_STORED - 10, 10).0[3], 0);
+
+        // Nothing drawn (text has no fonts), not an SVG, or a file
+        // reference: not taken.
+        let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>A</text></svg>"#;
+        assert_eq!(store(dir.path(), IconKind::Any, "t", text).unwrap(), None);
+        assert_eq!(
+            store(dir.path(), IconKind::Any, "t", b"<html/>").unwrap(),
+            None
+        );
+        let png = dir.path().join("secret.png");
+        fs::write(&png, encoded(4, 4, ImageFormat::Png)).unwrap();
+        let file = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><image href="{}" width="4" height="4"/></svg>"#,
+            png.display()
+        );
+        assert_eq!(
+            store(dir.path(), IconKind::Any, "f", file.as_bytes()).unwrap(),
+            None
+        );
     }
 
     #[test]

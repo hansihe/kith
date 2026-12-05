@@ -109,7 +109,7 @@ object Shortcuts {
                 any.recycle()
             }
             else -> return IconCompat.createWithAdaptiveBitmap(
-                AppIcons.generated(app.label, app.endpointId, size, adaptive = true),
+                AppIcons.generated(app, size, adaptive = true),
             )
         }
         return IconCompat.createWithAdaptiveBitmap(canvasBitmap)

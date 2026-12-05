@@ -52,6 +52,7 @@ use tracing::{error, info, warn};
 use tunnel_core::kith_proto::AppLink;
 use tunnel_core::{AppRouter, ConnectionState as CoreState, IrohConnector, TargetId, id_from_host};
 
+use crate::monogram::{GeneratedIcon, generated_icon};
 use crate::web_manifest::{AppManifest, Display, IconKind, origin_of};
 use crate::{
     BundleResult, LinkInfo, Registry, TunnelError, epoch_ms, fetch, icons, inspect_bundle,
@@ -134,6 +135,8 @@ pub struct SavedApp {
     /// The downloaded maskable icon, if there is one.
     #[uniffi(default)]
     pub maskable_path: Option<String>,
+    /// The icon to show without a downloaded one.
+    pub generated_icon: GeneratedIcon,
 }
 
 /// A server an app's pages use besides the app's own: reached at
@@ -250,6 +253,7 @@ impl Entry {
         let short_name = manifest.and_then(|m| m.short_name.as_ref());
         let display = manifest.map_or(Display::Browser, AppManifest::effective_display);
         let signed = self.link.starts_with("kith://add?app=");
+        let label = names(name, short_name);
         SavedApp {
             host: self.host.clone(),
             link: self.link.clone(),
@@ -265,7 +269,12 @@ impl Entry {
             fingerprint: fingerprint(self.endpoint_id().to_owned()),
             signed,
             local: signed && !self.link.contains("&src="),
-            label: names(name, short_name),
+            generated_icon: generated_icon(
+                &label,
+                self.endpoint_id(),
+                manifest.and_then(|m| m.theme_color),
+            ),
+            label,
             short_label: names(short_name, name),
             display,
             bar_shown: self.show_bar.unwrap_or(display.has_bar()),

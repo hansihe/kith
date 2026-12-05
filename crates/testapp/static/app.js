@@ -10,10 +10,16 @@ const OTHER_HOST = params.get("other") ?? "otherapp.alt";
 // Check 13: the other app's server as a backend of this app,
 // <other id>.<this id>.alt (absent: check 13 is skipped).
 const BACKEND_HOST = params.get("backend");
+// Check 15: the label both servers expose this app as, so this app's
+// server exposes <label>-<this host> and the other's <label>-<other host>
+// (absent: check 15 is skipped).
+const EXPOSED_LABEL = params.get("exposed");
 const CHECK_TIMEOUT_MS = 15000;
 // In a Kith window, which has window.kith: Android's (GeckoView) or the
 // Mac's (WebKit). The desktop runs are Firefox, without.
 const IN_KITH = /Android/.test(navigator.userAgent) || !/Firefox\//.test(navigator.userAgent);
+// Gecko (Android, desktop Firefox) rather than WebKit (the Mac).
+const IN_GECKO = /Firefox\//.test(navigator.userAgent);
 
 const sandbox = document.getElementById("sandbox");
 
@@ -362,6 +368,65 @@ const checks = {
     return backend.id === BACKEND_HOST.split(".")[0] && c.state === "connected" && Object.isFrozen(backends)
       ? ok(shown)
       : fail(shown);
+  },
+
+  // 15. What this app's server exposes (docs/design.md, "Exposed hosts"):
+  // another site, shown in this page's frame. None of its requests reach
+  // this app, also from the frames it makes and its workers; its requests
+  // to itself work.
+  "15a exposed host: framed, never reaching the app": async () => {
+    if (!EXPOSED_LABEL) return ok("skipped (nothing exposed)");
+    const exposed = `${EXPOSED_LABEL}-${location.host}`;
+    const id = randomToken();
+    const own = randomToken();
+    const report = await new Promise((resolve) => {
+      const done = (value) => {
+        removeEventListener("message", onMessage);
+        resolve(value);
+      };
+      const onMessage = (e) => {
+        if (e.origin === `https://${exposed}` && e.data?.type === "exposed") done(e.data);
+      };
+      addEventListener("message", onMessage);
+      setTimeout(() => done(null), 8000);
+      const frame = document.createElement("iframe");
+      frame.src = `https://${exposed}/exposed?app=${location.host}&id=${id}&own=${own}`;
+      sandbox.append(frame);
+    });
+    if (!report) return fail("it didn't load in a frame");
+    if (report.kith) return fail("window.kith is defined in it");
+    let arrived = new Set();
+    const deadline = Date.now() + 5000;
+    do {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      arrived = new Set((await hits(own)).filter((h) => h.host === exposed).map((h) => h.v));
+    } while (report.own.some((v) => !arrived.has(v)) && Date.now() < deadline);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const reached = await hits(id);
+    const missing = report.own.filter((v) => !arrived.has(v));
+    // WebKit's rule list can't see frames the exposed page makes without a
+    // host of their own (docs/design.md, "Framing"): their requests arrive,
+    // as cross-site ones, which the server's cross_site_guard refuses (this
+    // test app has none, to see what the shell lets through). Gecko lets
+    // nothing through.
+    const guarded = IN_GECKO ? [] : reached.filter((h) => h.site === "cross-site");
+    const leaked = reached.filter((h) => !guarded.includes(h));
+    if (leaked.length) return fail(`reached the app: ${leaked.map((h) => `${h.v} (${h.site || "no Sec-Fetch-Site"})`).join(", ")}`);
+    if (missing.length) return fail(`its own requests missing: ${missing.join(", ")}`);
+    const server = guarded.length ? `, ${guarded.length} left to the server (${guarded.map((h) => h.v).join(", ")})` : "";
+    return ok(`${report.sent.length - guarded.length} of ${report.sent.length} ways to the app refused${server};`
+      + ` ${report.own.length} to itself arrived; storage access: ${report.storageAccess}`);
+  },
+
+  "15b another app's exposed host: refused": async () => {
+    if (!EXPOSED_LABEL) return ok("skipped (nothing exposed)");
+    const id = randomToken();
+    const sent = attempt(`${EXPOSED_LABEL}-${OTHER_HOST}`, id);
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    const arrived = (await hits(id)).map((h) => h.v);
+    return arrived.length === 0
+      ? ok(`${sent.length} ways, none arrived`)
+      : fail(`got through: ${arrived.join(", ")}`);
   },
 };
 

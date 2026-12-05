@@ -1166,6 +1166,16 @@
      ]
     },
     {
+     "name": "arrayref",
+     "version": "0.3.9",
+     "license": "BSD-2-Clause",
+     "url": "https://github.com/droundy/arrayref",
+     "source": "https://crates.io/crates/arrayref/0.3.9",
+     "texts": [
+      "BSD-2-Clause-arrayref"
+     ]
+    },
+    {
      "name": "arrayvec",
      "version": "0.7.8",
      "license": "MIT OR Apache-2.0",
@@ -1578,6 +1588,16 @@
      ]
     },
     {
+     "name": "data-url",
+     "version": "0.3.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/servo/rust-url",
+     "source": "https://crates.io/crates/data-url/0.3.2",
+     "texts": [
+      "MIT-data-url"
+     ]
+    },
+    {
      "name": "der",
      "version": "0.8.2",
      "license": "Apache-2.0 OR MIT",
@@ -1705,6 +1725,16 @@
      "source": "https://crates.io/crates/flate2/1.1.11",
      "texts": [
       "MIT-flate2"
+     ]
+    },
+    {
+     "name": "float-cmp",
+     "version": "0.9.0",
+     "license": "MIT",
+     "url": "https://github.com/mikedilger/float-cmp",
+     "source": "https://crates.io/crates/float-cmp/0.9.0",
+     "texts": [
+      "MIT-float-cmp"
      ]
     },
     {
@@ -2125,7 +2155,7 @@
      "url": "https://github.com/servo/rust-url/",
      "source": "https://crates.io/crates/idna/1.1.0",
      "texts": [
-      "MIT-idna"
+      "MIT-data-url"
      ]
     },
     {
@@ -2166,6 +2196,16 @@
      "source": "https://crates.io/crates/image-webp/0.2.4",
      "texts": [
       "MIT-fdeflate"
+     ]
+    },
+    {
+     "name": "imagesize",
+     "version": "0.15.0",
+     "license": "MIT",
+     "url": "https://github.com/Roughsketch/imagesize",
+     "source": "https://crates.io/crates/imagesize/0.15.0",
+     "texts": [
+      "MIT-imagesize"
      ]
     },
     {
@@ -2308,6 +2348,16 @@
      "source": "https://crates.io/crates/jni-sys/0.4.1",
      "texts": [
       "MIT-jni-sys"
+     ]
+    },
+    {
+     "name": "kurbo",
+     "version": "0.13.1",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/linebender/kurbo",
+     "source": "https://crates.io/crates/kurbo/0.13.1",
+     "texts": [
+      "MIT-kurbo"
      ]
     },
     {
@@ -2749,7 +2799,17 @@
      "url": "https://github.com/servo/rust-url/",
      "source": "https://crates.io/crates/percent-encoding/2.3.2",
      "texts": [
-      "MIT-idna"
+      "MIT-data-url"
+     ]
+    },
+    {
+     "name": "pico-args",
+     "version": "0.5.0",
+     "license": "MIT",
+     "url": "https://github.com/RazrFalcon/pico-args",
+     "source": "https://crates.io/crates/pico-args/0.5.0",
+     "texts": [
+      "MIT-pico-args"
      ]
     },
     {
@@ -2790,6 +2850,16 @@
      "source": "https://crates.io/crates/png/0.18.1",
      "texts": [
       "MIT-png"
+     ]
+    },
+    {
+     "name": "polycool",
+     "version": "0.4.0",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/linebender/kurbo",
+     "source": "https://crates.io/crates/polycool/0.4.0",
+     "texts": [
+      "MIT-kurbo"
      ]
     },
     {
@@ -2947,6 +3017,26 @@
      ]
     },
     {
+     "name": "resvg",
+     "version": "0.50.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/linebender/resvg",
+     "source": "https://crates.io/crates/resvg/0.50.0",
+     "texts": [
+      "MIT-resvg"
+     ]
+    },
+    {
+     "name": "rgb",
+     "version": "0.8.53",
+     "license": "MIT",
+     "url": "https://github.com/kornelski/rust-rgb",
+     "source": "https://crates.io/crates/rgb/0.8.53",
+     "texts": [
+      "MIT-rgb"
+     ]
+    },
+    {
      "name": "ring",
      "version": "0.17.14",
      "license": "Apache-2.0 AND ISC",
@@ -2960,6 +3050,16 @@
       "ring-src-polyfill-once_cell-LICENSE-APACHE",
       "ring-src-polyfill-once_cell-LICENSE-MIT",
       "ring-third_party-fiat-LICENSE"
+     ]
+    },
+    {
+     "name": "roxmltree",
+     "version": "0.21.2",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/RazrFalcon/roxmltree",
+     "source": "https://crates.io/crates/roxmltree/0.21.2",
+     "texts": [
+      "MIT-roxmltree"
      ]
     },
     {
@@ -3237,6 +3337,26 @@
      ]
     },
     {
+     "name": "simplecss",
+     "version": "0.2.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/linebender/simplecss",
+     "source": "https://crates.io/crates/simplecss/0.2.2",
+     "texts": [
+      "MIT-simplecss"
+     ]
+    },
+    {
+     "name": "siphasher",
+     "version": "1.0.4",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/jedisct1/rust-siphash",
+     "source": "https://crates.io/crates/siphasher/1.0.4",
+     "texts": [
+      "MIT-siphasher"
+     ]
+    },
+    {
      "name": "slab",
      "version": "0.4.12",
      "license": "MIT",
@@ -3327,6 +3447,16 @@
      ]
     },
     {
+     "name": "strict-num",
+     "version": "0.1.1",
+     "license": "MIT",
+     "url": "https://github.com/RazrFalcon/strict-num",
+     "source": "https://crates.io/crates/strict-num/0.1.1",
+     "texts": [
+      "MIT-strict-num"
+     ]
+    },
+    {
      "name": "strum",
      "version": "0.28.0",
      "license": "MIT",
@@ -3344,6 +3474,16 @@
      "source": "https://crates.io/crates/subtle/2.6.1",
      "texts": [
       "BSD-3-Clause-subtle"
+     ]
+    },
+    {
+     "name": "svgtypes",
+     "version": "0.16.2",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/linebender/svgtypes",
+     "source": "https://crates.io/crates/svgtypes/0.16.2",
+     "texts": [
+      "MIT-svgtypes"
      ]
     },
     {
@@ -3414,6 +3554,26 @@
      "source": "https://crates.io/crates/time-core/0.1.9",
      "texts": [
       "MIT-time"
+     ]
+    },
+    {
+     "name": "tiny-skia",
+     "version": "0.12.0",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/linebender/tiny-skia",
+     "source": "https://crates.io/crates/tiny-skia/0.12.0",
+     "texts": [
+      "BSD-3-Clause-tiny-skia"
+     ]
+    },
+    {
+     "name": "tiny-skia-path",
+     "version": "0.12.0",
+     "license": "BSD-3-Clause",
+     "url": "https://github.com/linebender/tiny-skia/tree/master/path",
+     "source": "https://crates.io/crates/tiny-skia-path/0.12.0",
+     "texts": [
+      "BSD-3-Clause-tiny-skia"
      ]
     },
     {
@@ -3598,6 +3758,17 @@
      ]
     },
     {
+     "name": "unicode-segmentation",
+     "version": "1.13.3",
+     "license": "MIT OR Apache-2.0",
+     "url": "https://github.com/unicode-rs/unicode-segmentation",
+     "source": "https://crates.io/crates/unicode-segmentation/1.13.3",
+     "texts": [
+      "MIT-gimli",
+      "unicode-segmentation-COPYRIGHT"
+     ]
+    },
+    {
      "name": "uniffi",
      "version": "0.32.2",
      "license": "MPL-2.0",
@@ -3665,7 +3836,17 @@
      "url": "https://github.com/servo/rust-url",
      "source": "https://crates.io/crates/url/2.5.8",
      "texts": [
-      "MIT-idna"
+      "MIT-data-url"
+     ]
+    },
+    {
+     "name": "usvg",
+     "version": "0.50.0",
+     "license": "Apache-2.0 OR MIT",
+     "url": "https://github.com/linebender/resvg",
+     "source": "https://crates.io/crates/usvg/0.50.0",
+     "texts": [
+      "MIT-resvg"
      ]
     },
     {
@@ -4083,10 +4264,12 @@
   "Apache-2.0": "Apache-2.0",
   "Apache-2.0-backon": "Apache-2.0",
   "Apache-2.0-moxcms": "Apache-2.0",
+  "BSD-2-Clause-arrayref": "BSD-2-Clause",
   "BSD-3-Clause": "BSD-3-Clause",
   "BSD-3-Clause-curve25519-dalek": "BSD-3-Clause",
   "BSD-3-Clause-ed25519-dalek": "BSD-3-Clause",
   "BSD-3-Clause-subtle": "BSD-3-Clause",
+  "BSD-3-Clause-tiny-skia": "BSD-3-Clause",
   "CDLA-Permissive-2.0-webpki-roots": "CDLA-Permissive-2.0",
   "ISC-ring": "ISC",
   "ISC-rustls-webpki": "ISC",
@@ -4125,6 +4308,7 @@
   "MIT-ctr": "MIT",
   "MIT-ctutils": "MIT",
   "MIT-data-encoding": "MIT",
+  "MIT-data-url": "MIT",
   "MIT-deranged": "MIT",
   "MIT-derive_more": "MIT",
   "MIT-diatomic-waker": "MIT",
@@ -4134,6 +4318,7 @@
   "MIT-errno": "MIT",
   "MIT-fdeflate": "MIT",
   "MIT-flate2": "MIT",
+  "MIT-float-cmp": "MIT",
   "MIT-fnv": "MIT",
   "MIT-form_urlencoded": "MIT",
   "MIT-futures": "MIT",
@@ -4156,15 +4341,16 @@
   "MIT-hyper-rustls": "MIT",
   "MIT-hyper-util": "MIT",
   "MIT-identity-hash": "MIT",
-  "MIT-idna": "MIT",
   "MIT-idna_adapter": "MIT",
   "MIT-igd-next": "MIT",
+  "MIT-imagesize": "MIT",
   "MIT-indexmap": "MIT",
   "MIT-inout": "MIT",
   "MIT-ipnet": "MIT",
   "MIT-iroh-metrics": "MIT",
   "MIT-jni": "MIT",
   "MIT-jni-sys": "MIT",
+  "MIT-kurbo": "MIT",
   "MIT-libc": "MIT",
   "MIT-libffi": "MIT",
   "MIT-lock_api": "MIT",
@@ -4185,6 +4371,7 @@
   "MIT-opaque-debug": "MIT",
   "MIT-papaya": "MIT",
   "MIT-pem-rfc7468": "MIT",
+  "MIT-pico-args": "MIT",
   "MIT-png": "MIT",
   "MIT-polyval": "MIT",
   "MIT-postcard": "MIT",
@@ -4194,6 +4381,9 @@
   "MIT-rand_core": "MIT",
   "MIT-rand_pcg": "MIT",
   "MIT-reqwest": "MIT",
+  "MIT-resvg": "MIT",
+  "MIT-rgb": "MIT",
+  "MIT-roxmltree": "MIT",
   "MIT-rustls-pki-types": "MIT",
   "MIT-rustls-platform-verifier": "MIT",
   "MIT-scopeguard": "MIT",
@@ -4204,13 +4394,17 @@
   "MIT-signal-hook-registry": "MIT",
   "MIT-simd-adler32": "MIT",
   "MIT-simple-dns": "MIT",
+  "MIT-simplecss": "MIT",
+  "MIT-siphasher": "MIT",
   "MIT-slab": "MIT",
   "MIT-smallvec": "MIT",
   "MIT-spin": "MIT",
   "MIT-spki": "MIT",
   "MIT-stable_deref_trait": "MIT",
   "MIT-static_assertions": "MIT",
+  "MIT-strict-num": "MIT",
   "MIT-strum": "MIT",
+  "MIT-svgtypes": "MIT",
   "MIT-tempfile": "MIT",
   "MIT-time": "MIT",
   "MIT-tinyvec": "MIT",
@@ -4272,6 +4466,7 @@
   "ring-src-polyfill-once_cell-LICENSE-MIT": "src/polyfill/once_cell/LICENSE-MIT",
   "ring-third_party-fiat-LICENSE": "third_party/fiat/LICENSE",
   "rustix-COPYRIGHT": "COPYRIGHT",
+  "unicode-segmentation-COPYRIGHT": "COPYRIGHT",
   "utf8_iter-COPYRIGHT": "COPYRIGHT"
  }
 }

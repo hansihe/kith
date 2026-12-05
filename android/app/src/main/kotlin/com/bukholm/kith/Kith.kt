@@ -208,7 +208,8 @@ object Kith {
         // Shortcuts follow the label and icons.
         for (app in next) {
             val old = before.find { it.host == app.host } ?: continue
-            if (old.label != app.label || old.shortLabel != app.shortLabel || icons(old) != icons(app)) {
+            val iconChanged = icons(old) != icons(app) || old.generatedIcon != app.generatedIcon
+            if (old.label != app.label || old.shortLabel != app.shortLabel || iconChanged) {
                 background("SHORTCUT_FAILED ${app.host}") { withContext(Dispatchers.IO) { Shortcuts.update(context, app) } }
             }
         }
@@ -451,7 +452,25 @@ object Kith {
             Log.e(TAG, "SHORTCUT_FAILED $host: $e")
         }
         for (origin in backends + host) clearOrigin(origin)
+        clearSite(host)
         Log.i(TAG, "APP_REMOVED host=$host")
+    }
+
+    /**
+     * Clears everything stored under the app's site ([host] is its base
+     * domain, .alt being a public suffix): also what third-party frames in
+     * its pages stored, partitioned under it, such as what its server
+     * exposes (`<label>-<host>`, docs/design.md, "Exposed hosts"), which
+     * only ever loads there.
+     */
+    private suspend fun clearSite(host: String) {
+        try {
+            Engine.runtime(context).storageController
+                .clearDataFromBaseDomain(host, StorageController.ClearFlags.ALL)
+                .await()
+        } catch (e: Exception) {
+            Log.e(TAG, "clearing site data of $host failed: $e")
+        }
     }
 
     /** Clears [host]'s data, logging a failure. */

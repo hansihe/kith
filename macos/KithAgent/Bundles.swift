@@ -119,6 +119,8 @@ final class Bundles {
         var spec = SHA256()
         spec.update(data: try JSONSerialization.data(withJSONObject: plist, options: .sortedKeys))
         spec.update(data: icon ?? Data())
+        let generated = app.generatedIcon
+        spec.update(data: Data("\(generated.text) \(generated.background) \(generated.foreground)".utf8))
         spec.update(data: try Data(contentsOf: stub))
         let digest = spec.finalize().map { String(format: "%02x", $0) }.joined()
         plist["KithSpec"] = digest
@@ -131,7 +133,7 @@ final class Bundles {
         try fm.createDirectory(at: contents.appendingPathComponent("MacOS"), withIntermediateDirectories: true)
         try fm.createDirectory(at: contents.appendingPathComponent("Resources"), withIntermediateDirectories: true)
         try fm.copyItem(at: stub, to: contents.appendingPathComponent("MacOS/\(name)"))
-        try Icons.icns(png: icon, label: app.label, seed: app.host)
+        try Icons.icns(png: icon, generated: app.generatedIcon)
             .write(to: contents.appendingPathComponent("Resources/AppIcon.icns"))
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: info)
         try run("/usr/bin/codesign", "--force", "--sign", "-", url.path)
@@ -182,10 +184,10 @@ func run(_ tool: String, _ args: String...) throws -> String {
 }
 
 /// App icons on the macOS grid: an 824 px rounded square in 1024, with the
-/// app's icon in it, or its initial on a colour of its own.
+/// app's icon in it, or its generated icon (a letter or emoji on a colour).
 enum Icons {
-    static func icns(png: Data?, label: String, seed: String) throws -> Data {
-        let master = render(png: png, label: label, seed: seed)
+    static func icns(png: Data?, generated: GeneratedIcon) throws -> Data {
+        let master = render(png: png, generated: generated)
         let out = NSMutableData()
         let sizes = [16, 32, 64, 128, 256, 512, 1024]
         guard
@@ -199,7 +201,7 @@ enum Icons {
         return out as Data
     }
 
-    static func render(png: Data?, label: String, seed: String) -> CGImage {
+    static func render(png: Data?, generated: GeneratedIcon) -> CGImage {
         let size = 1024
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size, bitsPerSample: 8,
@@ -215,17 +217,25 @@ enum Icons {
             shape.addClip()
             image.draw(in: tile, from: .zero, operation: .sourceOver, fraction: 1)
         } else {
-            let hue = CGFloat(seed.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) % 360 }) / 360
-            NSColor(hue: hue, saturation: 0.55, brightness: 0.8, alpha: 1).setFill()
+            color(generated.background).setFill()
             shape.fill()
             let letter = NSAttributedString(
-                string: String(label.first.map(String.init)?.uppercased() ?? "?"),
-                attributes: [.font: NSFont.systemFont(ofSize: 480, weight: .semibold), .foregroundColor: NSColor.white])
+                string: generated.text,
+                attributes: [
+                    .font: NSFont.systemFont(ofSize: 480, weight: .semibold),
+                    .foregroundColor: color(generated.foreground),
+                ])
             let box = letter.size()
             letter.draw(at: NSPoint(x: tile.midX - box.width / 2, y: tile.midY - box.height / 2))
         }
         NSGraphicsContext.restoreGraphicsState()
         return rep.cgImage!
+    }
+
+    /// An opaque ARGB colour (`0xffrrggbb`).
+    static func color(_ argb: UInt32) -> NSColor {
+        let channel = { (shift: UInt32) in CGFloat((argb >> shift) & 0xff) / 255 }
+        return NSColor(srgbRed: channel(16), green: channel(8), blue: channel(0), alpha: 1)
     }
 
     static func scaled(_ image: CGImage, to size: Int) -> CGImage {

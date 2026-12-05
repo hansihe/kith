@@ -132,6 +132,10 @@ final class AppWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, NSMenuI
         _ configuration: WKWebViewConfiguration, _ action: WKNavigationAction, _ features: WKWindowFeatures
     ) -> WKWebView? {
         let url = action.request.url
+        if let refusal = exposedRefusal(action, url?.absoluteString ?? "") {
+            log.info("EXPOSED_REFUSED \(refusal, privacy: .public)")
+            return nil
+        }
         let target = url.map { navigation(appHost: host, url: $0.absoluteString) } ?? .inline
         switch target {
         case .same, .inline:
@@ -311,6 +315,10 @@ final class AppWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, NSMenuI
         guard let url = action.request.url?.absoluteString else { return decisionHandler(.cancel) }
         // `<a download>` (same origin, or blob: and data:) saves the file.
         let allow: WKNavigationActionPolicy = action.shouldPerformDownload ? .download : .allow
+        if let refusal = exposedRefusal(action, url) {
+            log.info("EXPOSED_REFUSED \(refusal, privacy: .public)")
+            return decisionHandler(.cancel)
+        }
         if let frame = action.targetFrame, !frame.isMainFrame {
             return decisionHandler(frameAllowed(appHost: host, url: url) ? allow : .cancel)
         }
@@ -332,6 +340,31 @@ final class AppWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, NSMenuI
             // A window a page opened for somewhere else has nothing to show.
             if blank, action.targetFrame != nil { window.close() }
         }
+    }
+
+    /// Why a load to or from what the app's server exposes (`<label>-<host>`,
+    /// docs/design.md, "Framing") must not happen, or nil. `frameAllowed`
+    /// lets the app's exposed hosts into frames, and `navigation` never
+    /// makes one the page; on top of those:
+    /// 1. an exposed host is framed only by the app's own pages or itself,
+    ///    and only while the rule list keeping its requests from the app is
+    ///    in (`AppProcess.exposedFramesGuarded`);
+    /// 2. a document on an exposed host loads nothing of the app's (`.alt`
+    ///    hosts other than itself), in a frame or as the window's page,
+    ///    which `window.open` also comes through (`openWindow`).
+    private func exposedRefusal(_ action: WKNavigationAction, _ url: String) -> String? {
+        let to = URL(string: url)?.host?.lowercased()
+        // The source frame's origin, also for the about:blank and srcdoc
+        // frames an exposed page makes (they have its origin).
+        let from = action.sourceFrame.securityOrigin.host.lowercased()
+        if exposedApp(host: from) != nil, let to, to.hasSuffix(".alt"), to != from {
+            return "\(to) from \(from)"
+        }
+        if let to, exposedApp(host: to) != nil, action.targetFrame?.isMainFrame == false {
+            if !app.exposedFramesGuarded { return "\(to): no rule list" }
+            if from != host && from != to { return "\(to) framed by \(from)" }
+        }
+        return nil
     }
 
     /// A load that doesn't stay in the app's windows.

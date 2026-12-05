@@ -404,14 +404,14 @@ class AppActivity : ComponentActivity() {
      */
     private fun updateTask(app: SavedApp) {
         val color = app.manifest?.themeColor?.toInt()
-        val shown = listOf(app.label, app.iconPath, app.maskablePath, color)
+        val shown = listOf(app.label, app.iconPath, app.maskablePath, app.generatedIcon, color)
         if (shown == taskShown) return
         taskShown = shown
         taskJob?.cancel()
         taskJob = lifecycleScope.launch {
             val size = getSystemService(ActivityManager::class.java).launcherLargeIconSize
             val icon = withContext(Dispatchers.IO) { AppIcons.manifestBitmap(app, size) }
-            val bitmap = icon ?: AppIcons.generated(app.label, app.endpointId, size, adaptive = false)
+            val bitmap = icon ?: AppIcons.generated(app, size, adaptive = false)
             setTaskDescription(taskDescription(app.label, bitmap, color))
             Log.i(TAG, "TASK_DESCRIPTION host=$host label=${app.label} icon=${if (icon != null) "manifest" else "generated"}")
         }

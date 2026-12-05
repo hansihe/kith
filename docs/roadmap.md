@@ -11,6 +11,25 @@ in no particular order within each group.
   already get it.
 - **A CORS layer in `kith-server`** that allows exactly the calling app's
   origin (`ClientInfo::from`), so backends needn't configure CORS by hand.
+- **Exposed hosts**: a server exposes other things on its machine (a dev
+  server's port) at `<label>-<app id>.alt`, a site of its own, for the
+  app's pages to frame
+  ([design.md](design.md#exposed-hosts)). In order:
+  1. ~~the hostname, the stream header and `Welcome` field, and
+     `KithServer::expose` with raw TCP targets~~ (built; the tunnel routes
+     them, no window loads them);
+  2. ~~the `Sec-Fetch-Site` check in `kith-server`, before any shell
+     frames an exposed host~~ (built: `cross_site_guard`; `kith serve`'s
+     comes with step 4, as it can't expose anything before);
+  3. ~~framing: `frame_allowed`, the extension's two rules, WebKit's rule
+     list and navigation checks, clearing exposed hosts' data with the
+     app~~ (built; check 15). WebKit's rule list is untried on macOS 14
+     and 15: where it doesn't compile, exposed frames stay refused;
+  4. HTTP handling for targets (`Host` and `Origin` rewriting, framing
+     headers removed) and `kith serve --expose`, with the cross-site check
+     in front of `kith serve`'s upstream.
+
+  Later: from a signed app's default backend.
 - **npm package for [`web/kith.d.ts`](../web/kith.d.ts)**, so apps don't
   have to copy it.
 - Running `kith serve` as a background service could be easier.

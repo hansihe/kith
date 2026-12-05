@@ -41,6 +41,10 @@ TUNNEL_LOG_TAG = "KithTunnel"
 # --- shared -----------------------------------------------------------------
 
 
+# What `kith serve` exposes the test app as, besides serving it (check 15).
+EXPOSED_LABEL = "dev"
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -200,6 +204,9 @@ class Backend:
         self.hosts = ",".join(self.all_hosts)
         # Apps are https origins, TLS ended by the tunnel.
         self.page_url = f"https://{self.app_host}/?other={self.other_host}&backend={self.backend_host}"
+        if self.transport == "paired":
+            # Check 15: dumbpipe servers expose nothing.
+            self.page_url += f"&exposed={EXPOSED_LABEL}"
         if self.signed_app:
             self.signed_page_url = (f"https://{self.signed_host}/?backend={self.signed_backend_host}"
                                     f"&other={self.app_host}")
@@ -286,7 +293,9 @@ class Backend:
         state = self.out / f"serve-{name}"
         log = self.out / f"serve-{name}.log"
         server = subprocess.Popen(
-            ["kith", "serve", "--upstream", f"127.0.0.1:{self.app_port}", "--state", str(state)],
+            ["kith", "serve", "--upstream", f"127.0.0.1:{self.app_port}", "--state", str(state),
+             # Check 15: the test app again, as what the server exposes.
+             "--expose", f"{EXPOSED_LABEL}=127.0.0.1:{self.app_port}"],
             env={**os.environ, "RUST_LOG": "info,kith_server=debug"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(log, "a"), text=True)
         self.procs.append(server)

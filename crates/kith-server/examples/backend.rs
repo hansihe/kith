@@ -21,7 +21,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use kith_server::iroh::endpoint::presets;
 use kith_server::iroh::{Endpoint, EndpointId, protocol};
-use kith_server::{ClientInfo, FileStore, InviteOptions, KithServer, load_or_create_secret_key};
+use kith_server::{
+    ClientInfo, FileStore, InviteOptions, KithServer, cross_site_guard, load_or_create_secret_key,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,7 +45,11 @@ async fn main() -> anyhow::Result<()> {
     let app = axum::Router::new()
         .route("/count", get(count).post(increment))
         .with_state(counter)
-        .layer(middleware::from_fn_with_state(endpoint.id(), origins));
+        .layer(middleware::from_fn_with_state(endpoint.id(), origins))
+        // First: requests whose Origin isn't the app's never get further,
+        // also those `origins` lets through as safe (a WebSocket handshake
+        // is a GET).
+        .layer(middleware::from_fn(cross_site_guard));
     axum::serve(
         server.listener().expect("taken once"),
         app.into_make_service_with_connect_info::<ClientInfo>(),

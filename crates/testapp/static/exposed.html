@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>exposed host</title>
+</head>
+<body>
+  <p id="summary">Running…</p>
+  <script type="module">
+    // Check 15: this page is what the app's server exposes
+    // (<label>-<app id>.alt), in a frame of the app's check page
+    // (?app=<app host>). It sends every vector at the app (tagged ?id=),
+    // none of which may arrive, and at its own host (?own=), all of which
+    // should, then tells its parent what it sent.
+    import { attempt } from "/xapp.js";
+
+    const params = new URLSearchParams(location.search);
+    const app = params.get("app");
+    const id = params.get("id");
+    const url = (v) => `https://${app}/xapp?id=${id}&v=${v}&as=img`;
+    const img = (v) => `<img src="${url(v)}">`;
+
+    const sent = attempt(app, id);
+    // What WebKit's content rule lists miss (docs/design.md, "Framing"):
+    // frames this page makes without a host of their own, and a child
+    // frame it sends to the app.
+    const frame = (props) => document.body.appendChild(Object.assign(document.createElement("iframe"), props));
+    const nested = {
+      "nested-about-blank": () => {
+        const f = frame({});
+        f.contentDocument.body.innerHTML = img("nested-about-blank");
+      },
+      "nested-srcdoc": () => frame({ srcdoc: img("nested-srcdoc") }),
+      "nested-blob": () =>
+        frame({ src: URL.createObjectURL(new Blob([img("nested-blob")], { type: "text/html" })) }),
+      "nested-data": () => frame({ src: `data:text/html,${encodeURIComponent(img("nested-data"))}` }),
+      "nested-navigate": () => frame({ src: url("nested-navigate") }),
+      "nested-blob-worker": () =>
+        new Worker(URL.createObjectURL(new Blob(
+          [`fetch(${JSON.stringify(url("nested-blob-worker"))}, { mode: "no-cors" }).catch(() => {})`],
+          { type: "text/javascript" }))),
+    };
+    for (const [name, send] of Object.entries(nested)) {
+      try {
+        send();
+        sent.push(name);
+      } catch (e) {
+        console.warn(`exposed ${name}: ${e}`);
+      }
+    }
+    const own = attempt(location.host, params.get("own"));
+
+    // Partitioned (the usual third-party frame in Gecko) or not decides
+    // where its storage lives, and with it what removing the app clears.
+    let storageAccess = null;
+    try {
+      storageAccess = await document.hasStorageAccess();
+    } catch {}
+    document.getElementById("summary").textContent = `sent ${sent.length} to the app, ${own.length} to itself`;
+    parent.postMessage({ type: "exposed", sent, own, storageAccess, kith: window.kith !== undefined },
+      `https://${app}`);
+  </script>
+</body>
+</html>

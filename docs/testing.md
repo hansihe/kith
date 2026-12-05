@@ -127,6 +127,7 @@ screenshots and logs.
 | 11 | `window.kith` reports the connection |
 | 12 | a fetch succeeds beside 10 open EventSources (the connection limit) |
 | 13a–13c | the other server as a backend of the app (`<other>.<app>.alt`, paired separately): the page's requests reach it but frames of it are refused, a credentialed CORS fetch with a preflight works, and `window.kith.backends` lists it (on the device) |
+| 15a, 15b | what the app's server exposes (`dev-<app>.alt`, the test app again, through the hidden `kith serve --expose`): it loads in a frame of the app's page, none of the requests it, its nested `about:blank`, `srcdoc`, `blob:` and `data:` frames and its workers send at the app arrive (on the Mac, those that do must be `cross-site`, which the server's check refuses), its requests to itself do; and the app's page can't reach the other app's exposed host |
 | 14a–14f | a signed app (`e2e/signed-app`, signed with a fresh key by `kith sign` and served over http on loopback): it loads in a secure context, serves its manifest, 404s unlisted files and gives navigations the fallback, reaches the other server as its backend, can't reach the iroh app, and (on the device) has `window.kith` without a `connection`, and `window.kith.update` with the manifest's version |
 
 On a device, three more: the built-in extension is installed, and it set

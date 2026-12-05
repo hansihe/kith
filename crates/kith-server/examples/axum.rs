@@ -15,7 +15,9 @@ use axum::extract::ConnectInfo;
 use axum::routing::get;
 use kith_server::iroh::endpoint::presets;
 use kith_server::iroh::{Endpoint, protocol};
-use kith_server::{ClientInfo, FileStore, InviteOptions, KithServer, load_or_create_secret_key};
+use kith_server::{
+    ClientInfo, FileStore, InviteOptions, KithServer, cross_site_guard, load_or_create_secret_key,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -37,7 +39,11 @@ async fn main() -> anyhow::Result<()> {
     let invite = server.invite(&endpoint, InviteOptions::default()).await?;
     eprintln!("{}\n{invite}", invite.qr()?);
 
-    let app = axum::Router::new().route("/", get(hello));
+    // The phone's identity comes with every request, like a cookie: refuse
+    // those that other sites' pages made (a page the app shows in a frame).
+    let app = axum::Router::new()
+        .route("/", get(hello))
+        .layer(axum::middleware::from_fn(cross_site_guard));
     axum::serve(
         server.listener().expect("taken once"),
         app.into_make_service_with_connect_info::<ClientInfo>(),

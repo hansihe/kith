@@ -126,26 +126,28 @@ pub async fn connect(
     server: impl Into<EndpointAddr>,
 ) -> Result<Connection, ConnectError> {
     let conn = endpoint.connect(server, ALPN).await?;
-    wait_for_welcome(conn).await
+    Ok(wait_for_welcome(conn).await?.0)
 }
 
 /// Waits for the [`Welcome`] on a connection the server accepted on
-/// [`ALPN`], and returns it once ready for [`open_stream`].
+/// [`ALPN`], and returns the connection, ready for [`open_stream`], with
+/// the welcome (what the server supports).
 ///
 /// [`connect`] does this; call it directly after connecting yourself, e.g.
 /// when offering several ALPNs in one attempt and the server picked
-/// [`ALPN`]. Errors from such a connect convert into [`ConnectError`] with
-/// `?`, so a server refusing the phone during the handshake is reported as
-/// [`ConnectError::NotPaired`] too.
-pub async fn wait_for_welcome(conn: Connection) -> Result<Connection, ConnectError> {
+/// [`ALPN`], or to see the welcome. Errors from such a connect convert into
+/// [`ConnectError`] with `?`, so a server refusing the phone during the
+/// handshake is reported as [`ConnectError::NotPaired`] too.
+pub async fn wait_for_welcome(conn: Connection) -> Result<(Connection, Welcome), ConnectError> {
     let result = match timeout(WELCOME_TIMEOUT, read_welcome(&conn)).await {
         Ok(Ok(welcome)) => {
             debug!(
                 remote = %conn.remote_id().fmt_short(),
                 version = welcome.version,
+                exposes = welcome.exposes,
                 "kith connection ready"
             );
-            return Ok(conn);
+            return Ok((conn, welcome));
         }
         Ok(Err(e)) => Err(e),
         Err(_) => Err(ConnectError::Timeout),

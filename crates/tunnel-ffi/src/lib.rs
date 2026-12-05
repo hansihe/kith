@@ -46,6 +46,7 @@ mod apps;
 mod fetch;
 mod icons;
 mod logging;
+mod monogram;
 mod navigation;
 mod page_view;
 mod recovery;
@@ -70,6 +71,7 @@ use tunnel_core::{
 
 pub use apps::{AddedApp, SavedApp, SavedBackend, default_name, fingerprint, load_apps};
 pub use logging::{LogLevel, LogSink, init_logging, init_logging_to};
+pub use monogram::GeneratedIcon;
 pub use navigation::{Navigation, frame_allowed, navigation};
 pub use recovery::{OfflineStatus, OfflineView, Recovery, RecoveryAction, RecoveryUpdate};
 pub use web_manifest::{AppManifest, Display, ManifestIcon};

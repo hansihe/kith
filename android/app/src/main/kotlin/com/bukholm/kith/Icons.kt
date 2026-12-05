@@ -30,7 +30,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.ColorUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -38,8 +37,9 @@ import java.io.File
 /**
  * App icons: the manifest's icons, which the tunnel downloads and keeps as
  * PNG files of at most 256 px ([SavedApp.iconPath],
- * [SavedApp.maskablePath]); and the generated fallback, a monogram on a
- * colour from the endpoint id (the same as [Monogram]).
+ * [SavedApp.maskablePath]); and the generated fallback the tunnel decides
+ * ([SavedApp.generatedIcon]: a letter or emoji on a colour), drawn here
+ * (the same as [Monogram]).
  *
  * File operations block: call them off the main thread.
  */
@@ -47,43 +47,29 @@ object AppIcons {
     /** The file at [path], if there is one. */
     fun file(path: String?): File? = path?.let(::File)?.takeIf { it.isFile }
 
-    /** The generated icon's colour: a hue from the endpoint id. */
-    fun monogramColor(endpointId: String): Int {
-        val hue = (endpointId.hashCode().toUInt() % 360u).toFloat()
-        return ColorUtils.HSLToColor(floatArrayOf(hue, 0.45f, 0.45f))
-    }
-
     /**
-     * The generated icon as a bitmap: [label]'s initial in white on the
-     * endpoint id's colour. [adaptive]: a full square for an adaptive icon
-     * (the letter inside the safe zone), else a circle.
+     * [app]'s generated icon as a bitmap. [adaptive]: a full square for an
+     * adaptive icon (the text inside the safe zone), else a circle.
      */
-    fun generated(label: String, endpointId: String, size: Int, adaptive: Boolean): Bitmap {
+    fun generated(app: SavedApp, size: Int, adaptive: Boolean): Bitmap {
+        val icon = app.generatedIcon
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
-        val color = monogramColor(endpointId)
+        val color = icon.background.toInt()
         if (adaptive) {
             canvas.drawColor(color)
         } else {
             canvas.drawCircle(size / 2f, size / 2f, size / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
         }
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = android.graphics.Color.WHITE
+            this.color = icon.foreground.toInt()
             textAlign = Paint.Align.CENTER
             textSize = size * if (adaptive) 0.3f else 0.5f
         }
         val y = size / 2f - (text.descent() + text.ascent()) / 2
-        canvas.drawText(monogramLetter(label), size / 2f, y, text)
+        canvas.drawText(icon.text, size / 2f, y, text)
         return bitmap
     }
-
-    /**
-     * A plain (not adaptive) icon for [app], e.g. for its task in Recents:
-     * the manifest's "any" icon, else its maskable one cut to a circle,
-     * else the generated one.
-     */
-    fun bitmap(app: SavedApp, size: Int): Bitmap =
-        manifestBitmap(app, size) ?: generated(app.label, app.endpointId, size, adaptive = false)
 
     /** Like [bitmap], but null instead of the generated icon. */
     fun manifestBitmap(app: SavedApp, size: Int): Bitmap? {
@@ -108,10 +94,6 @@ object AppIcons {
         return out
     }
 }
-
-/** The first character of [label], uppercase (a whole code point). */
-fun monogramLetter(label: String): String =
-    if (label.isEmpty()) "?" else label.substring(0, label.offsetByCodePoints(0, 1)).uppercase()
 
 /**
  * Decoded icon files for the UI, by path. Files are named after their
@@ -166,16 +148,17 @@ fun AppIcon(app: SavedApp, size: Dp = 40.dp, modifier: Modifier = Modifier) {
     }
 }
 
-/** The generated icon: the label's initial on a colour from the endpoint id. */
+/** The generated icon ([SavedApp.generatedIcon]) in a circle. */
 @Composable
 fun Monogram(app: SavedApp, size: Dp = 40.dp, modifier: Modifier = Modifier) {
+    val icon = app.generatedIcon
     Box(
-        modifier.size(size).clip(CircleShape).background(Color(AppIcons.monogramColor(app.endpointId))),
+        modifier.size(size).clip(CircleShape).background(Color(icon.background.toInt())),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            monogramLetter(app.label),
-            color = Color.White,
+            icon.text,
+            color = Color(icon.foreground.toInt()),
             style = if (size > 48.dp) MaterialTheme.typography.displaySmall else MaterialTheme.typography.titleMedium,
         )
     }

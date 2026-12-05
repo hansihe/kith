@@ -4,7 +4,7 @@
 use iroh::EndpointId;
 use serde::{Deserialize, Serialize};
 
-use crate::InviteToken;
+use crate::{ExposedLabel, InviteToken};
 
 /// Protocol version within [`ALPN`](crate::ALPN), sent in [`Welcome`].
 /// Bumped for backwards-compatible additions; incompatible changes get a
@@ -17,14 +17,24 @@ pub const PROTOCOL_VERSION: u32 = 0;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Welcome {
     pub version: u32,
+    /// Whether the server handles [`StreamHeader::exposed`]. Without it the
+    /// phone opens no streams for exposed hosts: a server that ignores the
+    /// field would take them for the app's own.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exposes: bool,
 }
 
 impl Default for Welcome {
     fn default() -> Self {
         Self {
             version: PROTOCOL_VERSION,
+            exposes: false,
         }
     }
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 /// Phone → server at the start of every bi stream on [`ALPN`](crate::ALPN).
@@ -40,6 +50,13 @@ pub struct StreamHeader {
     /// z-base-32.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "z32")]
     pub from: Option<EndpointId>,
+    /// What the server exposes by this label, when the stream is for
+    /// `<label>-<server id>.alt` rather than the app
+    /// ([`exposed`](crate::exposed)). Only to an app's own server, so never
+    /// together with [`from`](Self::from); an invalid label is a protocol
+    /// error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposed: Option<ExposedLabel>,
 }
 
 /// Endpoint ids as z-base-32 strings, as in hostnames.
@@ -123,7 +140,10 @@ mod tests {
     #[test]
     fn stream_header_from() {
         let app = iroh::SecretKey::from_bytes(&[1; 32]).public();
-        let header = StreamHeader { from: Some(app) };
+        let header = StreamHeader {
+            from: Some(app),
+            ..Default::default()
+        };
         let json = serde_json::to_string(&header).unwrap();
         assert_eq!(json, format!(r#"{{"from":"{}"}}"#, app.to_z32()));
         assert_eq!(serde_json::from_str::<StreamHeader>(&json).unwrap(), header);
@@ -139,6 +159,45 @@ mod tests {
         for bad in [r#"{"from":"notes"}"#, r#"{"from":7}"#] {
             assert!(serde_json::from_str::<StreamHeader>(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn stream_header_exposed() {
+        let header = StreamHeader {
+            exposed: Some("dev".parse().unwrap()),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&header).unwrap();
+        assert_eq!(json, r#"{"exposed":"dev"}"#);
+        assert_eq!(serde_json::from_str::<StreamHeader>(&json).unwrap(), header);
+        for bad in [
+            r#"{"exposed":"Dev"}"#,
+            r#"{"exposed":""}"#,
+            r#"{"exposed":1}"#,
+        ] {
+            assert!(serde_json::from_str::<StreamHeader>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn welcome_exposes() {
+        assert_eq!(
+            serde_json::to_string(&Welcome::default()).unwrap(),
+            r#"{"version":0}"#
+        );
+        let welcome = Welcome {
+            exposes: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&welcome).unwrap();
+        assert_eq!(json, r#"{"version":0,"exposes":true}"#);
+        assert_eq!(serde_json::from_str::<Welcome>(&json).unwrap(), welcome);
+        // From a server from before exposed hosts.
+        assert!(
+            !serde_json::from_str::<Welcome>(r#"{"version":0}"#)
+                .unwrap()
+                .exposes
+        );
     }
 
     #[test]

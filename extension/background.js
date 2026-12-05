@@ -26,7 +26,9 @@
 // whose top-level document (or, for workers and service workers, whose own
 // origin) is on it, plus top-level navigations to the app's origin and the
 // app's own document-less fetches (see crossAppRefusal). Backend hosts are
-// never documents: not top level, not in frames. Behind these checks,
+// never documents: not top level, not in frames. What an app's server
+// exposes (<label>-<X>.alt) is its own site, shown only in the app's
+// frames, and its pages reach it alone. Behind these checks,
 // each request goes to the tunnel with the app it is for as the SOCKS
 // username, and the tunnel refuses other apps' hosts too (see appOf).
 //
@@ -106,6 +108,36 @@ function isBackendHost(host) {
   return host.endsWith(".alt") && host.split(".").length > 2;
 }
 
+// What an app's server exposes: `<label>-<X>.alt`, its own site (see
+// kith_proto::exposed). Ids are z-base-32, without a hyphen.
+const EXPOSED_HOST = /^[a-z0-9]{1,10}-([ybndrfg8ejkmcpqxot1uwisza345h769]{52})\.alt$/;
+
+/** For an exposed host, the host of the app that exposes it; else null. */
+function exposedApp(host) {
+  const m = host && EXPOSED_HOST.exec(host);
+  return m ? `${m[1]}.alt` : null;
+}
+
+/** A document's host, also for blob: URLs (their origin's host). */
+function documentHostOf(url) {
+  return url?.startsWith("blob:") ? hostOf(url.slice(5)) : hostOf(url);
+}
+
+/**
+ * The exposed host whose pages made a request, if any: when the document
+ * that made it, or any frame above it, is on one. So the frames an
+ * exposed page makes without a host of their own (about:blank, srcdoc,
+ * data:, sandboxed ones) and its workers count as its own.
+ */
+function exposedContext(details) {
+  const urls = [details.documentUrl, ...(details.frameAncestors ?? []).map((a) => a?.url)];
+  for (const url of urls) {
+    const host = documentHostOf(url);
+    if (exposedApp(host)) return host;
+  }
+  return null;
+}
+
 /**
  * Why a request to an .alt host must not go out, or null if it may.
  *
@@ -134,6 +166,16 @@ function isBackendHost(host) {
  *   refused without one.
  * - Document-less requests are top-level navigations and Gecko's own loads
  *   (system principal, no tab).
+ *
+ * What an app's server exposes (`<label>-<X>.alt`, docs/design.md,
+ * "Exposed hosts") is another site that the app's pages show in frames,
+ * whose top is the app: the app's site check alone would let its pages
+ * reach the app. Two rules on top of it:
+ *
+ * 1. It is only ever a frame (or object) whose parent is a document of
+ *    its app's own origin, in that app's window; other requests to it
+ *    need its app as their top.
+ * 2. Requests made by its documents (exposedContext) go to it alone.
  */
 function crossAppRefusal(details) {
   const target = hostOf(details.url);
@@ -142,6 +184,7 @@ function crossAppRefusal(details) {
     return `a backend as a document (${details.type})`;
   }
   if (details.type === "main_frame") {
+    if (exposedApp(target)) return "an exposed host as the page";
     // Opening the window's page: the app (no originUrl), or a page of the
     // same app navigating. Another page sending the window to this app
     // (a link, a form post, a redirect it started) is refused; app
@@ -149,8 +192,20 @@ function crossAppRefusal(details) {
     const origin = details.originUrl && hostOf(details.originUrl);
     return origin && origin !== target ? `top-level load started by ${origin}` : null;
   }
+  const exposed = exposedContext(details);
+  if (exposed) return exposed === target ? null : `from what ${exposed} exposes`;
   const ancestors = details.frameAncestors ?? [];
   const top = ancestors.length ? ancestors[ancestors.length - 1].url : details.documentUrl;
+  const targetApp = exposedApp(target);
+  if (targetApp) {
+    const from = top && hostOf(top);
+    if (siteOf(from) !== targetApp) return `an exposed host from a page of ${from ?? top}`;
+    const parent = hostOf(details.documentUrl);
+    if (DOCUMENT_TYPES.has(details.type) && parent !== targetApp) {
+      return `an exposed host as a frame of ${parent ?? details.documentUrl}`;
+    }
+    return null;
+  }
   if (top) {
     const from = hostOf(top);
     return from && siteOf(from) === siteOf(target) ? null : `from a page of ${from ?? top}`;
@@ -169,10 +224,17 @@ function crossAppRefusal(details) {
  * chosen for another URL (a redirect the filter isn't asked about), still
  * can't reach another app. A top that isn't an .alt app (127.0.0.1, say)
  * reaches nothing.
+ *
+ * Requests made by an exposed host's documents, and those for it (its
+ * frame's load), go as that exposed host, which the tunnel lets reach
+ * that host alone.
  */
 function appOf(details) {
   const target = hostOf(details.url);
   if (details.type === "main_frame") return siteOf(target);
+  const exposed = exposedContext(details);
+  if (exposed) return exposed;
+  if (exposedApp(target)) return target;
   const ancestors = details.frameAncestors ?? [];
   const top = ancestors.length ? ancestors[ancestors.length - 1].url : details.documentUrl;
   if (top) return siteOf(hostOf(top)) ?? "";

@@ -11,7 +11,8 @@
 //!   allowed phone first receives a [`Welcome`] on a uni stream; a phone that
 //!   isn't allowed has the connection closed with [`close_code::NOT_PAIRED`].
 //!   Every browser connection is one bi stream that starts with a
-//!   [`StreamHeader`], followed by raw bytes in both directions.
+//!   [`StreamHeader`], followed by raw bytes in both directions. Streams
+//!   for what the server exposes ([`exposed`]) go over the same connection.
 //!
 //! Control messages are framed by [`write_frame`] / [`read_frame`]: a u16
 //! big-endian length, then a JSON object. Unknown fields are ignored so both
@@ -23,6 +24,7 @@
 //! from a computer ([`SHARE_ALPN`]) `kith://add?app=<key>&share=<secret>`.
 
 mod client;
+pub mod exposed;
 mod frame;
 mod key;
 mod link;
@@ -35,6 +37,7 @@ pub use client::{
     ConnectError, OpenStreamError, PAIR_TIMEOUT, PairClientError, WELCOME_TIMEOUT, connect,
     open_stream, pair, wait_for_welcome,
 };
+pub use exposed::{ExposedLabel, LabelParseError, MAX_EXPOSED_LABEL_LEN};
 pub use frame::{FrameError, MAX_FRAME_LEN, read_frame, write_frame};
 pub use key::{derive_backend_key, derive_client_key};
 pub use link::{AddLink, AppLink, Link, LinkParseError};
