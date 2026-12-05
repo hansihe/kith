@@ -104,8 +104,13 @@ Notes on the API:
 - `KithServer::expose(label, addr)` exposes another TCP server (a dev
   server's port, say) at `https://<label>-<endpoint id>.alt`, a site of
   its own, as raw bytes; `unexpose` stops it. Labels are 1 to 10
-  characters of `a-z0-9` (`ExposedLabel`). The phone's windows don't load
-  exposed hosts yet; `kith socks` on a desktop reaches them.
+  characters of `a-z0-9` (`ExposedLabel`). Only the app's own pages can
+  frame them; no window shows one as its page. The target gets the
+  browser's requests unchanged: `Host` is the `.alt` host (dev servers that
+  check it, like Vite's `server.allowedHosts`, need to allow it), and a
+  target that refuses framing (`X-Frame-Options`, `frame-ancestors`)
+  stays refused. Put `cross_site_guard` in front of your own routes, since
+  the exposed pages are in your app's frames.
 
 ## Features
 
