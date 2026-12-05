@@ -1,7 +1,8 @@
 //! The protocol handlers and the app-facing server handle.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,13 +12,14 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::protocol::{AcceptError, ProtocolHandler, RouterBuilder};
 use kith_proto::close_code::{NOT_PAIRED, PROTOCOL_ERROR, SERVER_ERROR, UNAVAILABLE};
 use kith_proto::{
-    ALPN, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse, StreamHeader, Welcome,
-    read_frame, write_frame,
+    ALPN, ExposedLabel, InviteToken, PAIR_ALPN, PairError, PairRequest, PairResponse, StreamHeader,
+    Welcome, read_frame, write_frame,
 };
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 use tracing::{debug, info, warn};
 
+use crate::proxy::forward;
 use crate::store::{ClientRecord, Store, now};
 use crate::stream::{ClientInfo, KithListener, KithStream};
 
@@ -105,12 +107,15 @@ struct Inner {
     /// Live connections on [`ALPN`], by `stable_id`, so removed phones can
     /// be disconnected.
     connections: Mutex<HashMap<usize, Connection>>,
+    /// What [`KithServer::expose`] exposes, by label.
+    exposed: Mutex<BTreeMap<ExposedLabel, SocketAddr>>,
 }
 
 impl fmt::Debug for KithServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KithServer")
             .field("connections", &lock(&self.inner.connections).len())
+            .field("exposed", &*lock(&self.inner.exposed))
             .finish_non_exhaustive()
     }
 }
@@ -135,6 +140,7 @@ impl KithServer {
                 streams: tx,
                 listener: Mutex::new(Some(rx)),
                 connections: Mutex::default(),
+                exposed: Mutex::default(),
             }),
         }
     }
@@ -169,6 +175,40 @@ impl KithServer {
     pub fn listener(&self) -> Option<KithListener> {
         let rx = lock(&self.inner.listener).take()?;
         Some(KithListener { rx })
+    }
+
+    /// Exposes `target`, a TCP server (usually on this machine), at
+    /// `<label>-<this server's id>.alt` ([`ExposedLabel::host`]): streams
+    /// for that host are forwarded to it as raw bytes, as
+    /// [`proxy_to_tcp`](crate::proxy_to_tcp) does, and never reach the
+    /// [`listener`](Self::listener). Replaces what was exposed by `label`
+    /// before, and returns it; streams already open keep going.
+    ///
+    /// The phones that may use the app may use what it exposes, with the
+    /// same identity, but it is another site than the app's: it shares no
+    /// cookies or storage with the app's pages. Phones reach it only
+    /// through this server, as long as the server runs.
+    pub fn expose(&self, label: ExposedLabel, target: SocketAddr) -> Option<SocketAddr> {
+        info!(%label, %target, "exposed");
+        lock(&self.inner.exposed).insert(label, target)
+    }
+
+    /// Stops exposing what `label` names, and returns where it went. New
+    /// streams for it are refused; open ones keep going.
+    pub fn unexpose(&self, label: &ExposedLabel) -> Option<SocketAddr> {
+        let target = lock(&self.inner.exposed).remove(label);
+        if target.is_some() {
+            info!(%label, "no longer exposed");
+        }
+        target
+    }
+
+    /// What is exposed, by label.
+    pub fn exposed(&self) -> Vec<(ExposedLabel, SocketAddr)> {
+        lock(&self.inner.exposed)
+            .iter()
+            .map(|(label, target)| (label.clone(), *target))
+            .collect()
     }
 
     /// Removes a phone from the allowed list and closes its live
@@ -284,6 +324,16 @@ impl KithServer {
             }
         };
         let stream = KithStream::new(send, recv);
+        if let Some(label) = header.exposed {
+            if header.from.is_some() {
+                // Only an app's own server exposes anything.
+                debug!(client = %id.fmt_short(), "stream header with both exposed and from");
+                stream.abort(PROTOCOL_ERROR);
+                return;
+            }
+            self.serve_exposed(id, label, stream).await;
+            return;
+        }
         if lock(&self.inner.listener).is_some() {
             debug!("no listener taken yet, refusing stream");
             stream.abort(UNAVAILABLE);
@@ -298,6 +348,21 @@ impl KithServer {
         {
             debug!("listener dropped, refusing stream");
             stream.abort(UNAVAILABLE);
+        }
+    }
+
+    async fn serve_exposed(&self, id: EndpointId, label: ExposedLabel, stream: KithStream) {
+        let target = lock(&self.inner.exposed).get(&label).copied();
+        let Some(target) = target else {
+            debug!(client = %id.fmt_short(), %label, "nothing exposed by that label");
+            stream.abort(UNAVAILABLE);
+            return;
+        };
+        match forward(stream, target).await {
+            Ok((up, down)) => {
+                debug!(client = %id.fmt_short(), %label, up, down, "exposed stream done");
+            }
+            Err(e) => debug!(client = %id.fmt_short(), %label, "exposed stream failed: {e}"),
         }
     }
 
@@ -374,7 +439,11 @@ fn protocol(e: impl Into<anyhow::Error>) -> PairFailure {
 
 async fn send_welcome(conn: &Connection) -> anyhow::Result<()> {
     let mut send = conn.open_uni().await?;
-    write_frame(&mut send, &Welcome::default()).await?;
+    let welcome = Welcome {
+        exposes: true,
+        ..Welcome::default()
+    };
+    write_frame(&mut send, &welcome).await?;
     send.finish()?;
     Ok(())
 }

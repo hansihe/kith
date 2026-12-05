@@ -38,6 +38,9 @@ An app has one origin, `https://<app id>.alt`, and a source for its pages:
 
 Its pages can also talk to **backends**: iroh servers the user added to
 that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
+Planned: its server can expose other things on its machine for the pages
+to frame, each at `https://<label>-<app id>.alt`, a site of its own
+([Exposed hosts](#exposed-hosts-planned)).
 
 ```
  Phone: one app
@@ -251,6 +254,126 @@ own hosts, for the apps that really use several servers.
   pill on Android, the subtitle on the Mac), and pages get `offline` and
   `online`.
 - **An iroh app** can't switch: its pages come from its server.
+
+## Exposed hosts (planned)
+
+Partly built: the wire format, `kith-server`'s side (raw TCP targets) and
+the tunnel's routing. No window loads an exposed host yet, so only `kith
+socks` on a desktop reaches one; see the [roadmap](roadmap.md). An app's
+server can **expose**
+other things running next to it, each at a host of its own, for the app's
+pages to show in a frame: a dev server on a port of the machine, say, in
+an app that runs coding agents there.
+
+```
+ Phone: one app's window
+┌───────────────────────────────────────────────┐
+│ https://<app id>.alt        the app's pages    │◄──┐
+│   ┌───────────────────────────────────────┐   │   │  one connection,
+│   │ <iframe>                              │   │   ├─ one phone identity:
+│   │ https://<label>-<app id>.alt          │◄──┼───┘  the app's server
+│   │ what the server exposed as <label>    │   │      ──► 127.0.0.1:5173
+│   └───────────────────────────────────────┘   │
+└───────────────────────────────────────────────┘
+```
+
+- **The host is `<label>-<app id>.alt`.** The label is 1 to 10 characters
+  of `a-z0-9`: with the hyphen and the 52 characters of the id, that fills
+  a DNS label (63). Ids have no hyphen, so the host's last 52 characters
+  are the app and the rest the label. A page builds the URL from its own
+  host and a label its server told it.
+- **Another site.** `.alt` is a public suffix, so an exposed host shares
+  nothing with the app or with the app's other exposed hosts: no cookies,
+  no storage, no `window.kith`. What a server exposes is often code it
+  didn't write (a project's dev server and its dependencies), and it
+  should get no more of the app than any framed page gets.
+- **The server decides, not the page and not the user.** It is the server
+  the user already trusts with the app's origin, on the connection and with
+  the phone identity the app has: no pairing, no sheet. The phone keeps no
+  list of labels: a stream for `<label>-<app id>.alt` goes to the app's
+  server with the label in its header
+  ([protocol.md](protocol.md#exposed-hosts)), and the server
+  resets it (code 4) when it exposes nothing by that name.
+- **An iroh app's own server only**, at first, and only one that says it
+  exposes hosts (`Welcome`): an older server would take the stream for one
+  to the app itself. Open-mode servers have no stream header, so they
+  expose nothing. A signed app's default backend can follow; other
+  backends would need both ids in the host, which doesn't fit.
+- **In `kith-server`**: `KithServer::expose(label, target)` and
+  `unexpose(label)`, at any time. Streams for an exposed host go to its
+  target and never to the app's listener. The target is a local TCP port,
+  by default as raw bytes. Dev servers often refuse a `Host` they don't
+  know and check `Origin` on WebSockets (Vite does both), and may forbid
+  framing, so a target can ask for HTTP handling instead: `Host` and
+  `Origin` rewritten to the target's, `X-Frame-Options` and CSP
+  `frame-ancestors` removed from responses. That parsing is the server's;
+  the tunnel passes bytes as for any host. `kith serve` gets `--expose
+  <label>=<port>`.
+
+### Framing
+
+An exposed host is shown in a frame of its app's pages and nowhere else.
+On the phone an app is one window that never leaves the app's origin, and
+a frame is how apps want a preview anyway. Two rules, the tunnel's
+(`tunnel-ffi`) for every shell:
+
+1. **Only its app frames it.** `<label>-<X>.alt` loads as a frame in app
+   `X`'s window, from a document of `X`'s origin (or of the exposed host
+   itself, for its own frames). Never top level, never in another app's
+   window, never from a framed page of another site.
+2. **It reaches only itself.** A request made by an exposed host's
+   document goes to that host or outside `.alt`: not to the app's origin,
+   the app's backends or the app's other exposed hosts. A document counts
+   as an exposed host's when it or any frame above it is on one, so the
+   `about:blank`, `srcdoc`, `blob:` and `data:` frames it makes count
+   too, as do its workers.
+
+The second rule is the one that matters. A framed page's top-level
+document is the app's, so the check that keeps apps apart (the target's
+site is the top-level site) would pass its requests to the app's server,
+and the tunnel would send them with the phone's identity: a request
+forgery against a server that, in the example, can start agents on the
+machine. Three layers refuse it:
+
+- **The server**, which is the one to rely on: it works the same for
+  every shell, and a page can't forge what it checks. `kith-server` gets a
+  layer that refuses a request to the app's origin unless its
+  `Sec-Fetch-Site` is `same-origin` or `none` (or absent: not a browser).
+  The browser sends that header with every request, also those without
+  an `Origin` (images, frames, no-cors fetches). The layer is on by
+  default where `kith-server` serves HTTP itself, and `kith serve` applies
+  it in front of the upstream app. A server used as a backend checks
+  `Origin` instead (the app's, when there is one), since WebKit calls the
+  app's own requests to a backend `cross-site`; that is the CORS layer on
+  the roadmap.
+- **Gecko**: the extension's cross-app check
+  ([The built-in extension](#the-built-in-extension)) learns both rules.
+  It already has the requesting document and the frames above it for
+  every request, and gives an exposed host's requests that host as their
+  SOCKS username, which the tunnel lets reach that host alone.
+- **WebKit**: a content rule list per window blocks requests to the app's
+  hosts whose frame is on an exposed host (`if-frame-url`), and the
+  navigation delegate refuses frame loads by the first rule and any load
+  of the app's hosts that an exposed frame starts. The rule list sees a
+  frame's own URL, not the frames above it, so requests from an
+  `about:blank`, `srcdoc`, `blob:` or `data:` frame inside an exposed one
+  get past it (tried on macOS 26); they arrive `cross-site`, and the
+  server's check refuses them.
+
+What is left: on the Mac, such a nested frame can send a no-cors `GET`
+(an image, say) to one of the app's other backends, which has neither a
+shell rule nor an `Origin` to refuse it by, and can't read the answer.
+Backends shouldn't change anything on a `GET`.
+
+- **Cookies in a frame.** The exposed host is a third party in the app's
+  window. Its storage is partitioned under the app's site, and its own
+  `SameSite=Lax` and `Strict` cookies aren't sent, so a previewed app
+  that logs in with such a cookie doesn't stay logged in. Cookies with
+  `SameSite=None; Secure` work.
+- **Removing the app** clears its exposed hosts' data: the phone records
+  each label when it is first used.
+- **Offline** and unknown labels are a failed frame load, which the app's
+  page handles (it knows from its server what is exposed).
 
 ## Signed apps
 
@@ -1368,6 +1491,19 @@ does the phone.
   cookies and connection pools by top-level site, and a connection reused
   across apps would send a request under the wrong identity. Separate
   hostnames rule that out.
+- **Exposed hosts under the app, `<label>.<app id>.alt`.** The same site
+  as the app: what a server exposes could set the app's cookies, and
+  nothing but a new rule in every shell would keep its requests from the
+  app's server, framed or not. As separate sites, exposed hosts are also
+  apart from each other.
+- **Checking `Sec-Fetch-Site` in the tunnel** rather than in
+  `kith-server`. The tunnel would have to parse every request of every
+  connection to an iroh app, where it passes bytes today, and decode
+  HTTP/2 headers if it ever offers `h2`. The server has the request
+  parsed already.
+- **Exposed hosts as windows of their own** rather than frames. On the
+  phone an app is one window; on the Mac an app's windows share one SOCKS
+  username, so the tunnel couldn't tell such a window from the app's.
 - **Random per-phone backend hostnames.** Avoid sharing as well, but
   `Origin` and `Host` become meaningless to backends, so they can't check
   them.

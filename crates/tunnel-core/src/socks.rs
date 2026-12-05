@@ -385,6 +385,10 @@ mod tests {
         ] {
             assert!(!app_reaches(app, host), "{host}");
         }
+        // Not even its own exposed hosts, which are other sites: until the
+        // shells keep their frames from reaching the app (docs/design.md,
+        // Exposed hosts), only `kith socks` on a desktop gets to them.
+        assert!(!app_reaches(app, "dev-abc.alt"));
         // A username that isn't an app's host reaches nothing, not even
         // its own name.
         for user in ["", "alt", ".alt", "b1.abc.alt", "example.com", "u"] {

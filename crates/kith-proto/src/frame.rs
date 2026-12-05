@@ -84,9 +84,19 @@ mod tests {
 
     #[tokio::test]
     async fn messages_round_trip() {
-        assert_eq!(round_trip(&Welcome { version: 7 }).await.version, 7);
+        let welcome = Welcome {
+            version: 7,
+            exposes: true,
+        };
+        assert_eq!(round_trip(&welcome).await, welcome);
         let header = StreamHeader {
             from: Some(iroh::SecretKey::generate().public()),
+            ..Default::default()
+        };
+        assert_eq!(round_trip(&header).await, header);
+        let header = StreamHeader {
+            exposed: Some("dev".parse().unwrap()),
+            ..Default::default()
         };
         assert_eq!(round_trip(&header).await, header);
         assert_eq!(round_trip(&StreamHeader::default()).await.from, None);

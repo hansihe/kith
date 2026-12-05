@@ -7,18 +7,20 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use std::str::FromStr;
+
 use async_trait::async_trait;
 use iroh::endpoint::presets;
-use iroh::protocol::Router;
+use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use kith_server::{Hooks, InviteOptions, KithServer, MemoryStore, Store, proxy_to_tcp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tunnel_core::kith_proto::AddLink;
+use tunnel_core::kith_proto::{ALPN, AddLink, ExposedLabel, read_frame, write_frame};
 use tunnel_core::{ConnectionState, IrohConnector, Probe, Protocol, TargetId, host_for};
 
 use common::{
-    connector, next_status, round_trip, socks_connect, spawn_dumbpipe_listener, spawn_proxy,
-    spawn_upstream,
+    connector, local_endpoint, next_status, round_trip, socks_connect, spawn_dumbpipe_listener,
+    spawn_proxy, spawn_upstream,
 };
 
 /// Records who connects. `authorize` runs once per connection on
@@ -447,6 +449,139 @@ fn backend_streams_say_which_app_they_are_from() {
             assert_eq!(from, expected, "{host}");
         }
     });
+}
+
+/// Sends `body` through the proxy to `host`, half-closes and returns the
+/// SOCKS reply and what came back (empty after a reset).
+async fn exchange(proxy: SocketAddr, host: &str, body: &[u8]) -> (u8, Vec<u8>) {
+    let (mut s, reply) = socks_connect(proxy, host).await;
+    if reply != 0x00 {
+        return (reply, Vec::new());
+    }
+    s.write_all(body).await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    s.read_to_end(&mut response).await.ok();
+    (reply, response)
+}
+
+/// Replies with `tag` plus what it read, once the client has finished.
+async fn spawn_tagged_upstream(tag: &'static [u8]) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                s.read_to_end(&mut buf).await.unwrap();
+                s.write_all(tag).await.unwrap();
+                s.write_all(&buf).await.unwrap();
+                s.shutdown().await.unwrap();
+            });
+        }
+    });
+    addr
+}
+
+#[test]
+fn exposed_hosts_go_over_the_apps_connection() {
+    common::run(async {
+        let t = TestServer::start().await;
+        t.server
+            .expose("dev".parse().unwrap(), spawn_tagged_upstream(b"dev:").await);
+        let (_connector, proxy, host) = paired(&t).await;
+        let dev = ExposedLabel::from_str("dev").unwrap().host(t.id());
+        let before = t.seen.count();
+
+        assert_eq!(
+            exchange(proxy, &dev, b"hi").await,
+            (0x00, b"dev:hi".to_vec())
+        );
+        let loud = dev.to_uppercase() + ".";
+        assert_eq!(
+            exchange(proxy, &loud, b"hi").await,
+            (0x00, b"dev:hi".to_vec())
+        );
+        round_trip(proxy, &host, b"app").await;
+        assert_eq!(
+            t.seen.count() - before,
+            1,
+            "one connection for the app and its exposed hosts"
+        );
+
+        // Nothing exposed by that name: the server resets the stream.
+        let nope = ExposedLabel::from_str("nope").unwrap().host(t.id());
+        assert_eq!(exchange(proxy, &nope, b"hi").await, (0x00, Vec::new()));
+        // Exposed hosts of apps that aren't added go nowhere.
+        let unknown = ExposedLabel::from_str("dev")
+            .unwrap()
+            .host(SecretKey::generate().public());
+        assert_eq!(exchange(proxy, &unknown, b"hi").await.0, 0x04);
+        round_trip(proxy, &host, b"still fine").await;
+    });
+}
+
+#[test]
+fn servers_that_cant_expose_refuse_exposed_hosts() {
+    common::run(async {
+        let connector = Arc::new(connector(rand::random()));
+        let proxy = spawn_proxy(connector.clone()).await;
+        let dev = |id| ExposedLabel::from_str("dev").unwrap().host(id);
+
+        // Open mode, found out by the CONNECT for the exposed host, and once
+        // learned.
+        let dumbpipe = spawn_dumbpipe_listener(spawn_upstream().await).await;
+        let id = dumbpipe.id;
+        let host = connector.add(dumbpipe, Protocol::Auto);
+        assert_eq!(exchange(proxy, &dev(id), b"hi").await.0, 0x05);
+        round_trip(proxy, &host, b"app").await;
+        assert_eq!(connector.protocol(id), Some(Protocol::Dumbpipe));
+        assert_eq!(exchange(proxy, &dev(id), b"hi").await.0, 0x05);
+
+        // A paired-mode server from before exposed hosts: its welcome says
+        // nothing about them, and it would serve the app on any stream.
+        let endpoint = local_endpoint(vec![]).await;
+        let addr = endpoint.addr();
+        let _router = Router::builder(endpoint).accept(ALPN, OldServer).spawn();
+        let host = connector.add(addr.clone(), Protocol::Paired);
+        assert_eq!(
+            exchange(proxy, &host, b"hi").await,
+            (0x00, b"old:hi".to_vec())
+        );
+        assert_eq!(exchange(proxy, &dev(addr.id), b"hi").await.0, 0x05);
+        assert_eq!(
+            exchange(proxy, &host, b"hi").await,
+            (0x00, b"old:hi".to_vec())
+        );
+    });
+}
+
+/// `kith/0` as servers spoke it before exposed hosts: a welcome without
+/// `exposes`, and every stream to the app (here: "old:" plus what it read),
+/// whatever its header says. Lets every phone in.
+#[derive(Debug, Clone)]
+struct OldServer;
+
+impl ProtocolHandler for OldServer {
+    async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+        let mut welcome = conn.open_uni().await?;
+        write_frame(&mut welcome, &serde_json::json!({"version": 0}))
+            .await
+            .unwrap();
+        welcome.finish().unwrap();
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            tokio::spawn(async move {
+                let _: serde_json::Value = read_frame(&mut recv).await.unwrap();
+                let data = recv.read_to_end(1024).await.unwrap();
+                send.write_all(b"old:").await.unwrap();
+                send.write_all(&data).await.unwrap();
+                send.finish().unwrap();
+                send.stopped().await.ok();
+            });
+        }
+        Ok(())
+    }
 }
 
 #[test]

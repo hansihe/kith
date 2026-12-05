@@ -11,7 +11,9 @@
 //! The phone talks to each target from its own iroh endpoint, keyed with
 //! [`derive_backend_key`] from one master secret and the (app, server)
 //! pair, so servers can't tell they are talking to the same phone, nor a
-//! backend which other apps the phone uses it from. Endpoints are created
+//! backend which other apps the phone uses it from. What an app's own
+//! server exposes, at `<label>-<app id>.alt` ([`kith_proto::exposed`]),
+//! goes over that server's connection, with the same identity. Endpoints are created
 //! on first use and closed again once they have been idle for a while.
 //!
 //! Two protocols, see [`Protocol`]: dumbpipe's (open mode, a connection per
@@ -62,7 +64,10 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, TransportAddr};
 use kith_proto::close_code::NOT_PAIRED;
-use kith_proto::{AddLink, OpenStreamError, PairClientError, StreamHeader, derive_backend_key};
+use kith_proto::{
+    AddLink, ExposedLabel, OpenStreamError, PairClientError, StreamHeader, Welcome,
+    derive_backend_key,
+};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::{Notify, broadcast, watch};
 use tokio_stream::StreamExt;
@@ -228,10 +233,12 @@ impl TargetId {
         derive_backend_key(master, self.app, self.server)
     }
 
-    /// What starts every paired-mode stream.
+    /// What starts every paired-mode stream to the server's app or backend
+    /// (not to what it exposes).
     fn header(&self) -> StreamHeader {
         StreamHeader {
             from: (!self.is_own()).then_some(self.app),
+            exposed: None,
         }
     }
 }
@@ -817,21 +824,28 @@ impl IrohConnector {
             endpoint.close().await;
         }
     }
-
-    fn target(&self, host: &str) -> Option<Arc<Target>> {
-        let id = TargetId::from_host(host)?;
-        lock(&self.targets).get(&id).cloned()
-    }
 }
 
 #[async_trait]
 impl Connector for IrohConnector {
+    /// `<label>-<app>.alt`, what the app's own server exposes as `label`,
+    /// goes over that server's connection; see [`kith_proto::exposed`].
     async fn connect(&self, host: &str, _port: u16) -> Result<BoxStream, ConnectError> {
-        let target = self
-            .target(host)
-            .ok_or_else(|| ConnectError::UnknownHost(host.to_owned()))?;
-        target.open().await
+        let unknown = || ConnectError::UnknownHost(host.to_owned());
+        let (id, exposed) = match ExposedLabel::from_host(&normalize_host(host)) {
+            Some((app, label)) => (TargetId::own(app), Some(label)),
+            None => (TargetId::from_host(host).ok_or_else(unknown)?, None),
+        };
+        let target = lock(&self.targets).get(&id).cloned().ok_or_else(unknown)?;
+        target.open(exposed).await
     }
+}
+
+/// A CONNECT to an exposed host of a server that can't have one: an
+/// open-mode server, or one from before exposed hosts, which would take
+/// the stream for the app's own.
+fn exposes_nothing() -> ConnectError {
+    ConnectError::Refused(io::Error::other("the server exposes nothing"))
 }
 
 /// One registered target, and this phone's endpoint for it.
@@ -1003,6 +1017,8 @@ enum Dialed {
 #[derive(Clone)]
 struct KithConn {
     conn: Connection,
+    /// The server's [`Welcome::exposes`](kith_proto::Welcome::exposes).
+    exposes: bool,
     liveness: Arc<Liveness>,
 }
 
@@ -1086,15 +1102,25 @@ impl Target {
         lock(&self.state)
     }
 
-    async fn open(self: &Arc<Self>) -> Result<BoxStream, ConnectError> {
+    /// A stream to the server, or with `exposed` to what it exposes by that
+    /// label.
+    async fn open(
+        self: &Arc<Self>,
+        exposed: Option<ExposedLabel>,
+    ) -> Result<BoxStream, ConnectError> {
         self.fail_fast()?;
-        let lease = self.lease(true).await.map_err(ConnectError::Other)?;
         let protocol = self.state().effective_protocol();
+        if exposed.is_some() && protocol == Protocol::Dumbpipe {
+            return Err(exposes_nothing());
+        }
+        let lease = self.lease(true).await.map_err(ConnectError::Other)?;
         let result = match protocol {
             Protocol::Dumbpipe => self.dumbpipe_stream(lease, None, Instant::now()).await,
-            Protocol::Paired | Protocol::Auto => self.kith_stream(lease).await,
+            Protocol::Paired | Protocol::Auto => self.kith_stream(lease, exposed).await,
         };
-        if result.is_err() {
+        if let Err(e) = &result
+            && !matches!(e, ConnectError::Refused(_))
+        {
             // The server may have changed modes: ask it again next time.
             self.state().learned = None;
         }
@@ -1205,15 +1231,31 @@ impl Target {
         }
     }
 
-    /// A stream on the cached paired-mode connection. A connection that
-    /// turns out to be closed is replaced once, transparently.
-    async fn kith_stream(self: &Arc<Self>, lease: Lease) -> Result<BoxStream, ConnectError> {
+    /// A stream on the cached paired-mode connection, for `exposed` if set.
+    /// A connection that turns out to be closed is replaced once,
+    /// transparently.
+    async fn kith_stream(
+        self: &Arc<Self>,
+        lease: Lease,
+        exposed: Option<ExposedLabel>,
+    ) -> Result<BoxStream, ConnectError> {
         let started = Instant::now();
         let mut retried = false;
+        let header = StreamHeader {
+            exposed,
+            ..self.id.header()
+        };
         loop {
             let session = self.session(&lease);
             let kith = match session.wait().await {
+                Ok(Dialed::Kith(kith)) if header.exposed.is_some() && !kith.exposes => {
+                    return Err(exposes_nothing());
+                }
                 Ok(Dialed::Kith(kith)) => kith,
+                Ok(dumbpipe @ Dialed::Dumbpipe(_)) if header.exposed.is_some() => {
+                    self.release(&session, &Ok(dumbpipe));
+                    return Err(exposes_nothing());
+                }
                 Ok(Dialed::Dumbpipe(conn)) => {
                     self.forget(&session);
                     let conn = lock(&conn).take();
@@ -1224,11 +1266,12 @@ impl Target {
             };
             // Before the header goes out, so its acknowledgement counts.
             let heard = heard_on_selected(&kith.conn);
-            match kith_proto::open_stream(&kith.conn, &self.id.header()).await {
+            match kith_proto::open_stream(&kith.conn, &header).await {
                 Ok((send, recv)) => {
                     kith.liveness.expect_answer(heard);
                     debug!(
                         remote = %self.id,
+                        exposed = header.exposed.as_ref().map(ExposedLabel::as_str),
                         connect_ms = started.elapsed().as_millis() as u64,
                         path = %path_label(&kith.conn),
                         "kith stream open"
@@ -1622,14 +1665,20 @@ impl Target {
         addr: EndpointAddr,
         protocol: Protocol,
     ) -> Result<Dialed, DialError> {
-        let kith = |conn| KithConn {
+        let kith = |(conn, welcome): (Connection, Welcome)| KithConn {
             conn,
+            exposes: welcome.exposes,
             liveness: Arc::default(),
         };
         match protocol {
             Protocol::Paired => {
-                let conn = kith_proto::connect(endpoint, addr).await?;
-                return Ok(Dialed::Kith(kith(conn)));
+                let conn = endpoint
+                    .connect(addr, kith_proto::ALPN)
+                    .await
+                    .map_err(kith_proto::ConnectError::from)?;
+                return Ok(Dialed::Kith(kith(
+                    kith_proto::wait_for_welcome(conn).await?,
+                )));
             }
             Protocol::Dumbpipe => {
                 let conn = endpoint

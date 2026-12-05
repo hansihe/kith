@@ -28,7 +28,10 @@ pub async fn proxy_to_tcp(mut listener: KithListener, upstream: SocketAddr) {
     }
 }
 
-async fn forward(mut stream: KithStream, upstream: SocketAddr) -> io::Result<(u64, u64)> {
+pub(crate) async fn forward(
+    mut stream: KithStream,
+    upstream: SocketAddr,
+) -> io::Result<(u64, u64)> {
     let mut tcp = TcpStream::connect(upstream).await?;
     // Requests and responses are often small; don't hold them back.
     tcp.set_nodelay(true).ok();

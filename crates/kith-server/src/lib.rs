@@ -12,6 +12,9 @@
 //!   verified identity ([`ClientInfo`]), from a [`KithListener`]: serve it
 //!   with axum directly (feature `axum`, on by default) or forward it to a
 //!   local TCP port with [`proxy_to_tcp`].
+//! - The server can also expose other TCP servers (a dev server's port),
+//!   each at a host of its own, `<label>-<server id>.alt`, for the app's
+//!   pages: [`KithServer::expose`].
 //! - Feature `qr`: invite links as terminal QR codes (`Invite::qr`,
 //!   `render_qr`).
 //! - Feature `share`: a signed app's files for holders of its install
@@ -63,4 +66,4 @@ pub use stream::{ClientInfo, KithListener, KithStream};
 // Re-exported so apps use the exact versions this crate was built with.
 pub use iroh;
 pub use kith_proto;
-pub use kith_proto::{AddLink, InstallSecret, InviteToken, PairError};
+pub use kith_proto::{AddLink, ExposedLabel, InstallSecret, InviteToken, PairError};

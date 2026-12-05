@@ -95,6 +95,11 @@ Notes on the API:
   `link: LinkStyle::Full` adds the endpoint's direct addresses.
 - Without a running server (e.g. from a CLI sharing the `FileStore`), use
   `create_invite` and `invite_link`.
+- `KithServer::expose(label, addr)` exposes another TCP server (a dev
+  server's port, say) at `https://<label>-<endpoint id>.alt`, a site of
+  its own, as raw bytes; `unexpose` stops it. Labels are 1 to 10
+  characters of `a-z0-9` (`ExposedLabel`). The phone's windows don't load
+  exposed hosts yet; `kith socks` on a desktop reaches them.
 
 ## Features
 

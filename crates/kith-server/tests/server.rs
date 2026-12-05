@@ -469,7 +469,10 @@ fn axum_handlers_see_the_client() {
         let conn = connect(&phone, t.addr.clone()).await.unwrap();
 
         for from in [None, Some(SecretKey::generate().public())] {
-            let header = StreamHeader { from };
+            let header = StreamHeader {
+                from,
+                ..Default::default()
+            };
             let (mut send, mut recv) = open_stream(&conn, &header).await.unwrap();
             send.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
                 .await
@@ -499,6 +502,113 @@ async fn spawn_upstream() -> SocketAddr {
         }
     });
     addr
+}
+
+/// Sends `data` on a stream for `label`, half-closes, and returns what came
+/// back, or the stream's error.
+async fn exposed_round_trip(
+    conn: &Connection,
+    header: StreamHeader,
+    data: &[u8],
+) -> Result<Vec<u8>, String> {
+    let (mut send, mut recv) = open_stream(conn, &header).await.unwrap();
+    // The server may have reset the stream already.
+    send.write_all(data).await.ok();
+    send.finish().ok();
+    tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(64 * 1024))
+        .await
+        .expect("an answer or a reset")
+        .map_err(|e| e.to_string())
+}
+
+fn exposed(label: &str) -> StreamHeader {
+    StreamHeader {
+        exposed: Some(label.parse().unwrap()),
+        ..Default::default()
+    }
+}
+
+fn is_reset_with(result: Result<Vec<u8>, String>, code: iroh::endpoint::VarInt) -> bool {
+    matches!(result, Err(e) if e.contains(&format!("error {}", code.into_inner())))
+}
+
+#[test]
+fn exposed_streams_go_to_their_target() {
+    common::run(async {
+        let t = start_echo().await;
+        assert!(t.server.exposed().is_empty());
+        let target = spawn_upstream().await;
+        let dev: kith_server::ExposedLabel = "dev".parse().unwrap();
+        assert_eq!(t.server.expose(dev.clone(), target), None);
+        assert_eq!(t.server.exposed(), vec![(dev.clone(), target)]);
+
+        let phone = t.paired_phone().await;
+        let conn = iroh::Endpoint::connect(&phone, t.addr.clone(), ALPN)
+            .await
+            .unwrap();
+        let (conn, welcome) = kith_proto::wait_for_welcome(conn).await.unwrap();
+        assert!(welcome.exposes, "the server says it handles exposed hosts");
+
+        // To the target, not to the app (which echoes).
+        assert_eq!(
+            exposed_round_trip(&conn, exposed("dev"), b"hi")
+                .await
+                .unwrap(),
+            b"got:hi"
+        );
+        assert_eq!(echo(&conn, b"app").await, b"app");
+
+        // Nothing exposed by that name.
+        let other = exposed_round_trip(&conn, exposed("nope"), b"hi").await;
+        assert!(is_reset_with(other, UNAVAILABLE));
+
+        // Only an app's own server exposes anything.
+        let both = StreamHeader {
+            from: Some(SecretKey::generate().public()),
+            ..exposed("dev")
+        };
+        let both = exposed_round_trip(&conn, both, b"hi").await;
+        assert!(is_reset_with(both, PROTOCOL_ERROR));
+
+        // An invalid label in the header is a protocol error, as any bad header.
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let bad = br#"{"exposed":"DEV"}"#;
+        send.write_all(&(bad.len() as u16).to_be_bytes())
+            .await
+            .unwrap();
+        send.write_all(bad).await.unwrap();
+        let err = recv.read_to_end(1024).await.unwrap_err().to_string();
+        assert!(
+            err.contains(&format!("error {}", PROTOCOL_ERROR.into_inner())),
+            "{err}"
+        );
+
+        assert_eq!(t.server.unexpose(&dev), Some(target));
+        assert_eq!(t.server.unexpose(&dev), None);
+        let gone = exposed_round_trip(&conn, exposed("dev"), b"hi").await;
+        assert!(is_reset_with(gone, UNAVAILABLE));
+
+        // The connection is fine throughout.
+        assert_eq!(echo(&conn, b"ok").await, b"ok");
+    });
+}
+
+#[test]
+fn exposed_streams_work_without_a_listener() {
+    common::run(async {
+        // An app that only exposes things, with no pages of its own.
+        let t = start(KithServer::new(MemoryStore::new())).await;
+        t.server
+            .expose("5173".parse().unwrap(), spawn_upstream().await);
+        let phone = t.paired_phone().await;
+        let conn = connect(&phone, t.addr.clone()).await.unwrap();
+        assert_eq!(
+            exposed_round_trip(&conn, exposed("5173"), b"hi")
+                .await
+                .unwrap(),
+            b"got:hi"
+        );
+    });
 }
 
 #[test]

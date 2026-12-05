@@ -60,6 +60,8 @@ can add fields without a new ALPN.
    header is `{}` for an app's own server, and `{"from": "<app id>"}` when
    the server is a backend of that app (see [Hostnames](#hostnames)); a
    `from` that isn't an endpoint id in z-base-32 is a protocol error.
+   `{"exposed": "<label>"}` is for what the server exposes
+   ([Exposed hosts](#exposed-hosts)).
 4. A stream the server can't hand to the app is reset with code 4. An
    app that drops a stream without finishing it resets it (code 0), so the
    browser sees an aborted connection rather than a clean end.
@@ -194,6 +196,25 @@ A server that an app's pages use as a backend is at
 `<backend id>.<app id>.alt`: another origin, the same site. The same server
 used by two apps has two hosts. `<id>.<id>.alt` (the same id twice) isn't
 a host. See [design.md](design.md#apps-and-origins).
+
+### Exposed hosts
+
+`<label>-<app id>.alt` is what an iroh app's server exposes as `label`: 1
+to 10 characters of `a-z0-9`, so the whole is one DNS label of at most 63
+characters. Ids contain no hyphen: the last 52 characters before `.alt`
+are the app's id. The phone's windows don't load these yet
+([design.md](design.md#exposed-hosts-planned)).
+
+- `Welcome` is `{"version": 0, "exposes": true}` from a server that
+  handles exposed hosts (every `kith-server` since they exist). Without
+  it the phone refuses the app's exposed hosts, since a server that
+  ignores the field below would serve the app itself there. Open-mode
+  servers have none.
+- A stream for an exposed host goes over the app's connection, with
+  `{"exposed": "<label>"}` as its `StreamHeader` (never together with
+  `from`: a protocol error). A label that isn't 1 to 10 characters of
+  `a-z0-9` is a protocol error too; one the server doesn't expose resets
+  the stream with code 4.
 
 ## Phone keys
 
