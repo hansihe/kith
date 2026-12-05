@@ -139,7 +139,10 @@ app, by checking `Origin`:
   `kith-server`, that is `https://<ClientInfo::from>.alt`. A same-origin
   check refuses every request from the app.
 
-Or use CSRF tokens.
+Or use CSRF tokens. With `kith-server` and axum, `cross_site_guard` does
+it for every request, not only state-changing ones: a WebSocket handshake
+is a `GET`, and frames your pages embed can open WebSockets to your app.
+Use it if your server exposes anything ([below](#what-your-server-exposes)).
 
 ### Other notes
 
@@ -233,6 +236,38 @@ window.kith.addEventListener("backendschange", () => render(window.kith.backends
 - Each backend has a `connection` like the app's own (`kith.d.ts`).
 - A backend can set cookies for the app's whole site. Use `__Host-`
   cookies, or none, if your app adds backends you don't control.
+
+## What your server exposes
+
+An app's server can expose other things on its machine, a dev server's
+port say, for the app's pages to show in a frame (a preview of what an
+agent builds). With `kith-server`, `server.expose("dev".parse()?,
+"127.0.0.1:5173".parse()?)`; the page frames
+`https://dev-<app id>.alt`:
+
+```js
+const preview = document.createElement("iframe");
+preview.src = `https://dev-${location.host}/`;
+document.body.append(preview);
+```
+
+- It's another site, not part of your app's: no cookies, storage or
+  `window.kith` shared with your pages. The label is 1 to 10 characters of
+  `a-z0-9`; your server tells your pages which ones exist.
+- Kith shows it only in your app's frames, never as a page of its own,
+  and keeps its requests (also those of frames it makes, and its workers)
+  from your app and its backends. On the Mac, its WebSockets and the
+  requests of frames it makes without a host of their own
+  (`about:blank`, `srcdoc`) still arrive, cross-site: serve your app
+  behind `cross_site_guard`
+  ([above](#check-origin-on-state-changing-requests)), which refuses
+  them.
+- It is forwarded as raw bytes, so a dev server sees
+  `Host: dev-<app id>.alt` and may refuse it (Vite's `allowedHosts`), and
+  may refuse framing (`X-Frame-Options`).
+- In a frame it is a third party: its own `SameSite=Lax` and `Strict`
+  cookies aren't sent, and its storage is partitioned under your app.
+- `kith serve` can't expose anything yet.
 
 ## Signed apps: no server for the pages
 

@@ -185,6 +185,88 @@ test("the SOCKS username is the app a request is for, not its target", async () 
   assert.equal((await listeners.proxy(allowed)).username, APP);
 });
 
+const EXPOSED = `dev-${APP}`;
+const OTHER_EXPOSED = `web-${APP}`;
+const OTHERS_EXPOSED = `dev-${OTHER}`;
+// The frames above a document inside the exposed frame: it, then the app.
+const IN_EXPOSED = [{ url: http(EXPOSED), frameId: 1 }, { url: http(APP), frameId: 0 }];
+
+test("exposed hosts: only in their app's frames, and reaching only themselves", () => {
+  const { context } = load({ config: PROXY });
+  const xhr = (url, more) => ({ type: "xmlhttprequest", url, tabId: 1, ...more });
+  const cases = [
+    // [what, details, allowed]
+    // 1. Only ever a frame of its own app's pages.
+    ["the app framing it", { type: "sub_frame", url: http(EXPOSED), documentUrl: http(APP),
+      frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, true],
+    ["the app fetching from it", xhr(http(EXPOSED), { documentUrl: http(APP) }), true],
+    ["as the window's page", { type: "main_frame", url: http(EXPOSED), tabId: 1 }, false],
+    ["as the window's page, from the app", { type: "main_frame", url: http(EXPOSED), originUrl: http(APP), tabId: 1 }, false],
+    ["another app framing it", { type: "sub_frame", url: http(OTHERS_EXPOSED), documentUrl: http(APP),
+      frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, false],
+    ["another app's page framing this app's", { type: "sub_frame", url: http(EXPOSED), documentUrl: http(OTHER),
+      frameAncestors: [{ url: http(OTHER), frameId: 0 }], tabId: 1 }, false],
+    ["a third-party frame in the app framing it", { type: "sub_frame", url: http(EXPOSED),
+      documentUrl: "https://widget.example/", frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, false],
+    ["a page outside .alt fetching from it", xhr(http(EXPOSED), { documentUrl: "http://127.0.0.1:8080/" }), false],
+    ["Gecko's own load of it", xhr(http(EXPOSED), { tabId: -1 }), false],
+    // 2. Its pages reach it alone.
+    ["its page fetching from itself", xhr(http(EXPOSED, "/x"), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), true],
+    ["its page framing itself", { type: "sub_frame", url: http(EXPOSED, "/f"), documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, true],
+    ["its page fetching from the app", xhr(http(APP, "/api"), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), false],
+    ["its page framing the app", { type: "sub_frame", url: http(APP), documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, false],
+    ["its page fetching from the app's backend", xhr(http(BACKEND), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), false],
+    ["its page fetching from the app's other exposed host", xhr(http(OTHER_EXPOSED), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), false],
+    ["its page sending the window to the app", { type: "main_frame", url: http(APP), originUrl: http(EXPOSED), tabId: 1 }, false],
+    // What WebKit's rule list missed: frames without a host of their own.
+    ["an about:blank frame it made", xhr(http(APP), { documentUrl: "about:blank", frameAncestors: IN_EXPOSED }), false],
+    ["a srcdoc frame it made", xhr(http(APP), { documentUrl: "about:srcdoc", frameAncestors: IN_EXPOSED }), false],
+    ["a data: or sandboxed frame it made", xhr(http(APP), { frameAncestors: IN_EXPOSED }), false],
+    ["a blob: frame it made", xhr(http(APP), { documentUrl: `blob:${http(EXPOSED)}0c3e`, frameAncestors: IN_EXPOSED }), false],
+    ["a child frame it made, navigating to the app", { type: "sub_frame", url: http(APP),
+      documentUrl: "about:blank", frameAncestors: IN_EXPOSED, tabId: 1 }, false],
+    ["its worker (from a blob:)", xhr(http(APP), { documentUrl: `blob:${http(EXPOSED)}0c3e` }), false],
+    ["its worker (a script)", xhr(http(APP), { documentUrl: http(EXPOSED, "/worker.js") }), false],
+    ["its service worker", xhr(http(APP), { documentUrl: http(EXPOSED, "/sw.js"), tabId: -1 }), false],
+    ["its service worker fetching from itself", xhr(http(EXPOSED), { documentUrl: http(EXPOSED, "/sw.js"), tabId: -1 }), true],
+    ["an about:blank frame it made, fetching from it", xhr(http(EXPOSED), { documentUrl: "about:blank", frameAncestors: IN_EXPOSED }), true],
+    // Not exposed hosts: no hyphenated label, or not a 52-character id.
+    ["a host that only looks like one", xhr(http(`dev-x${APP}`), { documentUrl: http(APP) }), false],
+  ];
+  for (const [what, details, allowed] of cases) {
+    const why = context.crossAppRefusal(details);
+    assert.equal(why === null, allowed, `${what}: ${why ?? "allowed"}`);
+  }
+  // The app's own requests are as they were.
+  assert.equal(context.crossAppRefusal(xhr(http(APP), { documentUrl: http(APP) })), null);
+});
+
+test("exposed hosts: requests by and for them go as the exposed host", () => {
+  const { context } = load({ config: PROXY });
+  const xhr = (url, more) => ({ type: "xmlhttprequest", url, tabId: 1, ...more });
+  const cases = [
+    ["the app framing it", { type: "sub_frame", url: http(EXPOSED), documentUrl: http(APP),
+      frameAncestors: [{ url: http(APP), frameId: 0 }], tabId: 1 }, EXPOSED],
+    ["the app fetching from it", xhr(http(EXPOSED), { documentUrl: http(APP) }), EXPOSED],
+    ["its page fetching from itself", xhr(http(EXPOSED), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), EXPOSED],
+    // Refused anyway; if not, the tunnel would refuse it as well.
+    ["its page fetching from the app", xhr(http(APP), { documentUrl: http(EXPOSED),
+      frameAncestors: [{ url: http(APP), frameId: 0 }] }), EXPOSED],
+    ["a data: frame it made", xhr(http(APP), { frameAncestors: IN_EXPOSED }), EXPOSED],
+    ["its worker", xhr(http(APP), { documentUrl: `blob:${http(EXPOSED)}0c3e` }), EXPOSED],
+  ];
+  for (const [what, details, username] of cases) {
+    assert.equal(context.appOf(details), username, what);
+  }
+});
+
 // docs/review.md, "Next": an originUrl without a host (a sandboxed frame,
 // a data: document) passes as the app's own load. The app window's
 // onLoadRequest stops these today; the extension should too.

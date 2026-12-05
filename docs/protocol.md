@@ -202,8 +202,8 @@ a host. See [design.md](design.md#apps-and-origins).
 `<label>-<app id>.alt` is what an iroh app's server exposes as `label`: 1
 to 10 characters of `a-z0-9`, so the whole is one DNS label of at most 63
 characters. Ids contain no hyphen: the last 52 characters before `.alt`
-are the app's id. The phone's windows don't load these yet
-([design.md](design.md#exposed-hosts-planned)).
+are the app's id. Apps' pages show them in frames
+([design.md](design.md#exposed-hosts)).
 
 - `Welcome` is `{"version": 0, "exposes": true}` from a server that
   handles exposed hosts (every `kith-server` since they exist). Without

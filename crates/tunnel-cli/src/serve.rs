@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use kith_server::{
-    ClientRecord, FileStore, InviteOptions, KithServer, LinkStyle, QrStyle, REACHABLE_TIMEOUT,
-    Store, create_invite, invite_link, load_or_create_secret_key, proxy_to_tcp, render_qr,
+    ClientRecord, ExposedLabel, FileStore, InviteOptions, KithServer, LinkStyle, QrStyle,
+    REACHABLE_TIMEOUT, Store, create_invite, invite_link, load_or_create_secret_key, proxy_to_tcp,
+    render_qr,
 };
 use tracing::{debug, info, warn};
 use tunnel_core::iroh::endpoint::presets;
@@ -40,7 +41,12 @@ const REVALIDATE_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Runs the server until ctrl-c or SIGTERM. With `invite`, prints one on
 /// stderr once phones can reach the server.
-pub async fn run(upstream: SocketAddr, state: &Path, invite: Option<Invite>) -> anyhow::Result<()> {
+pub async fn run(
+    upstream: SocketAddr,
+    state: &Path,
+    invite: Option<Invite>,
+    expose: Vec<(ExposedLabel, SocketAddr)>,
+) -> anyhow::Result<()> {
     let key_path = state.join(KEY_FILE);
     let key = load_or_create_secret_key(&key_path)
         .with_context(|| format!("server key {}", key_path.display()))?;
@@ -53,6 +59,9 @@ pub async fn run(upstream: SocketAddr, state: &Path, invite: Option<Invite>) -> 
     let id = endpoint.id();
 
     let server = KithServer::new(store);
+    for (label, target) in expose {
+        server.expose(label, target);
+    }
     let listener = server.listener().expect("taken once");
     tokio::spawn(proxy_to_tcp(listener, upstream));
     let router = server.register(Router::builder(endpoint.clone())).spawn();
@@ -333,6 +342,18 @@ fn format_time(unix: u64) -> String {
 /// How long an invite is valid; `None`: it never expires.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Expiry(pub Option<Duration>);
+
+/// Parses `--expose`'s `LABEL=ADDR`.
+pub fn parse_expose(s: &str) -> Result<(ExposedLabel, SocketAddr), String> {
+    let (label, addr) = s
+        .split_once('=')
+        .ok_or_else(|| format!("{s:?}: expected LABEL=ADDR"))?;
+    let label = label.parse().map_err(|e| format!("{e}"))?;
+    let addr = addr
+        .parse()
+        .map_err(|e| format!("{addr:?}: not an address: {e}"))?;
+    Ok((label, addr))
+}
 
 /// Parses `never`, or a duration for [`parse_duration`].
 pub fn parse_expiry(s: &str) -> Result<Expiry, String> {

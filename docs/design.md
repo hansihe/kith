@@ -38,9 +38,9 @@ An app has one origin, `https://<app id>.alt`, and a source for its pages:
 
 Its pages can also talk to **backends**: iroh servers the user added to
 that app, each at `https://<backend id>.<app id>.alt` ([Backends](#backends)).
-Planned: its server can expose other things on its machine for the pages
-to frame, each at `https://<label>-<app id>.alt`, a site of its own
-([Exposed hosts](#exposed-hosts-planned)).
+Its server can also expose other things on its machine for the pages to
+frame, each at `https://<label>-<app id>.alt`, a site of its own
+([Exposed hosts](#exposed-hosts)).
 
 ```
  Phone: one app
@@ -255,12 +255,11 @@ own hosts, for the apps that really use several servers.
   `online`.
 - **An iroh app** can't switch: its pages come from its server.
 
-## Exposed hosts (planned)
+## Exposed hosts
 
-Partly built: the wire format, `kith-server`'s side (raw TCP targets) and
-the tunnel's routing. No window loads an exposed host yet, so only `kith
-socks` on a desktop reaches one; see the [roadmap](roadmap.md). An app's
-server can **expose**
+Built except for `kith serve` (whose `--expose`, `Host` rewriting and
+cross-site check are still to come, see the [roadmap](roadmap.md)): an
+app's server can **expose**
 other things running next to it, each at a host of its own, for the app's
 pages to show in a frame: a dev server on a port of the machine, say, in
 an app that runs coding agents there.
@@ -351,31 +350,53 @@ machine. Three layers refuse it:
   enough: a WebSocket handshake is a `GET`, and WebSockets have no CORS,
   so a framed page could talk to the app freely.
 - **Gecko**: the extension's cross-app check
-  ([The built-in extension](#the-built-in-extension)) learns both rules.
-  It already has the requesting document and the frames above it for
-  every request, and gives an exposed host's requests that host as their
-  SOCKS username, which the tunnel lets reach that host alone.
-- **WebKit**: a content rule list per window blocks requests to the app's
-  hosts whose frame is on an exposed host (`if-frame-url`), and the
-  navigation delegate refuses frame loads by the first rule and any load
-  of the app's hosts that an exposed frame starts. The rule list sees a
-  frame's own URL, not the frames above it, so requests from an
-  `about:blank`, `srcdoc`, `blob:` or `data:` frame inside an exposed one
-  get past it (tried on macOS 26); they arrive `cross-site`, and the
-  server's check refuses them.
+  ([The built-in extension](#the-built-in-extension)) has both rules. It
+  has the requesting document and the frames above it for every request,
+  so a request counts as an exposed host's when its document (a `blob:`
+  URL's too) or any frame above it is on one. Those requests, and the
+  frame's own load, go to the tunnel with the exposed host as their SOCKS
+  username, which reaches that host alone (an app's username reaches its
+  exposed hosts too, for the Mac).
+- **WebKit**: a content rule list (`AppProcess.guardExposedFrames`)
+  blocks requests to the app's origin and backends whose frame is on an
+  exposed host (`if-frame-url`), and the navigation delegate
+  (`AppWindow.exposedRefusal`) refuses exposed frames except from the
+  app's own pages, and any navigation or `window.open` an exposed page
+  starts to another `.alt` host (by the source frame's origin, which its
+  `about:blank` and `srcdoc` frames share). The rule list is compiled in
+  the background at launch; exposed frames are refused until it is in,
+  and for good where WebKit can't compile it (only tried on macOS 26;
+  macOS 14 and 15 have it untested). It sees a request's own frame, not
+  the frames above it, so requests from an `about:blank`, `srcdoc`,
+  `blob:`, `data:` or sandboxed frame inside an exposed one get past it,
+  and it doesn't apply to WebSockets at all (macOS 26). Those arrive
+  `cross-site`, and the server's check refuses them.
 
-What is left: on the Mac, such a nested frame can send a no-cors `GET`
-(an image, say) to one of the app's other backends, which has neither a
-shell rule nor an `Origin` to refuse it by, and can't read the answer.
-Backends shouldn't change anything on a `GET`.
+The device and desktop checks (check 15, [testing.md](testing.md))
+send every kind of request from an exposed frame, its nested frames and
+its workers at the app, with no server check in front: in Gecko none
+arrive. On the Mac 15 of 21 ways are refused, and the other six (the
+nested frames' requests and the page's WebSocket) arrive: the check
+passes only if each is `cross-site`.
+
+What is left, on the Mac only: such a nested frame can send a no-cors
+`GET` (an image, say) to one of the app's other backends, which has
+neither a shell rule nor an `Origin` to refuse it by, and can't read the
+answer (backends shouldn't change anything on a `GET`); and an exposed
+page's requests (not navigations) reach the app's other exposed hosts,
+which the rule list can't tell from its own.
 
 - **Cookies in a frame.** The exposed host is a third party in the app's
   window. Its storage is partitioned under the app's site, and its own
   `SameSite=Lax` and `Strict` cookies aren't sent, so a previewed app
   that logs in with such a cookie doesn't stay logged in. Cookies with
   `SameSite=None; Secure` work.
-- **Removing the app** clears its exposed hosts' data: the phone records
-  each label when it is first used.
+- **Removing the app** clears its exposed hosts' data with it: they are
+  only ever third parties in its window, so what they store is
+  partitioned under the app's site, and removing an app clears its whole
+  site (`clearDataFromBaseDomain` on Android). The phone keeps no list
+  of labels. On the Mac each app has its own data store, removed with
+  its bundle.
 - **Offline** and unknown labels are a failed frame load, which the app's
   page handles (it knows from its server what is exposed).
 

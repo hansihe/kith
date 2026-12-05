@@ -50,6 +50,11 @@ final class AppProcess: NSObject, NSApplicationDelegate, WKScriptMessageHandlerW
     /// The pages' scripts and the `kith` handler, for every window: a window
     /// opened by a page gets its opener's configuration, this with it.
     private let userContent = WKUserContentController()
+    /// Whether frames may show what the app's server exposes
+    /// (`<label>-<host>`): only once the rule list that keeps their
+    /// requests from the app is in (see `guardExposedFrames`). Stays false
+    /// where WebKit can't compile it.
+    private(set) var exposedFramesGuarded = false
     /// A runaway window.open loop stops here.
     static let maxWindows = 20
 
@@ -149,6 +154,7 @@ final class AppProcess: NSObject, NSApplicationDelegate, WKScriptMessageHandlerW
             }
         #endif
         installScript()
+        guardExposedFrames()
 
         let first = AppWindow(app: self, configuration: configuration, size: nil, after: nil)
         windows.append(first)
@@ -156,6 +162,47 @@ final class AppProcess: NSObject, NSApplicationDelegate, WKScriptMessageHandlerW
         NSApp.activate()
         first.load(pending ?? URL(string: config.startUrl) ?? URL(string: "https://\(host)/")!)
         pending = nil
+    }
+
+    /// What the app's server exposes (`<label>-<host>`, docs/design.md,
+    /// "Exposed hosts") is another site its pages show in frames. Their
+    /// requests carry this window's SOCKS username, so the tunnel can't
+    /// tell them from the app's: a content rule list blocks requests to the
+    /// app and its backends from a frame on an exposed host. It sees each
+    /// request's own frame only, so frames such a page makes without a
+    /// host of their own (about:blank, srcdoc, blob:, data:) get past it;
+    /// their requests are cross-site, which the server's check refuses.
+    ///
+    /// Compiled in the background, so it costs the launch nothing; exposed
+    /// frames are refused until it is in, and for good if WebKit can't
+    /// compile it (`if-frame-url` is new: tried on macOS 26 only).
+    private func guardExposedFrames() {
+        let app = NSRegularExpression.escapedPattern(for: host)
+        let exposedFrame = ["^https?://[a-z0-9]+-\(app)[:/]"]
+        let rules: [[String: Any]] = [
+            // The app's origin, and its backends.
+            "^https?://\(app)[:/]", "^https?://[a-z0-9.]+\\.\(app)[:/]",
+        ].map { target in
+            ["trigger": ["url-filter": target, "if-frame-url": exposedFrame], "action": ["type": "block"]]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: rules),
+            let json = String(data: data, encoding: .utf8)
+        else { return }
+        WKContentRuleListStore.default().compileContentRuleList(
+            forIdentifier: "exposed-frames-v1", encodedContentRuleList: json
+        ) { list, error in
+            DispatchQueue.main.async {
+                guard let list else {
+                    log.error(
+                        "EXPOSED_FRAMES_UNGUARDED \(String(describing: error), privacy: .public): their frames stay refused"
+                    )
+                    return
+                }
+                self.userContent.add(list)
+                self.exposedFramesGuarded = true
+                log.info("EXPOSED_FRAMES_GUARDED")
+            }
+        }
     }
 
     /// Network.framework's implicit context, made now. The proxy

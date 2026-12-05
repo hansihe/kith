@@ -24,6 +24,10 @@
 //! redirects, ...) to `/xapp` on a given host, which notes what arrives
 //! with its Host; `/xapp-hits?id=` lists that. `/xapp-page` runs them from
 //! a page outside `.alt` (the runner opens it on the loopback address).
+//!
+//! Exposed hosts (check 15): the servers in front also expose this app as
+//! `<label>-<server id>.alt`, and `/exposed` there, framed by the check
+//! page, sends the same requests at the app and at itself.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
@@ -58,6 +62,7 @@ const POLL_HTML: &str = include_str!("../static/poll.html");
 const ADD_BACKEND_HTML: &str = include_str!("../static/add-backend.html");
 const XAPP_JS: &str = include_str!("../static/xapp.js");
 const XAPP_PAGE_HTML: &str = include_str!("../static/xapp-page.html");
+const EXPOSED_HTML: &str = include_str!("../static/exposed.html");
 // Plain discs on distinct colours, so a screenshot shows which one is in
 // use: the 192 px "any" icon green, the 512 px one blue, the maskable one
 // orange (its disc inside the safe zone).
@@ -129,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
             get(|| async { asset("text/javascript", XAPP_JS) }),
         )
         .route("/xapp-page", get(|| async { Html(XAPP_PAGE_HTML) }))
+        .route("/exposed", get(|| async { Html(EXPOSED_HTML) }))
         .route("/manifest.webmanifest", get(manifest))
         .route("/manifest", post(set_manifest))
         .route("/icon-192.png", get(|| async { png(ICON_192_PNG) }))
@@ -671,12 +677,17 @@ async fn xapp_ws(
 
 fn note_xapp(state: &AppState, headers: &HeaderMap, id: &str, v: &str, method: &str) {
     let host = host_of(headers);
-    info!(%host, id, v, method, "xapp request arrived");
+    // What kith_server::cross_site_guard decides by (check 15).
+    let site = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    info!(%host, id, v, method, site, "xapp request arrived");
     state
         .xapp_hits
         .lock()
         .unwrap()
-        .push(json!({ "id": id, "host": host, "v": v, "method": method }));
+        .push(json!({ "id": id, "host": host, "v": v, "method": method, "site": site }));
 }
 
 async fn xapp_hits(State(state): State<Shared>, Query(q): Query<IdQuery>) -> Json<Vec<Value>> {

@@ -19,6 +19,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kith_proto::ExposedLabel;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
@@ -62,11 +63,15 @@ pub enum Auth {
     /// A fixed username and password; any host the connector knows.
     Fixed(Credentials),
     /// A password, with the username naming the app the connection is for,
-    /// as its host `<app id>.alt`. That username reaches the app's own host
-    /// and its backends (`<backend id>.<app id>.alt`), and nothing else, so
-    /// a browser that sends each app's requests with its own username can't
-    /// mix up apps (whose servers know the phone by the same identity
-    /// whichever page asks) even where its own checks miss a request.
+    /// as its host `<app id>.alt`. That username reaches the app's own host,
+    /// its backends (`<backend id>.<app id>.alt`) and what its server
+    /// exposes (`<label>-<app id>.alt`), and nothing else, so a browser that
+    /// sends each app's requests with its own username can't mix up apps
+    /// (whose servers know the phone by the same identity whichever page
+    /// asks) even where its own checks miss a request.
+    ///
+    /// The username can also be an exposed host, for the requests of its
+    /// pages: it reaches that host alone, so they can't reach the app.
     PerApp(Password),
 }
 
@@ -89,7 +94,9 @@ impl fmt::Debug for Password {
 }
 
 /// Whether a connection for `app` (an [`Auth::PerApp`] username) may reach
-/// `host`: the app's own host or one under it. Both normalized.
+/// `host`: the app's own host, one under it, or one it exposes
+/// (`<label>-<app>`). A username that is itself an exposed host reaches
+/// only that host. Both normalized.
 fn app_reaches(app: &str, host: &str) -> bool {
     let Some(id) = app.strip_suffix(".alt") else {
         return false;
@@ -97,10 +104,18 @@ fn app_reaches(app: &str, host: &str) -> bool {
     if id.is_empty() || id.contains('.') {
         return false;
     }
+    if id.contains('-') {
+        // An exposed host's pages.
+        return host == app;
+    }
     host == app
         || host
             .strip_suffix(app)
             .is_some_and(|sub| sub.len() > 1 && sub.ends_with('.'))
+        || host
+            .strip_suffix(app)
+            .and_then(|sub| sub.strip_suffix('-'))
+            .is_some_and(|label| label.parse::<ExposedLabel>().is_ok())
 }
 
 /// A fixed username and password, for [`Auth::Fixed`].
@@ -385,10 +400,35 @@ mod tests {
         ] {
             assert!(!app_reaches(app, host), "{host}");
         }
-        // Not even its own exposed hosts, which are other sites: until the
-        // shells keep their frames from reaching the app (docs/design.md,
-        // Exposed hosts), only `kith socks` on a desktop gets to them.
-        assert!(!app_reaches(app, "dev-abc.alt"));
+        // Its exposed hosts, which its windows frame (on the Mac with the
+        // app's username throughout), but not another app's.
+        for host in ["dev-abc.alt", "5173-abc.alt"] {
+            assert!(app_reaches(app, host), "{host}");
+        }
+        for host in [
+            "-abc.alt",
+            "Dev-abc.alt",
+            "a-b-abc.alt",
+            "abcdefghijk-abc.alt",
+            "dev-other.alt",
+            "dev-xabc.alt",
+            "dev.abc.alt-",
+        ] {
+            assert!(!app_reaches(app, host), "{host}");
+        }
+        // An exposed host's own pages reach it alone: not the app, its
+        // backends or the app's other exposed hosts.
+        let exposed = "dev-abc.alt";
+        assert!(app_reaches(exposed, exposed));
+        for host in [
+            "abc.alt",
+            "b1.abc.alt",
+            "x.dev-abc.alt",
+            "web-abc.alt",
+            "other.alt",
+        ] {
+            assert!(!app_reaches(exposed, host), "{host}");
+        }
         // A username that isn't an app's host reaches nothing, not even
         // its own name.
         for user in ["", "alt", ".alt", "b1.abc.alt", "example.com", "u"] {

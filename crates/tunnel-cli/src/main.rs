@@ -209,6 +209,12 @@ struct Serve {
     invite: bool,
     #[command(flatten)]
     invite_args: InviteArgs,
+    /// Expose another local TCP server as `<label>-<server id>.alt`, as raw
+    /// bytes (`LABEL=ADDR`, repeatable). Hidden: for the end-to-end checks
+    /// until `kith serve` refuses other sites' requests to the upstream
+    /// (docs/roadmap.md, exposed hosts, step 4).
+    #[arg(long, hide = true, value_name = "LABEL=ADDR", value_parser = serve::parse_expose)]
+    expose: Vec<(kith_server::ExposedLabel, SocketAddr)>,
 }
 
 /// Options of an invite, for `kith serve invite` and `kith serve
@@ -418,13 +424,14 @@ async fn main() -> anyhow::Result<()> {
             state: Some(state),
             invite,
             invite_args,
+            expose,
         }) => {
             anyhow::ensure!(
                 invite || invite_args.is_empty(),
                 "--label, --expires, --uses, --light and --full need --invite"
             );
             let invite = invite.then(|| invite_args.into_invite(true));
-            serve::run(upstream, &state, invite).await
+            serve::run(upstream, &state, invite, expose).await
         }
         Command::Serve(Serve {
             command: Some(command),
