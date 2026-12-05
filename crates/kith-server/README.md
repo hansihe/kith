@@ -110,7 +110,10 @@ Notes on the API:
   check it, like Vite's `server.allowedHosts`, need to allow it), and a
   target that refuses framing (`X-Frame-Options`, `frame-ancestors`)
   stays refused. Put `cross_site_guard` in front of your own routes, since
-  the exposed pages are in your app's frames.
+  the exposed pages are in your app's frames. To serve an exposed host
+  yourself, `expose(label, ExposeTarget::Listener)`: its streams come to
+  your listener with `ClientInfo::exposed` set, and `cross_site_guard`
+  lets in only its own pages and your app's.
 
 ## Features
 

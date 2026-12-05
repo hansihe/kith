@@ -300,8 +300,16 @@ an app that runs coding agents there.
   backends would need both ids in the host, which doesn't fit.
 - **In `kith-server`**: `KithServer::expose(label, target)` and
   `unexpose(label)`, at any time. Streams for an exposed host go to its
-  target and never to the app's listener. The target is a local TCP port,
-  by default as raw bytes. Dev servers often refuse a `Host` they don't
+  target: a local TCP port, by default as raw bytes, or the app's own
+  listener (`ExposeTarget::Listener`), with the label in
+  `ClientInfo::exposed`, for an app that serves it itself and wants to
+  know the phone. Labels exposed elsewhere never reach the listener: an
+  app that doesn't look at `exposed` would serve itself there, the
+  confusion `Welcome`'s field avoids. For those, `cross_site_guard`
+  takes the exposed host's own origin and the app's (whose pages may call
+  it, not only frame it), and requests without `Origin`, as for backends:
+  the frame's load is cross-site. The app's id comes from the request's
+  `Host`, since streams don't carry the server's. Dev servers often refuse a `Host` they don't
   know and check `Origin` on WebSockets (Vite does both), and may forbid
   framing, so a target can ask for HTTP handling instead: `Host` and
   `Origin` rewritten to the target's, `X-Frame-Options` and CSP

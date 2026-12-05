@@ -23,6 +23,14 @@
 //!   for its own site. Requests without an `Origin` (an image, say) pass:
 //!   their page can't read the answer, so a backend shouldn't change
 //!   anything on a `GET`.
+//! - To a host the server exposes and serves itself
+//!   (`https://<label>-<server id>.alt`, with [`ClientInfo::exposed`]):
+//!   `Origin`, if there is one, must be that host's own or the app's,
+//!   which frames it and may call it. As for backends, requests without an
+//!   `Origin` pass: among them the app's frame loading the page. The
+//!   app's id comes from the request's host, which a page can't change
+//!   either; a host that isn't `<label>-<app>.alt` for this label lets no
+//!   `Origin` in.
 
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -30,7 +38,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use tracing::{debug, error};
 
-use crate::ClientInfo;
+use crate::{ClientInfo, ExposedLabel};
 
 /// Middleware that answers `403 Forbidden` to requests other sites' pages
 /// made (see [the module](self)), for
@@ -59,7 +67,12 @@ pub async fn cross_site_guard(req: Request, next: Next) -> Response {
         );
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    if let Some(why) = cross_site_refusal(req.headers(), client) {
+    // HTTP/2 has the host in the URI, HTTP/1.1 in `Host`.
+    let host = req
+        .uri()
+        .host()
+        .or_else(|| req.headers().get(header::HOST)?.to_str().ok());
+    if let Some(why) = refusal(req.headers(), host, client) {
         debug!(client = %client.id.fmt_short(), method = %req.method(), uri = %req.uri(), "refused: {why}");
         return (StatusCode::FORBIDDEN, "Not from this app's pages.\n").into_response();
     }
@@ -68,8 +81,32 @@ pub async fn cross_site_guard(req: Request, next: Next) -> Response {
 
 /// Why [`cross_site_guard`] refuses a request with these headers from
 /// `client`, or `None` if it lets it through. For servers that don't use
-/// axum's middleware.
+/// axum's middleware. The host is the `Host` header's: with HTTP/2, add
+/// the URI's as `Host`.
 pub fn cross_site_refusal(headers: &HeaderMap, client: &ClientInfo) -> Option<String> {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+    refusal(headers, host, client)
+}
+
+fn refusal(headers: &HeaderMap, host: Option<&str>, client: &ClientInfo) -> Option<String> {
+    if let Some(label) = &client.exposed {
+        let origin = headers.get(header::ORIGIN)?;
+        let app = host
+            .and_then(|h| ExposedLabel::from_host(&normalize_host(h)))
+            .filter(|(_, l)| l == label)
+            .map(|(app, _)| app);
+        let allowed = app.is_some_and(|app| {
+            let origin = origin.as_bytes();
+            origin == format!("https://{}", label.host(app)).as_bytes()
+                || origin == format!("https://{}.alt", app.to_z32()).as_bytes()
+        });
+        return (!allowed).then(|| {
+            format!(
+                "Origin {} isn't {label}'s or its app's (host {host:?})",
+                String::from_utf8_lossy(origin.as_bytes())
+            )
+        });
+    }
     match client.from {
         None => match headers.get("sec-fetch-site").map(|v| v.as_bytes()) {
             None | Some(b"same-origin" | b"none") => None,
@@ -86,6 +123,15 @@ pub fn cross_site_refusal(headers: &HeaderMap, client: &ClientInfo) -> Option<St
             })
         }
     }
+}
+
+/// Lowercase, without port or trailing dot.
+fn normalize_host(host: &str) -> String {
+    let host = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => host,
+    };
+    host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase()
 }
 
 #[cfg(test)]
@@ -108,6 +154,7 @@ mod tests {
         let client = ClientInfo {
             id: SecretKey::generate().public(),
             from: None,
+            exposed: None,
         };
         let refused =
             |pairs: &[(&'static str, &str)]| cross_site_refusal(&headers(pairs), &client).is_some();
@@ -130,6 +177,7 @@ mod tests {
         let client = ClientInfo {
             id: SecretKey::generate().public(),
             from: Some(app),
+            exposed: None,
         };
         let refused =
             |pairs: &[(&'static str, &str)]| cross_site_refusal(&headers(pairs), &client).is_some();
@@ -153,6 +201,64 @@ mod tests {
             &own.to_uppercase(),
         ] {
             assert!(refused(&[("origin", origin)]), "{origin}");
+        }
+    }
+
+    #[test]
+    fn an_exposed_host_takes_its_own_origin_and_its_apps() {
+        let app = SecretKey::generate().public();
+        let dev: ExposedLabel = "dev".parse().unwrap();
+        let client = ClientInfo {
+            id: SecretKey::generate().public(),
+            from: None,
+            exposed: Some(dev.clone()),
+        };
+        let host = dev.host(app);
+        let refused = |host: Option<&str>, pairs: &[(&'static str, &str)]| {
+            refusal(&headers(pairs), host, &client).is_some()
+        };
+        let own = format!("https://{host}");
+        let apps = format!("https://{}.alt", app.to_z32());
+        let h = Some(host.as_str());
+
+        assert!(!refused(h, &[]), "not a browser");
+        // The app's frame loading it: cross-site, no Origin.
+        assert!(!refused(h, &[("sec-fetch-site", "cross-site")]));
+        assert!(!refused(
+            h,
+            &[("origin", &own), ("sec-fetch-site", "same-origin")]
+        ));
+        assert!(!refused(
+            h,
+            &[("origin", &apps), ("sec-fetch-site", "cross-site")]
+        ));
+        // Hosts as browsers send them.
+        let upper = format!("{}:443", host.to_uppercase());
+        assert!(!refused(Some(&upper), &[("origin", &own)]));
+        assert!(!refused(Some(&format!("{host}.")), &[("origin", &own)]));
+
+        let other_app = format!("https://{}.alt", SecretKey::generate().public().to_z32());
+        let sibling = format!("https://web-{}.alt", app.to_z32());
+        let backend = format!(
+            "https://{}.{}.alt",
+            SecretKey::generate().public().to_z32(),
+            app.to_z32()
+        );
+        for origin in [
+            other_app.as_str(),
+            &sibling,
+            &backend,
+            "null",
+            "https://example.com",
+            &own.to_uppercase(),
+        ] {
+            assert!(refused(h, &[("origin", origin)]), "{origin}");
+        }
+        // A host that isn't this label's lets no Origin in.
+        let web = format!("web-{}.alt", app.to_z32());
+        for host in [None, Some("example.com"), Some(web.as_str())] {
+            assert!(refused(host, &[("origin", &own)]), "{host:?}");
+            assert!(!refused(host, &[]), "{host:?}, no Origin");
         }
     }
 }

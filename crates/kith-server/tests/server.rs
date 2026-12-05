@@ -20,8 +20,8 @@ use kith_proto::{
     open_stream, pair,
 };
 use kith_server::{
-    ClientRecord, Hooks, InviteOptions, KithListener, KithProtocol, KithServer, LinkStyle,
-    MemoryStore, invite_link, proxy_to_tcp,
+    ClientRecord, ExposeTarget, Hooks, InviteOptions, KithListener, KithProtocol, KithServer,
+    LinkStyle, MemoryStore, invite_link, proxy_to_tcp,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -452,9 +452,13 @@ fn axum_handlers_see_the_client() {
         let app = axum::Router::new().route(
             "/",
             get(|ConnectInfo(client): ConnectInfo<ClientInfo>| async move {
-                format!("id={} from={:?}", client.id, client.from)
+                format!(
+                    "id={} from={:?} exposed={:?}",
+                    client.id, client.from, client.exposed
+                )
             }),
         );
+        server.expose("dev".parse().unwrap(), ExposeTarget::Listener);
         let listener = server.listener().unwrap();
         tokio::spawn(async move {
             axum::serve(
@@ -468,10 +472,14 @@ fn axum_handlers_see_the_client() {
         let phone = t.paired_phone().await;
         let conn = connect(&phone, t.addr.clone()).await.unwrap();
 
-        for from in [None, Some(SecretKey::generate().public())] {
+        for (from, label) in [
+            (None, None),
+            (Some(SecretKey::generate().public()), None),
+            (None, Some("dev")),
+        ] {
             let header = StreamHeader {
                 from,
-                ..Default::default()
+                exposed: label.map(|l| l.parse().unwrap()),
             };
             let (mut send, mut recv) = open_stream(&conn, &header).await.unwrap();
             send.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
@@ -480,7 +488,14 @@ fn axum_handlers_see_the_client() {
             let response = String::from_utf8(recv.read_to_end(64 * 1024).await.unwrap()).unwrap();
             assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
             let body = response.split("\r\n\r\n").nth(1).unwrap();
-            assert_eq!(body, format!("id={} from={from:?}", phone.id()));
+            assert_eq!(
+                body,
+                format!(
+                    "id={} from={from:?} exposed={:?}",
+                    phone.id(),
+                    header.exposed
+                )
+            );
         }
     });
 }
@@ -490,7 +505,12 @@ fn axum_handlers_see_the_client() {
 #[cfg(feature = "axum")]
 async fn status_of(conn: &Connection, header: &StreamHeader, extra: &str) -> String {
     let (mut send, mut recv) = open_stream(conn, header).await.unwrap();
-    let request = format!("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n");
+    let host = if extra.contains("Host:") {
+        ""
+    } else {
+        "Host: x\r\n"
+    };
+    let request = format!("GET / HTTP/1.1\r\n{host}Connection: close\r\n{extra}\r\n");
     send.write_all(request.as_bytes()).await.unwrap();
     let Ok(response) = recv.read_to_end(64 * 1024).await else {
         return String::new();
@@ -570,6 +590,40 @@ fn cross_site_guard_refuses_other_sites_requests() {
             forbidden
         );
         assert_eq!(hits.load(Ordering::SeqCst), 4);
+
+        // What the server exposes and serves itself: its own pages and the
+        // app's, by the host the request went to.
+        let dev: kith_server::ExposedLabel = "dev".parse().unwrap();
+        t.server.expose(dev.clone(), ExposeTarget::Listener);
+        let exposed = StreamHeader {
+            exposed: Some(dev.clone()),
+            ..Default::default()
+        };
+        let host = dev.host(t.addr.id);
+        let with = |origin: &str| format!("Host: {host}\r\nOrigin: {origin}\r\n");
+        let app_origin = format!("https://{}.alt", t.addr.id.to_z32());
+        assert_eq!(
+            status_of(&conn, &exposed, &with(&format!("https://{host}"))).await,
+            ok
+        );
+        assert_eq!(status_of(&conn, &exposed, &with(&app_origin)).await, ok);
+        // The app's frame loading it.
+        let frame = format!("Host: {host}\r\nSec-Fetch-Site: cross-site\r\n");
+        assert_eq!(status_of(&conn, &exposed, &frame).await, ok);
+        assert_eq!(hits.load(Ordering::SeqCst), 7);
+        let sibling = format!(
+            "https://{}",
+            "web"
+                .parse::<kith_server::ExposedLabel>()
+                .unwrap()
+                .host(t.addr.id)
+        );
+        assert_eq!(status_of(&conn, &exposed, &with(&sibling)).await, forbidden);
+        assert_eq!(
+            status_of(&conn, &exposed, &with("https://example.com")).await,
+            forbidden
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 7);
     });
 }
 
@@ -656,7 +710,10 @@ fn exposed_streams_go_to_their_target() {
         let target = spawn_upstream().await;
         let dev: kith_server::ExposedLabel = "dev".parse().unwrap();
         assert_eq!(t.server.expose(dev.clone(), target), None);
-        assert_eq!(t.server.exposed(), vec![(dev.clone(), target)]);
+        assert_eq!(
+            t.server.exposed(),
+            vec![(dev.clone(), ExposeTarget::Tcp(target))]
+        );
 
         let phone = t.paired_phone().await;
         let conn = iroh::Endpoint::connect(&phone, t.addr.clone(), ALPN)
@@ -699,7 +756,7 @@ fn exposed_streams_go_to_their_target() {
             "{err}"
         );
 
-        assert_eq!(t.server.unexpose(&dev), Some(target));
+        assert_eq!(t.server.unexpose(&dev), Some(ExposeTarget::Tcp(target)));
         assert_eq!(t.server.unexpose(&dev), None);
         let gone = exposed_round_trip(&conn, exposed("dev"), b"hi").await;
         assert!(is_reset_with(gone, UNAVAILABLE));
@@ -724,6 +781,65 @@ fn exposed_streams_work_without_a_listener() {
                 .unwrap(),
             b"got:hi"
         );
+    });
+}
+
+#[test]
+fn exposed_streams_can_come_to_the_listener() {
+    common::run(async {
+        let server = KithServer::new(MemoryStore::new());
+        let mut listener = server.listener().unwrap();
+        let t = start(server).await;
+        let dev: kith_server::ExposedLabel = "dev".parse().unwrap();
+        assert_eq!(t.server.expose(dev.clone(), ExposeTarget::Listener), None);
+        let phone = t.paired_phone().await;
+        let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+        let (mut send, _recv) = open_stream(&conn, &exposed("dev")).await.unwrap();
+        send.write_all(b"hi").await.unwrap();
+        let (_, client) = listener.accept().await.unwrap();
+        assert_eq!(client.id, phone.id());
+        assert_eq!(client.exposed, Some(dev.clone()));
+        assert_eq!(client.from, None);
+
+        // Labels not exposed never reach the listener.
+        let other = exposed_round_trip(&conn, exposed("nope"), b"hi").await;
+        assert!(is_reset_with(other, UNAVAILABLE));
+        let (mut send, _recv) = open_stream(&conn, &StreamHeader::default()).await.unwrap();
+        send.write_all(b"app").await.unwrap();
+        let (_, client) = listener.accept().await.unwrap();
+        assert_eq!(client.exposed, None, "the app's own stream comes next");
+
+        // Exposed elsewhere now.
+        let target = spawn_upstream().await;
+        assert_eq!(t.server.expose(dev, target), Some(ExposeTarget::Listener));
+        assert_eq!(
+            exposed_round_trip(&conn, exposed("dev"), b"hi")
+                .await
+                .unwrap(),
+            b"got:hi"
+        );
+    });
+}
+
+#[test]
+fn proxy_to_tcp_refuses_exposed_streams() {
+    common::run(async {
+        let server = KithServer::new(MemoryStore::new());
+        tokio::spawn(proxy_to_tcp(
+            server.listener().unwrap(),
+            spawn_upstream().await,
+        ));
+        server.expose("dev".parse().unwrap(), ExposeTarget::Listener);
+        let t = start(server).await;
+        let phone = t.paired_phone().await;
+        let conn = connect(&phone, t.addr.clone()).await.unwrap();
+        let refused = exposed_round_trip(&conn, exposed("dev"), b"hi").await;
+        assert!(is_reset_with(refused, UNAVAILABLE));
+        let (mut send, mut recv) = open_stream(&conn, &StreamHeader::default()).await.unwrap();
+        send.write_all(b"app").await.unwrap();
+        send.finish().unwrap();
+        assert_eq!(recv.read_to_end(1024).await.unwrap(), b"got:app");
     });
 }
 

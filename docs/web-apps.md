@@ -265,6 +265,12 @@ document.body.append(preview);
 - It is forwarded as raw bytes, so a dev server sees
   `Host: dev-<app id>.alt` and may refuse it (Vite's `allowedHosts`), and
   may refuse framing (`X-Frame-Options`).
+- Or serve it yourself: `server.expose(label, ExposeTarget::Listener)`
+  sends its streams to your listener, with `ClientInfo::exposed` set to
+  the label (and `id`, the phone, as for your app). Serve them as that
+  site, not as your app. `cross_site_guard` lets in its own pages, your
+  app's, and requests without an `Origin` (its frame loading, among them);
+  `proxy_to_tcp` refuses them, as its upstream is your app.
 - In a frame it is a third party: its own `SameSite=Lax` and `Strict`
   cookies aren't sent, and its storage is partitioned under your app.
 - `kith serve` can't expose anything yet.

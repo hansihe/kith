@@ -64,7 +64,7 @@ pub use key::{load_or_create_secret_key, save_new_secret_key};
 pub use proxy::proxy_to_tcp;
 #[cfg(feature = "qr")]
 pub use qr::{QrStyle, render_qr};
-pub use server::{Hooks, KithProtocol, KithServer, PairProtocol};
+pub use server::{ExposeTarget, Hooks, KithProtocol, KithServer, PairProtocol};
 #[cfg(feature = "share")]
 pub use share::{ShareEvent, ShareProtocol, ShareServer};
 pub use store::{ClientRecord, InviteRecord, MemoryStore, SPENT_INVITE_RETENTION, Store, UnixTime};

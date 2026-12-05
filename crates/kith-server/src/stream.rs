@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use iroh::EndpointId;
 use iroh::endpoint::{RecvStream, SendStream, VarInt};
+use kith_proto::ExposedLabel;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc;
 
@@ -41,6 +42,14 @@ pub struct ClientInfo {
     /// phone, without depending on a browser. Each app has its own phone
     /// identity, so `id` already differs per app; this says which app it is.
     pub from: Option<EndpointId>,
+    /// What the stream is for when it isn't the app: the label of a host
+    /// this server exposes as [`ExposeTarget::Listener`], reached at
+    /// `<label>-<server id>.alt` ([`ExposedLabel::host`]). Another site
+    /// than the app's, so serve it as another site, not as the app. Never
+    /// together with [`from`](Self::from).
+    ///
+    /// [`ExposeTarget::Listener`]: crate::ExposeTarget::Listener
+    pub exposed: Option<ExposedLabel>,
 }
 
 /// One browser connection: a bidirectional QUIC stream, after its header.
