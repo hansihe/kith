@@ -188,6 +188,11 @@ impl KithServer {
     /// same identity, but it is another site than the app's: it shares no
     /// cookies or storage with the app's pages. Phones reach it only
     /// through this server, as long as the server runs.
+    ///
+    /// The app's pages show it in a frame, from where its requests to the
+    /// app go out with the phone's identity: serve the app behind
+    /// [`cross_site_guard`](crate::cross_site_guard) (feature `axum`),
+    /// which refuses them.
     pub fn expose(&self, label: ExposedLabel, target: SocketAddr) -> Option<SocketAddr> {
         info!(%label, %target, "exposed");
         lock(&self.inner.exposed).insert(label, target)

@@ -336,16 +336,20 @@ forgery against a server that, in the example, can start agents on the
 machine. Three layers refuse it:
 
 - **The server**, which is the one to rely on: it works the same for
-  every shell, and a page can't forge what it checks. `kith-server` gets a
-  layer that refuses a request to the app's origin unless its
-  `Sec-Fetch-Site` is `same-origin` or `none` (or absent: not a browser).
-  The browser sends that header with every request, also those without
-  an `Origin` (images, frames, no-cors fetches). The layer is on by
-  default where `kith-server` serves HTTP itself, and `kith serve` applies
-  it in front of the upstream app. A server used as a backend checks
-  `Origin` instead (the app's, when there is one), since WebKit calls the
-  app's own requests to a backend `cross-site`; that is the CORS layer on
-  the roadmap.
+  every shell, and a page can't forge what it checks. `kith-server`'s
+  `cross_site_guard` (axum middleware; `cross_site_refusal` without axum)
+  refuses a request to the app's origin unless its `Sec-Fetch-Site` is
+  `same-origin` or `none` (or absent: not a browser). The browser sends
+  that header with every request, also those without an `Origin` (images,
+  frames, no-cors fetches). A server used as a backend (`ClientInfo::from`)
+  checks `Origin` instead, if there is one, against the app's, since
+  WebKit calls the app's own requests to a backend `cross-site`. An app
+  embedding `kith-server` applies it (the examples do); `kith serve`
+  applies it in front of the upstream app once it can expose anything
+  (with `--expose`), since it then parses requests anyway. Checking
+  `Origin` on state-changing requests alone, as apps did before, isn't
+  enough: a WebSocket handshake is a `GET`, and WebSockets have no CORS,
+  so a framed page could talk to the app freely.
 - **Gecko**: the extension's cross-app check
   ([The built-in extension](#the-built-in-extension)) learns both rules.
   It already has the requesting document and the frames above it for

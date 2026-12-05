@@ -31,7 +31,9 @@ use axum::extract::ConnectInfo;
 use axum::routing::get;
 use kith_server::iroh::endpoint::presets;
 use kith_server::iroh::{Endpoint, protocol};
-use kith_server::{ClientInfo, FileStore, InviteOptions, KithServer, load_or_create_secret_key};
+use kith_server::{
+    ClientInfo, FileStore, InviteOptions, KithServer, cross_site_guard, load_or_create_secret_key,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -53,7 +55,11 @@ async fn main() -> anyhow::Result<()> {
     let invite = server.invite(&endpoint, InviteOptions::default()).await?;
     eprintln!("{}\n{invite}", invite.qr()?);
 
-    let app = axum::Router::new().route("/", get(hello));
+    // The phone's identity comes with every request, like a cookie: refuse
+    // those that other sites' pages made (a page the app shows in a frame).
+    let app = axum::Router::new()
+        .route("/", get(hello))
+        .layer(axum::middleware::from_fn(cross_site_guard));
     axum::serve(
         server.listener().expect("taken once"),
         app.into_make_service_with_connect_info::<ClientInfo>(),
@@ -133,10 +139,14 @@ after changing the store from another process, call
   server.
 - The id comes with every request from that phone, like a cookie. The Kith
   app refuses requests to your app from other apps' pages, but not from
-  frames your pages embed, and other clients (such as `kith socks` on a
-  desktop) refuse nothing. **Check `Origin` on state-changing requests**,
-  as for CSRF in any web app: `https://<endpoint id>.alt` for your own
-  pages; for a backend, `https://<ClientInfo::from>.alt`.
+  frames your pages embed (what your server exposes, for one), and other
+  clients (such as `kith socks` on a desktop) refuse nothing. **Use
+  `cross_site_guard`** (`axum::middleware::from_fn(cross_site_guard)`,
+  with `ClientInfo` as connect info): it refuses requests to your app
+  unless `Sec-Fetch-Site` says the app's own pages made them, and requests
+  to a backend whose `Origin` isn't the calling app's. Checking `Origin` on
+  state-changing requests alone misses WebSocket handshakes and other
+  `GET`s. Without axum, `cross_site_refusal` is the same check.
 - Requests arrive with `Host: <endpoint id>.alt`, or
   `Host: <endpoint id>.<app id>.alt` when your server is another app's
   backend.

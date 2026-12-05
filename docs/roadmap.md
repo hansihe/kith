@@ -18,13 +18,15 @@ in no particular order within each group.
   1. ~~the hostname, the stream header and `Welcome` field, and
      `KithServer::expose` with raw TCP targets~~ (built; the tunnel routes
      them, no window loads them);
-  2. the `Sec-Fetch-Site` layer in `kith-server` and `kith serve`, before
-     any shell frames an exposed host;
+  2. ~~the `Sec-Fetch-Site` check in `kith-server`, before any shell
+     frames an exposed host~~ (built: `cross_site_guard`; `kith serve`'s
+     comes with step 4, as it can't expose anything before);
   3. framing: `frame_allowed`, the extension's two rules, WebKit's rule
      list and navigation checks (to be tried on macOS 14, the oldest
      supported), clearing exposed hosts' data with the app;
   4. HTTP handling for targets (`Host` and `Origin` rewriting, framing
-     headers removed) and `kith serve --expose`.
+     headers removed) and `kith serve --expose`, with the cross-site check
+     in front of `kith serve`'s upstream.
 
   Later: from a signed app's default backend.
 - **npm package for [`web/kith.d.ts`](../web/kith.d.ts)**, so apps don't

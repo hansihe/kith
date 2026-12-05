@@ -15,6 +15,9 @@
 //! - The server can also expose other TCP servers (a dev server's port),
 //!   each at a host of its own, `<label>-<server id>.alt`, for the app's
 //!   pages: [`KithServer::expose`].
+//! - [`cross_site_guard`] (feature `axum`) refuses requests that other
+//!   sites' pages made with the phone's identity, such as those of a page
+//!   the app shows in a frame.
 //! - Feature `qr`: invite links as terminal QR codes (`Invite::qr`,
 //!   `render_qr`).
 //! - Feature `share`: a signed app's files for holders of its install
@@ -37,6 +40,8 @@
 #[cfg(feature = "axum")]
 mod axum;
 mod file_store;
+#[cfg(feature = "axum")]
+pub mod guard;
 mod invite;
 mod key;
 mod proxy;
@@ -49,6 +54,8 @@ mod store;
 mod stream;
 
 pub use file_store::FileStore;
+#[cfg(feature = "axum")]
+pub use guard::{cross_site_guard, cross_site_refusal};
 pub use invite::{
     DEFAULT_INVITE_EXPIRY, Invite, InviteOptions, LinkStyle, REACHABLE_TIMEOUT, create_invite,
     invite_link,

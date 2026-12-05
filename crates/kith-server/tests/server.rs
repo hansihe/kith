@@ -485,6 +485,122 @@ fn axum_handlers_see_the_client() {
     });
 }
 
+/// The status line of `GET /` with `extra` headers, on a new stream; an
+/// empty string if the server reset the stream instead.
+#[cfg(feature = "axum")]
+async fn status_of(conn: &Connection, header: &StreamHeader, extra: &str) -> String {
+    let (mut send, mut recv) = open_stream(conn, header).await.unwrap();
+    let request = format!("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{extra}\r\n");
+    send.write_all(request.as_bytes()).await.unwrap();
+    let Ok(response) = recv.read_to_end(64 * 1024).await else {
+        return String::new();
+    };
+    let response = String::from_utf8(response).unwrap();
+    response.lines().next().unwrap().to_owned()
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn cross_site_guard_refuses_other_sites_requests() {
+    common::run(async {
+        use axum::routing::get;
+        use kith_server::{ClientInfo, cross_site_guard};
+
+        let server = KithServer::new(MemoryStore::new());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = axum::Router::new()
+            .route(
+                "/",
+                get(move || async move {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    "ok"
+                }),
+            )
+            .layer(axum::middleware::from_fn(cross_site_guard));
+        let listener = server.listener().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<ClientInfo>(),
+            )
+            .await
+            .unwrap();
+        });
+        let t = start(server).await;
+        let phone = t.paired_phone().await;
+        let conn = connect(&phone, t.addr.clone()).await.unwrap();
+
+        let own = StreamHeader::default();
+        let ok = "HTTP/1.1 200 OK";
+        let forbidden = "HTTP/1.1 403 Forbidden";
+        assert_eq!(status_of(&conn, &own, "").await, ok);
+        assert_eq!(
+            status_of(&conn, &own, "Sec-Fetch-Site: same-origin\r\n").await,
+            ok
+        );
+        assert_eq!(status_of(&conn, &own, "Sec-Fetch-Site: none\r\n").await, ok);
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        // A page in a frame, e.g. what the server exposes, opening a
+        // WebSocket: a GET, with an Origin that isn't the app's. axum drops
+        // a connection that asked for an upgrade and didn't get one without
+        // a clean end, so the 403 may arrive as a reset.
+        let ws = "Sec-Fetch-Site: cross-site\r\nOrigin: https://dev-x.alt\r\n\
+                  Upgrade: websocket\r\nConnection: Upgrade\r\n";
+        let status = status_of(&conn, &own, ws).await;
+        assert!(status.is_empty() || status == forbidden, "{status}");
+        assert_eq!(hits.load(Ordering::SeqCst), 3, "the handler never saw it");
+        assert_eq!(
+            status_of(&conn, &own, "Sec-Fetch-Site: same-site\r\n").await,
+            forbidden
+        );
+
+        let app_id = SecretKey::generate().public();
+        let backend = StreamHeader {
+            from: Some(app_id),
+            ..Default::default()
+        };
+        let from_app = format!(
+            "Origin: https://{}.alt\r\nSec-Fetch-Site: cross-site\r\n",
+            app_id.to_z32()
+        );
+        assert_eq!(status_of(&conn, &backend, &from_app).await, ok);
+        assert_eq!(
+            status_of(&conn, &backend, "Origin: https://dev-x.alt\r\n").await,
+            forbidden
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+    });
+}
+
+#[cfg(feature = "axum")]
+#[test]
+fn cross_site_guard_without_connect_info_fails_loudly() {
+    common::run(async {
+        use axum::routing::get;
+        use kith_server::cross_site_guard;
+
+        let server = KithServer::new(MemoryStore::new());
+        let app = axum::Router::new()
+            .route("/", get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn(cross_site_guard));
+        let listener = server.listener().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let t = start(server).await;
+        let phone = t.paired_phone().await;
+        let conn = connect(&phone, t.addr.clone()).await.unwrap();
+        assert_eq!(
+            status_of(
+                &conn,
+                &StreamHeader::default(),
+                "Sec-Fetch-Site: same-origin\r\n"
+            )
+            .await,
+            "HTTP/1.1 500 Internal Server Error"
+        );
+    });
+}
+
 /// Reads until EOF, then replies with "got:" plus what it read.
 async fn spawn_upstream() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
